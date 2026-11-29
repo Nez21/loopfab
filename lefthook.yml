@@ -1,0 +1,33 @@
+assert_lefthook_installed: true
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: oxc format+lint
+      group:
+        piped: true
+        jobs:
+          - name: syncpack fix
+            glob:
+              - "package.json"
+              - "**/package.json"
+            run: pnpm syncpack fix
+            stage_fixed: true
+          - name: format
+            glob: "*.{ts,mts,cts,js,mjs,cjs,json,jsonc,md,yml,yaml,html}"
+            run: pnpm oxfmt --write --no-error-on-unmatched-pattern -- {staged_files}
+            stage_fixed: true
+          - name: lint
+            glob: "*.{ts,mts,cts,js,mjs,cjs}"
+            run: pnpm oxlint --fix --type-aware --type-check --no-error-on-unmatched-pattern -- {staged_files}
+            stage_fixed: true
+    - name: knip lint
+      glob:
+        - "package.json"
+        - "**/package.json"
+      run: pnpm knip
+
+commit-msg:
+  jobs:
+    - name: commitlint
+      run: pnpm --no-install commitlint --edit {1}

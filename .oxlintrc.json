@@ -1,0 +1,137 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["import", "node", "typescript", "unicorn", "promise"],
+  "jsPlugins": [
+    {
+      "name": "@stylistic",
+      "specifier": "@stylistic/eslint-plugin"
+    },
+    {
+      "name": "@nx",
+      "specifier": "@nx/eslint-plugin"
+    }
+  ],
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/coverage/**",
+    "**/.nx/**",
+    "pnpm-lock.yaml",
+    "**/*.log",
+    ".git/**",
+    ".claude/**"
+  ],
+  "overrides": [
+    {
+      "files": ["**/*.d.ts"],
+      "rules": {
+        "no-unused-vars": "off",
+        "no-empty-interface": "off"
+      }
+    },
+    {
+      "files": ["**/__tests__/**/*.ts"],
+      "rules": {
+        "typescript/no-explicit-any": "off",
+        "typescript/no-floating-promises": "off",
+        "complexity": "off"
+      }
+    }
+  ],
+  "rules": {
+    "import/default": "off",
+    "import/no-duplicates": "error",
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "regex": "^\\.\\./",
+            "message": "Import inside a package through its #/ alias and across packages by package name, not parent-relative paths."
+          }
+        ]
+      }
+    ],
+    "no-empty-interface": "off",
+    "no-misused-spread": "off",
+    "no-unused-vars": "error",
+    "no-redundant-type-constituents": "off",
+    "no-wrapper-object-types": "off",
+    "complexity": ["warn", 25],
+    "triple-slash-reference": "off",
+    "typescript/array-type": [
+      "error",
+      {
+        "default": "array"
+      }
+    ],
+    "typescript/no-confusing-void-expression": "off",
+    "typescript/no-misused-spread": "off",
+    "typescript/unbound-method": "off",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-unsafe-declaration-merging": "off",
+    "unicorn/no-empty-file": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/no-thenable": "off",
+    "curly": "error",
+    "no-negated-condition": "error",
+    "@stylistic/lines-between-class-members": [
+      "error",
+      "always",
+      {
+        "exceptAfterSingleLine": false
+      }
+    ],
+    "@stylistic/padding-line-between-statements": [
+      "error",
+      {
+        "blankLine": "always",
+        "prev": "*",
+        "next": "return"
+      },
+      {
+        "blankLine": "always",
+        "prev": "*",
+        "next": "multiline-block-like"
+      },
+      {
+        "blankLine": "always",
+        "prev": "multiline-block-like",
+        "next": "*"
+      }
+    ],
+    "@stylistic/spaced-comment": ["error", "always"],
+    "@stylistic/no-floating-decimal": "error",
+    "@nx/enforce-module-boundaries": [
+      "error",
+      {
+        "allow": ["#/**"],
+        "depConstraints": [
+          {
+            "sourceTag": "type:lib",
+            "onlyDependOnLibsWithTags": ["type:lib"],
+            "bannedExternalImports": ["@openai/*", "@anthropic-ai/*", "@octokit/*", "@actions/*", "@gitbeaker/*"]
+          },
+          {
+            "sourceTag": "type:station",
+            "onlyDependOnLibsWithTags": ["type:lib"],
+            "bannedExternalImports": ["@openai/*", "@anthropic-ai/*", "@octokit/*", "@actions/*", "@gitbeaker/*"]
+          },
+          {
+            "sourceTag": "type:adapter",
+            "onlyDependOnLibsWithTags": ["type:lib"]
+          },
+          {
+            "sourceTag": "type:tooling",
+            "onlyDependOnLibsWithTags": ["type:lib"]
+          },
+          {
+            "sourceTag": "type:app",
+            "onlyDependOnLibsWithTags": ["type:lib", "type:station", "type:adapter"]
+          }
+        ]
+      }
+    ]
+  }
+}
