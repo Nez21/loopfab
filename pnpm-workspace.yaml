@@ -1,0 +1,15 @@
+packages:
+  - apps/*
+  - packages/*
+  - packages/adapters/*
+  - packages/stations/*
+  - tooling/*
+
+catalog:
+  typescript: 5.9.3
+  "@types/node": 24.19.2
+
+onlyBuiltDependencies:
+  - lefthook
+
+minimumReleaseAge: 10080

@@ -1,0 +1,43 @@
+{
+  "name": "loopfab-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "description": "loopfab: a customizable loop-engineering factory that runs coding agents through every stage of the software lifecycle",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "nx run-many -t build",
+    "check": "nx run-many -t typecheck test && pnpm lint && pnpm fmt:check && pnpm dependency:check && nx run-many -t build",
+    "dependency:check": "syncpack lint && knip",
+    "fmt": "oxfmt --write .",
+    "fmt:check": "oxfmt --check .",
+    "graph": "nx graph",
+    "lint": "oxlint --type-aware --type-check .",
+    "lint:fix": "oxlint --fix --type-aware --type-check .",
+    "prepare": "lefthook install || node -e \"process.exit(0)\"",
+    "test": "nx run-many -t test",
+    "typecheck": "nx run-many -t typecheck"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "21.2.4",
+    "@commitlint/config-conventional": "21.2.4",
+    "@nx/eslint-plugin": "23.3.2",
+    "@stylistic/eslint-plugin": "5.10.0",
+    "@types/node": "catalog:",
+    "knip": "6.43.0",
+    "lefthook": "2.2.2",
+    "nx": "23.3.2",
+    "oxfmt": "0.75.0",
+    "oxlint": "1.90.0",
+    "oxlint-tsgolint": "7.0.2005",
+    "syncpack": "15.3.3",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.14",
+    "npm": "please-use-pnpm",
+    "pnpm": ">=10 <11",
+    "yarn": "please-use-pnpm"
+  },
+  "packageManager": "pnpm@10.23.0"
+}

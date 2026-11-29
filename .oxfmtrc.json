@@ -1,0 +1,55 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "jsxSingleQuote": true,
+  "trailingComma": "all",
+  "indentStyle": "space",
+  "indentWidth": 4,
+  "printWidth": 120,
+  "semi": false,
+  "arrowParens": "always",
+  "bracketSpacing": true,
+  "embeddedLanguageFormatting": "auto",
+  "sortImports": {
+    "customGroups": [
+      {
+        "groupName": "hash-alias",
+        "elementNamePattern": ["#/**"]
+      }
+    ],
+    "groups": [
+      ["value-builtin", "type-import"],
+      ["value-external", "type-external"],
+      "hash-alias",
+      ["value-index", "type-index"],
+      ["value-sibling", "type-sibling"],
+      ["value-parent", "type-parent"],
+      "unknown"
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["**/*.yml", "**/*.yaml"],
+      "options": {
+        "singleQuote": false
+      }
+    },
+    {
+      "files": ["**/*.md"],
+      "options": {
+        "indentWidth": 2,
+        "tabWidth": 2
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/coverage/**",
+    "**/.nx/**",
+    "pnpm-lock.yaml",
+    "**/*.log",
+    ".git/**",
+    "LICENSE"
+  ]
+}

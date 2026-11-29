@@ -1,0 +1,22 @@
+{
+  "versionGroups": [
+    {
+      "label": "Skip validation for workspace packages",
+      "packages": ["**"],
+      "dependencies": ["$LOCAL"],
+      "isIgnored": true
+    },
+    {
+      "label": "@types packages are never runtime dependencies",
+      "dependencies": ["@types/**"],
+      "dependencyTypes": ["prod", "peer"],
+      "isBanned": true
+    }
+  ],
+  "semverGroups": [
+    {
+      "range": "",
+      "dependencyTypes": ["prod", "dev"]
+    }
+  ]
+}
