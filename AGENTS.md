@@ -32,6 +32,12 @@ Each package lives in one of these workspace folders and is named `@loopfab/<fol
 - Decode external input with strict Effect Schema (`onExcessProperty: "error"`) at the boundary.
 - Tests live in `__tests__/` next to the code they cover and use Vitest (`describe`, `it`, `expect`). Fixtures take the test context for cleanup, and the port conformance suites in `@loopfab/contracts/testing` are Vitest suites too. They never reach the network or a real agent binary.
 
+## Effect
+
+- Before writing Effect code, read `node_modules/effect/AGENTS.md` completely and open the `ai-docs` examples it links when a topic needs them. It ships with the installed version, so it matches the code here; older Effect 3 knowledge and outside docs often don't.
+- When the guide doesn't cover an API, search `node_modules/effect/src`.
+- The `effect-ts` skill in `.agents/skills/` adds the loopfab-specific rules.
+
 ## Boundaries
 
 Do not do any of the following without explicit approval:
