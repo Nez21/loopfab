@@ -8,6 +8,11 @@ packages:
 catalog:
   typescript: 5.9.3
   "@types/node": 24.19.2
+  effect: 4.1.5
+  "@effect/language-service": 0.87.5
+  "@effect/vitest": 4.1.5
+  microsandbox: 0.7.16
+  vitest: 5.1.1
 
 onlyBuiltDependencies:
   - lefthook

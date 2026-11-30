@@ -1,0 +1,256 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describe, expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import type { TestContext } from 'vitest'
+
+import { cloneWorkspace, commitWorkspace, exportBundle } from '#/workspace.ts'
+
+import { makeHostVm } from './host-vm.ts'
+
+const IDENTITY = { name: 'loopfab', email: 'bot@loopfab.invalid', timestamp: 1_764_000_000 }
+
+const seed = (context: TestContext) => {
+    const host = makeHostVm(context)
+    host.runShell(
+        '/source',
+        [
+            'git init -q -b main .',
+            String.raw`printf "one\n" > a.txt`,
+            String.raw`printf "keep\n" > b.txt`,
+            String.raw`printf "node_modules/\n" > .gitignore`,
+            'git add -A && git commit -qm first',
+        ].join('\n'),
+    )
+    const base = host.runShell('/source', 'git rev-parse HEAD')
+    host.runShell('/source', String.raw`printf "two\n" > a.txt && git commit -qam second`)
+    const tip = host.runShell('/source', 'git rev-parse HEAD')
+
+    return { ...host, base, tip }
+}
+
+describe('clone', () => {
+    it.effect('Clone at the base commit: detached, no remotes', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, host, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+
+            expect(runShell('/work', 'git rev-parse HEAD')).toBe(base)
+            expect(runShell('/work', 'git symbolic-ref -q HEAD || echo detached')).toBe('detached')
+            expect(runShell('/work', 'git remote')).toBe('')
+            expect(readFileSync(join(host('/work'), 'a.txt'), 'utf8')).toBe('one\n')
+        }),
+    )
+
+    it.effect('Commit not in the source: WorkspaceError, and /work is not left behind', (context) =>
+        Effect.gen(function* () {
+            const { vm, host } = seed(context)
+            const error = yield* Effect.flip(cloneWorkspace(vm, 'f'.repeat(40)))
+
+            expect(error).toMatchObject({ _tag: 'WorkspaceError', step: 'clone', vm: 'host-test' })
+            expect(error._tag === 'WorkspaceError' && error.exitCode).not.toBe(0)
+            expect(existsSync(host('/work'))).toBe(false)
+        }),
+    )
+
+    it.effect('Hooks never run: source hooks and hooksPath are ignored', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base } = seed(context)
+            const marker = join(root, 'hook-ran')
+            const hook = `#!/bin/sh\ntouch ${marker}\n`
+
+            runShell('/source', 'mkdir -p .githooks && git config core.hooksPath .githooks')
+            writeFileSync(join(root, 'source/.githooks/post-checkout'), hook, { mode: 0o755 })
+            writeFileSync(join(root, 'source/.git/hooks/post-checkout'), hook, { mode: 0o755 })
+
+            yield* cloneWorkspace(vm, base)
+
+            expect(existsSync(marker)).toBe(false)
+        }),
+    )
+
+    it.effect('rejects a short or non-hex commit id before running git', (context) =>
+        Effect.gen(function* () {
+            const { vm } = seed(context)
+            const error = yield* Effect.flip(cloneWorkspace(vm, 'HEAD'))
+
+            expect(error._tag).toBe('InvalidSpec')
+        }),
+    )
+})
+
+describe('commit', () => {
+    it.effect('Agent edited files: one commit on the base with the given identity', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', String.raw`printf "changed\n" > a.txt && rm b.txt && printf "new\n" > c.txt`)
+            runShell('/work', 'mkdir node_modules && printf "x" > node_modules/junk')
+
+            const result = yield* commitWorkspace(vm, base, 'loopfab: build', IDENTITY)
+
+            if (result._tag !== 'Committed') {
+                throw new Error('expected a commit')
+            }
+
+            expect(runShell('/work', `git rev-parse ${result.commit}^`)).toBe(base)
+            expect(runShell('/work', `git log -1 --format='%an <%ae> %at|%cn <%ce> %ct|%s' ${result.commit}`)).toBe(
+                'loopfab <bot@loopfab.invalid> 1764000000|loopfab <bot@loopfab.invalid> 1764000000|loopfab: build',
+            )
+            expect(runShell('/work', `git ls-tree --name-only ${result.commit}`).split('\n')).toEqual([
+                '.gitignore',
+                'a.txt',
+                'c.txt',
+            ])
+        }),
+    )
+
+    it.effect('the same edits on the same base give the same commit id', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', String.raw`printf "changed\n" > a.txt`)
+
+            const first = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+            const second = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            expect(first).toEqual(second)
+        }),
+    )
+
+    it.effect('Nothing changed: NoChanges', (context) =>
+        Effect.gen(function* () {
+            const { vm, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+
+            expect(yield* commitWorkspace(vm, base, 'm', IDENTITY)).toEqual({ _tag: 'NoChanges' })
+        }),
+    )
+
+    it.effect('Agent moved HEAD and staged things: the parent is still the base', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+            runShell(
+                '/work',
+                String.raw`printf "agent\n" > a.txt && git add a.txt && git commit -qm sneaky && printf "z\n" > z.txt`,
+            )
+            runShell('/work', String.raw`printf "staged\n" > s.txt && git add s.txt && git rm -q --cached .gitignore`)
+
+            const result = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            if (result._tag !== 'Committed') {
+                throw new Error('expected a commit')
+            }
+
+            expect(runShell('/work', `git rev-list --parents -n1 ${result.commit}`).split(' ')).toEqual([
+                result.commit,
+                base,
+            ])
+            expect(runShell('/work', `git show ${result.commit}:a.txt`)).toBe('agent')
+            expect(runShell('/work', `git ls-tree --name-only ${result.commit}`).split('\n')).toContain('.gitignore')
+        }),
+    )
+
+    it.effect('config the agent writes into /work cannot run code during commit', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base } = seed(context)
+            const marker = join(root, 'agent-hook-ran')
+
+            yield* cloneWorkspace(vm, base)
+            writeFileSync(join(root, 'evil.sh'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+            runShell('/work', `git config core.fsmonitor ${join(root, 'evil.sh')} && git config core.hooksPath ${root}`)
+            runShell('/work', String.raw`printf "changed\n" > a.txt`)
+
+            yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            expect(existsSync(marker)).toBe(false)
+        }),
+    )
+
+    it.effect('Git fails during commit: WorkspaceError with step, exit code and stderr', (context) =>
+        Effect.gen(function* () {
+            const { vm, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+
+            const error = yield* Effect.flip(commitWorkspace(vm, 'e'.repeat(40), 'm', IDENTITY))
+
+            if (error._tag !== 'WorkspaceError') {
+                throw new Error(`expected WorkspaceError, got ${error._tag}`)
+            }
+
+            expect(error.step).toBe('commit')
+            expect(error.exitCode).toBeGreaterThan(0)
+            expect(error.stderr).not.toBe('')
+        }),
+    )
+})
+
+const committed = (context: TestContext) =>
+    Effect.gen(function* () {
+        const seeded = seed(context)
+
+        yield* cloneWorkspace(seeded.vm, seeded.base)
+        seeded.runShell('/work', String.raw`printf "changed\n" > a.txt`)
+
+        const result = yield* commitWorkspace(seeded.vm, seeded.base, 'm', IDENTITY)
+
+        if (result._tag !== 'Committed') {
+            throw new Error('expected a commit')
+        }
+
+        return { ...seeded, commit: result.commit }
+    })
+
+describe('export', () => {
+    it.effect('Bundle written: one ref, prerequisite base, verifiable against the source', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base, commit } = yield* committed(context)
+            const hostPath = join(root, 'run', 'candidate.bundle')
+            const exported = yield* exportBundle(vm, { base, commit, ref: 'refs/loopfab/candidate', hostPath })
+
+            expect(exported).toMatchObject({ hostPath, commit, ref: 'refs/loopfab/candidate' })
+            expect(exported.bytes).toBeGreaterThan(0)
+            expect(runShell('/source', `git bundle list-heads ${hostPath}`)).toBe(`${commit} refs/loopfab/candidate`)
+            expect(runShell('/source', `git bundle verify ${hostPath} 2>&1`)).toContain(base)
+        }),
+    )
+
+    it.effect('Host path already exists: ExportRejected, existing file unchanged', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base, commit } = yield* committed(context)
+            const hostPath = join(root, 'taken.bundle')
+            writeFileSync(hostPath, 'keep')
+            const error = yield* Effect.flip(
+                exportBundle(vm, { base, commit, ref: 'refs/loopfab/candidate', hostPath }),
+            )
+
+            expect(error).toMatchObject({ _tag: 'ExportRejected', reason: 'target-exists' })
+            expect(runShell('/', `cat ${hostPath}`)).toBe('keep')
+        }),
+    )
+
+    it.effect('rejects unsafe ref names and relative host paths', (context) =>
+        Effect.gen(function* () {
+            const { vm, base, commit } = yield* committed(context)
+            const bad = [
+                { ref: 'HEAD', hostPath: '/tmp/x.bundle' },
+                { ref: 'refs/a/../b', hostPath: '/tmp/x.bundle' },
+                { ref: 'refs/loopfab/candidate', hostPath: 'relative.bundle' },
+            ]
+
+            for (const names of bad) {
+                const error = yield* Effect.flip(exportBundle(vm, { base, commit, ...names }))
+
+                expect(error._tag).toBe('InvalidSpec')
+            }
+        }),
+    )
+})

@@ -1,0 +1,143 @@
+import { stat } from 'node:fs/promises'
+import { isAbsolute, posix } from 'node:path'
+
+import { Effect, Redacted, Schema } from 'effect'
+
+import { InvalidSpec } from '#/errors.ts'
+
+const Label = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/))
+const EnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/))
+const Hostname = Schema.String.check(
+    Schema.isPattern(/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/),
+)
+const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
+const PositiveInt = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_048_576 }))
+
+export const Mount = Schema.Struct({
+    host: Schema.String,
+    guest: Schema.String,
+    writable: Schema.optionalKey(Schema.Boolean),
+})
+
+export const AllowedHost = Schema.Struct({
+    host: Hostname,
+    port: Port,
+})
+
+const SecretBinding = Schema.Struct({
+    env: EnvName,
+    value: Schema.Redacted(Schema.String),
+    host: Hostname,
+})
+
+export const SandboxSpec = Schema.Struct({
+    label: Label,
+    image: Schema.NonEmptyString,
+    allowUnpinned: Schema.optionalKey(Schema.Boolean),
+    mounts: Schema.optionalKey(Schema.Array(Mount)),
+    env: Schema.optionalKey(Schema.Record(EnvName, Schema.String)),
+    allow: Schema.optionalKey(Schema.Array(AllowedHost)),
+    secret: Schema.optionalKey(SecretBinding),
+    cpus: Schema.optionalKey(PositiveInt),
+    memoryMib: Schema.optionalKey(PositiveInt),
+})
+
+export type SandboxSpec = typeof SandboxSpec.Type
+export type Mount = typeof Mount.Type
+export type AllowedHost = typeof AllowedHost.Type
+
+const PINNED = /@sha256:[0-9a-f]{64}$/
+
+export interface ResolvedSpec {
+    readonly label: string
+    readonly image: string
+    readonly mounts: readonly Required<Mount>[]
+    readonly env: Readonly<Record<string, string>>
+    readonly allow: readonly AllowedHost[]
+    readonly secret:
+        | { readonly env: string; readonly value: Redacted.Redacted<string>; readonly host: string }
+        | undefined
+    readonly cpus: number | undefined
+    readonly memoryMib: number | undefined
+}
+
+const decode = Schema.decodeUnknownEffect(SandboxSpec)
+
+const invalid = (message: string) => new InvalidSpec({ message })
+
+const checkRules = (spec: SandboxSpec): Effect.Effect<ResolvedSpec, InvalidSpec> => {
+    if (!spec.allowUnpinned && !PINNED.test(spec.image)) {
+        return Effect.fail(invalid(`image "${spec.image}" is not pinned by digest (@sha256:…)`))
+    }
+
+    const mounts = (spec.mounts ?? []).map((mount) => ({ ...mount, writable: mount.writable ?? false }))
+    const guests = new Set<string>()
+
+    for (const mount of mounts) {
+        if (!posix.isAbsolute(mount.guest) || posix.normalize(mount.guest) !== mount.guest || mount.guest === '/') {
+            return Effect.fail(
+                invalid(`mount guest path "${mount.guest}" must be a normalized absolute path other than /`),
+            )
+        }
+
+        if (guests.has(mount.guest)) {
+            return Effect.fail(invalid(`guest path "${mount.guest}" is mounted twice`))
+        }
+
+        guests.add(mount.guest)
+
+        if (!isAbsolute(mount.host)) {
+            return Effect.fail(invalid(`mount host path "${mount.host}" is not absolute`))
+        }
+    }
+
+    const allow = spec.allow ?? []
+    const env = spec.env ?? {}
+    const secret = spec.secret
+
+    if (secret !== undefined) {
+        if (allow.every((allowed) => allowed.host !== secret.host)) {
+            return Effect.fail(invalid(`secret ${secret.env} is bound to ${secret.host}, which is not an allowed host`))
+        }
+
+        if (Object.hasOwn(env, secret.env)) {
+            return Effect.fail(invalid(`secret ${secret.env} is also set as a plain environment variable`))
+        }
+    }
+
+    return Effect.succeed({
+        label: spec.label,
+        image: spec.image,
+        mounts,
+        env,
+        allow,
+        secret,
+        cpus: spec.cpus,
+        memoryMib: spec.memoryMib,
+    })
+}
+
+export const validateSpec = (input: unknown): Effect.Effect<ResolvedSpec, InvalidSpec> =>
+    decode(input, { onExcessProperty: 'error', errors: 'all' }).pipe(
+        Effect.mapError((error) => invalid(error.message)),
+        Effect.flatMap(checkRules),
+    )
+
+const isDirectory = (path: string) =>
+    Effect.tryPromise(() => stat(path)).pipe(
+        Effect.map((stats) => stats.isDirectory()),
+        Effect.orElseSucceed(() => false),
+    )
+
+export const resolveSpec = (input: unknown): Effect.Effect<ResolvedSpec, InvalidSpec> =>
+    Effect.gen(function* () {
+        const spec = yield* validateSpec(input)
+
+        for (const mount of spec.mounts) {
+            if (!(yield* isDirectory(mount.host))) {
+                return yield* invalid(`mount host path "${mount.host}" is not an existing directory`)
+            }
+        }
+
+        return spec
+    })
