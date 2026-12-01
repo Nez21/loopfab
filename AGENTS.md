@@ -28,7 +28,8 @@ Each package lives in one of these workspace folders and is named `@loopfab/<fol
 - Imports: `./file.ts` in the same folder, `#/…` elsewhere in the same package, and the package name across packages. Lint rejects `../`. Always write `.ts`, use `node:` for built-ins and `import type` for types.
 - Internal packages ship source, not builds. Only apps are bundled.
 - Shared dependency versions live in the `catalog` in `pnpm-workspace.yaml`; packages write `"catalog:"`.
-- Validate external input with strict zod schemas at the boundary.
+- Write no comments unless someone asks for one. Let names, types and small well-named functions carry the meaning; put the reasons behind a design in the OpenSpec change or the commit message. Lint directives such as `// oxlint-disable-next-line <rule>` are the only exception.
+- Decode external input with strict Effect Schema (`onExcessProperty: "error"`) at the boundary.
 - Tests live in `__tests__/` next to the code they cover and use Vitest (`describe`, `it`, `expect`). Fixtures take the test context for cleanup, and the port conformance suites in `@loopfab/contracts/testing` are Vitest suites too. They never reach the network or a real agent binary.
 
 ## Boundaries
