@@ -68,7 +68,7 @@ The export SHALL enforce a maximum number of entries (files and folders together
 
 #### Scenario: Too many files
 
-- **GIVEN** a guest folder with more files than the file-count limit
+- **GIVEN** a guest folder whose files and folders together outnumber the entry limit
 - **WHEN** it is exported
 - **THEN** the export fails with an export-rejected error with reason "too-many-files", and no host folder exists
 

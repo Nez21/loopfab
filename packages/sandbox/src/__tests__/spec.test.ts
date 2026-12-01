@@ -76,9 +76,38 @@ describe('spec shape', () => {
                     ],
                 }),
             ).toMatch(/mounted twice/)
+            expect(yield* invalidMessage({ label: 'b', image: DIGEST, mounts: [{ host, guest: '/x/' }] })).toMatch(
+                /trailing slash/,
+            )
             expect(yield* invalidMessage({ label: 'b', image: DIGEST, mounts: [{ host, guest: 'x' }] })).toMatch(
                 /normalized absolute/,
             )
+        }),
+    )
+})
+
+const withGuest = (guest: string) => ({ label: 'b', image: DIGEST, mounts: [{ host: '/nowhere', guest }] })
+
+describe('reserved bundle folder', () => {
+    it.effect('Mount over the reserved bundle folder is invalid', () =>
+        Effect.gen(function* () {
+            for (const guest of ['/tmp', '/tmp/loopfab', '/tmp/loopfab/x']) {
+                expect(yield* invalidMessage(withGuest(guest))).toMatch(/overlaps \/tmp\/loopfab, which is reserved/)
+            }
+
+            for (const guest of ['/tmp/', '/tmp/loopfab/']) {
+                expect(yield* invalidMessage(withGuest(guest))).toMatch(/trailing slash/)
+            }
+        }),
+    )
+
+    it.effect('Mount next to the reserved bundle folder is accepted', () =>
+        Effect.gen(function* () {
+            for (const guest of ['/tmp/loopfab-cache', '/tmp/other']) {
+                const spec = yield* validateSpec(withGuest(guest))
+
+                expect(spec.mounts.map((mount) => mount.guest)).toEqual([guest])
+            }
         }),
     )
 })

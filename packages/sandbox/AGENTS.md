@@ -30,7 +30,7 @@ const program = Effect.gen(function* () {
 ```
 
 - Images must be pinned by digest unless the spec sets `allowUnpinned`.
-- Mounts are read-only unless `writable`. `cloneWorkspace` needs a read-only mount at `/source`. Don't give agent VMs writable mounts: results leave through `exportFolder`/`exportFile`, which read the guest's disk after `stopGuestProcesses`.
+- Mounts are read-only unless `writable`. `cloneWorkspace` needs a read-only mount at `/source`. Don't give agent VMs writable mounts: results leave through `exportFolder`/`exportFile`, which read the guest's disk after `stopGuestProcesses`. No mount may cover, contain or sit inside `/tmp/loopfab` (`BUNDLE_DIRECTORY`), where `exportBundle` writes the bundle.
 - Exports write to a host path that must not exist yet, build it in a temp sibling and rename it into place, so it is complete or absent. They accept plain files and folders only (symlinks, FIFOs, devices, control characters and case-only name clashes are `ExportRejected`), within 1,000 entries, 10 MiB per file, 50 MiB total and depth 16; callers can only lower these. `exportBundle` copies the bundle with its own 512 MiB file limit.
 - Egress is denied unless `allow` lists a host and port. Names outside the list don't resolve, and TLS on allowed ports is intercepted by the microsandbox CA, which the guest trusts. A TCP connect in the guest succeeds even to a denied host, so test reachability with real requests.
 - A `secret` reaches the guest only as a placeholder (`$MSB_<ENV>`); the proxy substitutes the real value on requests to its host. The value is `Redacted` and scrubbed from error messages.
@@ -47,4 +47,16 @@ LOOPFAB_SANDBOX_SMOKE_IMAGE=alpine/git@sha256:27279f417b0d0f6267fe22468fb12ecc2d
 pnpm exec vitest run smoke
 ```
 
-Add `LOOPFAB_SANDBOX_SMOKE_NET=github.com` (any HTTPS host except example.com) to also check the allow list and the secret placeholder. An empty value means offline. The image needs `git`, `sh`, `wget`, `getent` and `pgrep`.
+Add `LOOPFAB_SANDBOX_SMOKE_NET=github.com` (any HTTPS host except example.com) to also check the allow list, that the guest sees only the secret placeholder and that the real value is in no file on the VM's root filesystem, and that TLS to the allowed host chains to the microsandbox CA. An empty value means offline.
+
+With networking on, also set `LOOPFAB_SANDBOX_SMOKE_ECHO_URL` to an HTTPS endpoint that echoes request headers to bind the secret to that host and check that the proxy substitutes the real value. This sends the fixed fake test value to that service:
+
+```sh
+LOOPFAB_SANDBOX_SMOKE=1 \
+LOOPFAB_SANDBOX_SMOKE_IMAGE=alpine/git@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7 \
+LOOPFAB_SANDBOX_SMOKE_NET=github.com \
+LOOPFAB_SANDBOX_SMOKE_ECHO_URL=https://postman-echo.com/headers \
+pnpm exec vitest run smoke
+```
+
+The image needs `git`, `sh`, `wget`, `getent`, `pgrep`, `find` and `grep`.

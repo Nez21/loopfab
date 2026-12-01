@@ -56,9 +56,13 @@ describe('SandboxFake', () => {
         Effect.gen(function* () {
             const invalid = yield* Effect.flip(makeSandboxFake().service.create({ label: 'x', image: 'alpine:3' }))
             const failing = yield* Effect.flip(makeSandboxFake({ failCreate: 'no kvm' }).service.create(SPEC))
+            const reserved = yield* Effect.flip(
+                makeSandboxFake().service.create({ ...SPEC, mounts: [{ host: '/', guest: '/tmp' }] }),
+            )
 
             expect(invalid._tag).toBe('InvalidSpec')
             expect(failing).toMatchObject({ _tag: 'CreateFailed', message: 'no kvm' })
+            expect(reserved).toMatchObject({ _tag: 'InvalidSpec', message: expect.stringMatching(/reserved/) })
         }),
     )
 })

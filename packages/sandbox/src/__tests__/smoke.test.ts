@@ -14,7 +14,11 @@ import { cloneWorkspace, commitWorkspace, exportBundle } from '#/workspace.ts'
 const isEnabled = process.env['LOOPFAB_SANDBOX_SMOKE'] === '1'
 const image = process.env['LOOPFAB_SANDBOX_SMOKE_IMAGE'] ?? ''
 const netHost = process.env['LOOPFAB_SANDBOX_SMOKE_NET'] || undefined
+const echoUrl = (netHost && process.env['LOOPFAB_SANDBOX_SMOKE_ECHO_URL']) || undefined
+const echoHost = echoUrl === undefined ? undefined : new URL(echoUrl).hostname
+const secretHost = echoHost ?? netHost
 const REAL_SECRET = 'loopfab-smoke-not-a-real-secret'
+const SANDBOX_CA = '/usr/local/share/ca-certificates/microsandbox-ca.crt'
 
 const git = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {
@@ -36,6 +40,10 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
         'boots, isolates mounts, runs the clone → commit → bundle round trip, and cleans up',
         (context) =>
             Effect.gen(function* () {
+                if (echoUrl === undefined && process.env['LOOPFAB_SANDBOX_SMOKE_ECHO_URL']) {
+                    throw new Error('LOOPFAB_SANDBOX_SMOKE_ECHO_URL needs LOOPFAB_SANDBOX_SMOKE_NET')
+                }
+
                 const root = mkdtempSync(join(tmpdir(), 'loopfab-smoke-'))
                 context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
 
@@ -58,9 +66,11 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                                 { host: source, guest: '/source' },
                                 { host: outDirectory, guest: '/out', writable: true },
                             ],
-                            allow: netHost === undefined ? [] : [{ host: netHost, port: 443 }],
-                            ...(netHost !== undefined && {
-                                secret: { env: 'SMOKE_TOKEN', value: Redacted.make(REAL_SECRET), host: netHost },
+                            allow: [netHost, echoHost]
+                                .filter((host) => host !== undefined)
+                                .map((host) => ({ host, port: 443 })),
+                            ...(secretHost !== undefined && {
+                                secret: { env: 'SMOKE_TOKEN', value: Redacted.make(REAL_SECRET), host: secretHost },
                             }),
                         })
 
@@ -139,6 +149,29 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                             const seen = yield* vm.exec({ cmd: 'printenv', args: ['SMOKE_TOKEN'] })
                             expect(seen.stdout).not.toContain(REAL_SECRET)
                             expect(seen.stdout.trim()).not.toBe('')
+
+                            const search = yield* vm.exec({
+                                cmd: 'sh',
+                                args: ['-c', 'find / -xdev -type f -exec grep -lF -- "$1" {} +', 'sh', REAL_SECRET],
+                                timeoutMs: 120_000,
+                            })
+                            expect(search.stdout).toBe('')
+                            expect(search.exitCode).toBe(1)
+
+                            const trace = yield* vm.exec({
+                                cmd: 'sh',
+                                args: [
+                                    '-c',
+                                    'mkdir -p /tmp/no-ca && git -c http.sslCAInfo="$1" -c http.sslCAPath=/tmp/no-ca ls-remote "https://$2/" 2>&1',
+                                    'sh',
+                                    SANDBOX_CA,
+                                    netHost,
+                                ],
+                                env: { GIT_TRACE_CURL: '1', GIT_TERMINAL_PROMPT: '0' },
+                                timeoutMs: 60_000,
+                            })
+                            expect(trace.stdout).toMatch(/<= Recv header: HTTP\//)
+                            expect(trace.stdout).not.toMatch(/SSL certificate (problem|OpenSSL verify result)/)
                         }
 
                         yield* vm.exec({
@@ -176,6 +209,21 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                         })
                         expect(exported.files).toBe(2)
                         expect(readFileSync(join(root, 'review', 'notes', 'n.txt'), 'utf8')).toBe('n\n')
+
+                        if (echoUrl !== undefined) {
+                            const echoed = yield* vm.exec({
+                                cmd: 'sh',
+                                args: [
+                                    '-c',
+                                    'wget -q -T 20 -O - --header "Authorization: Bearer $SMOKE_TOKEN" "$1"',
+                                    'sh',
+                                    echoUrl,
+                                ],
+                                timeoutMs: 60_000,
+                            })
+                            expect(echoed.exitCode).toBe(0)
+                            expect(echoed.stdout).toContain(REAL_SECRET)
+                        }
 
                         return vm.name
                     }),

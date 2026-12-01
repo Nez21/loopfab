@@ -4,10 +4,10 @@ import { InvalidSpec, WorkspaceError } from '#/errors.ts'
 import type { CommandTimeout, ExportRejected, RuntimeFailure, WorkspaceStep } from '#/errors.ts'
 import { exportFile } from '#/output.ts'
 import type { ExecResult, Vm } from '#/sandbox.ts'
+import { BUNDLE_DIRECTORY } from '#/spec.ts'
 
 export const SOURCE = '/source'
 export const WORK = '/work'
-export const BUNDLE_DIRECTORY = '/tmp/loopfab'
 
 const COMMIT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/
 const REF = /^refs\/[A-Za-z0-9._/-]+$/

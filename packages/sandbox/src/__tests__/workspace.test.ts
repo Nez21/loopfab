@@ -122,6 +122,25 @@ describe('commit', () => {
         }),
     )
 
+    it.effect('a file made executable is committed with mode 100755', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', 'chmod +x a.txt')
+
+            const result = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            expect(result._tag).toBe('Committed')
+
+            if (result._tag === 'Committed') {
+                expect(runShell('/work', `git ls-tree ${result.commit} a.txt`)).toMatch(
+                    /^100755 blob [0-9a-f]+\ta\.txt$/,
+                )
+            }
+        }),
+    )
+
     it.effect('Nothing changed: NoChanges', (context) =>
         Effect.gen(function* () {
             const { vm, base } = seed(context)

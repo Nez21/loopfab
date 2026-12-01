@@ -48,6 +48,11 @@ export type AllowedHost = typeof AllowedHost.Type
 
 const PINNED = /@sha256:[0-9a-f]{64}$/
 
+export const BUNDLE_DIRECTORY = '/tmp/loopfab'
+
+const doesOverlapBundleDirectory = (guest: string) =>
+    guest === BUNDLE_DIRECTORY || BUNDLE_DIRECTORY.startsWith(`${guest}/`) || guest.startsWith(`${BUNDLE_DIRECTORY}/`)
+
 export interface ResolvedSpec {
     readonly label: string
     readonly image: string
@@ -74,9 +79,23 @@ const checkRules = (spec: SandboxSpec): Effect.Effect<ResolvedSpec, InvalidSpec>
     const guests = new Set<string>()
 
     for (const mount of mounts) {
-        if (!posix.isAbsolute(mount.guest) || posix.normalize(mount.guest) !== mount.guest || mount.guest === '/') {
+        if (
+            !posix.isAbsolute(mount.guest) ||
+            posix.normalize(mount.guest) !== mount.guest ||
+            mount.guest.endsWith('/')
+        ) {
             return Effect.fail(
-                invalid(`mount guest path "${mount.guest}" must be a normalized absolute path other than /`),
+                invalid(
+                    `mount guest path "${mount.guest}" must be a normalized absolute path without a trailing slash, other than /`,
+                ),
+            )
+        }
+
+        if (doesOverlapBundleDirectory(mount.guest)) {
+            return Effect.fail(
+                invalid(
+                    `mount guest path "${mount.guest}" overlaps ${BUNDLE_DIRECTORY}, which is reserved for the bundle`,
+                ),
             )
         }
 
