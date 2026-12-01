@@ -25,6 +25,7 @@
     "@nx/eslint-plugin": "23.3.2",
     "@stylistic/eslint-plugin": "5.10.0",
     "@types/node": "catalog:",
+    "effect": "catalog:",
     "eslint": "10.15.0",
     "eslint-plugin-unicorn": "80.0.0",
     "knip": "6.43.0",
