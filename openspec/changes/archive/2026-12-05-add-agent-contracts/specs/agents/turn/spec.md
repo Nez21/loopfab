@@ -1,0 +1,45 @@
+# Agent turn
+
+## Purpose
+
+Lets stages request one agent turn and respond to its outcome without depending on a provider or execution environment.
+
+## ADDED Requirements
+
+### Requirement: Run one agent turn
+
+The service SHALL accept a prompt and complete successfully only when the requested turn finishes successfully. The caller SHALL NOT need to supply provider settings, a process handle, or a sandbox handle. Cancelling the call SHALL cancel the active turn rather than return a success or a provider failure.
+
+#### Scenario: Completed turn
+
+- **WHEN** a stage submits a prompt and the bound agent finishes the turn successfully
+- **THEN** the call completes successfully without exposing provider-specific output to the stage
+
+#### Scenario: Interrupted turn
+
+- **WHEN** the caller interrupts a turn in progress
+- **THEN** the turn is cancelled and the caller observes interruption, not a typed provider failure
+
+### Requirement: Report typed turn failures
+
+The service SHALL report quota or usage-limit exhaustion as `quota` and other expected failures as `agent-error`. The failure SHALL NOT expose credentials or raw provider payloads.
+
+#### Scenario: Quota exhausted
+
+- **WHEN** the bound agent cannot complete the turn because its quota or usage limit is exhausted
+- **THEN** the caller receives a `quota` failure that it can distinguish without examining text
+
+#### Scenario: Other execution failure
+
+- **WHEN** the bound agent fails for a reason other than quota exhaustion
+- **THEN** the caller receives an `agent-error` failure
+
+### Requirement: Substitute an agent in tests
+
+The package SHALL provide a test implementation of the same service that delegates to a test-supplied handler. The handler SHALL receive the caller's prompt and be able to complete, fail with either typed failure, or be interrupted without a provider, subprocess, sandbox, or network.
+
+#### Scenario: Deterministic caller test
+
+- **GIVEN** a test agent configured to record the prompt and return `quota`
+- **WHEN** a stage submits a prompt through the service
+- **THEN** the handler receives that prompt and the stage receives the configured failure without invoking a real agent
