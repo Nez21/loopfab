@@ -70,5 +70,6 @@ Do not do any of the following without explicit approval:
 
 ## Documentation and commits
 
-- Changes users can see update README.md and add a bullet under `## Unreleased` in CHANGELOG.md.
+- Do not edit `README.md` without explicit user approval. Keep changelog entries and requirements out of the README.
+- Add an entry under `## Unreleased` in `CHANGELOG.md` only for user-facing features or bug fixes. Keep internal changes out of the changelog and put requirements in OpenSpec.
 - Commits follow Conventional Commits with a required scope: the package folder name, or `repo`, `ci`, `deps`.
