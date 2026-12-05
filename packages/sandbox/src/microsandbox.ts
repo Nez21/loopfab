@@ -13,6 +13,12 @@ import { Sandbox } from '#/sandbox.ts'
 interface NetworkSetup {
     policy(policy: NetworkPolicy): NetworkSetup
     tls(configure: (tlsBuilder: { interceptedPorts(ports: number[]): unknown }) => unknown): NetworkSetup
+    dns(configure: (dnsBuilder: DnsSetup) => DnsSetup): NetworkSetup
+}
+
+interface DnsSetup {
+    nameservers(servers: string[]): DnsSetup
+    rebindProtection(isEnabled: boolean): DnsSetup
 }
 
 const toNetworkPolicy = (policy: ReturnType<typeof egressPolicy>): NetworkPolicy => policy
@@ -63,9 +69,16 @@ const sdkPort: SdkPort = {
         } else {
             const policy = toNetworkPolicy(egressPolicy(config.allow))
             const ports = interceptedPorts(config.allow)
-            builder = builder.network((network: NetworkSetup) =>
-                network.policy(policy).tls((tlsBuilder) => tlsBuilder.interceptedPorts(ports)),
-            )
+            const { dns } = config
+            builder = builder.network((network: NetworkSetup) => {
+                const configured = network.policy(policy).tls((tlsBuilder) => tlsBuilder.interceptedPorts(ports))
+
+                return dns === undefined
+                    ? configured
+                    : configured.dns((dnsBuilder) =>
+                          dnsBuilder.nameservers([...dns.nameservers]).rebindProtection(dns.rebindProtection),
+                      )
+            })
         }
 
         if (config.secret !== undefined) {

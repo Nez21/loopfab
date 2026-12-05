@@ -60,7 +60,12 @@ describe('SandboxFake', () => {
                 makeSandboxFake().service.create({ ...SPEC, mounts: [{ host: '/', guest: '/tmp' }] }),
             )
 
+            const dnsOffline = yield* Effect.flip(
+                makeSandboxFake().service.create({ ...SPEC, dns: { nameservers: ['100.100.100.100'] } }),
+            )
+
             expect(invalid._tag).toBe('InvalidSpec')
+            expect(dnsOffline).toMatchObject({ _tag: 'InvalidSpec', message: expect.stringMatching(/allowed host/) })
             expect(failing).toMatchObject({ _tag: 'CreateFailed', message: 'no kvm' })
             expect(reserved).toMatchObject({ _tag: 'InvalidSpec', message: expect.stringMatching(/reserved/) })
         }),

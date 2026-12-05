@@ -24,6 +24,7 @@ export interface SdkVmConfig {
     readonly env: Readonly<Record<string, string>>
     readonly allow: readonly { readonly host: string; readonly port: number }[]
     readonly secret: { readonly env: string; readonly value: string; readonly host: string } | undefined
+    readonly dns: { readonly nameservers: readonly string[]; readonly rebindProtection: boolean } | undefined
     readonly cpus: number | undefined
     readonly memoryMib: number | undefined
 }
@@ -321,6 +322,7 @@ const toSdkConfig = (name: string, spec: ResolvedSpec): SdkVmConfig => ({
         spec.secret === undefined
             ? undefined
             : { env: spec.secret.env, value: Redacted.value(spec.secret.value), host: spec.secret.host },
+    dns: spec.dns,
     cpus: spec.cpus,
     memoryMib: spec.memoryMib,
 })

@@ -148,3 +148,48 @@ describe('one secret bound to one host', () => {
         }),
     )
 })
+
+describe('guest DNS resolver', () => {
+    const networked = { label: 'build', image: DIGEST, allow: [{ host: 'gateway.internal', port: 443 }] }
+
+    it.effect('accepts IPv4 and IPv6 nameservers and keeps rebinding protection on by default', () =>
+        Effect.gen(function* () {
+            const spec = yield* validateSpec({ ...networked, dns: { nameservers: ['100.100.100.100', 'fd7a::53'] } })
+
+            expect(spec.dns).toEqual({ nameservers: ['100.100.100.100', 'fd7a::53'], rebindProtection: true })
+            expect((yield* validateSpec(networked)).dns).toBeUndefined()
+        }),
+    )
+
+    it.effect('keeps rebinding protection off when the caller turns it off', () =>
+        Effect.gen(function* () {
+            const spec = yield* validateSpec({
+                ...networked,
+                dns: { nameservers: ['100.100.100.100'], rebindProtection: false },
+            })
+
+            expect(spec.dns?.rebindProtection).toBe(false)
+        }),
+    )
+
+    it.effect('Nameserver that is not an IP address', () =>
+        Effect.gen(function* () {
+            for (const nameservers of [
+                ['dns.example'],
+                ['1.1.1.1:53'],
+                [],
+                ['1.1.1.1', '1.0.0.1', '8.8.8.8', '9.9.9.9'],
+            ]) {
+                expect(yield* invalidMessage({ ...networked, dns: { nameservers } })).toBeTruthy()
+            }
+        }),
+    )
+
+    it.effect('DNS settings without network', () =>
+        Effect.gen(function* () {
+            expect(
+                yield* invalidMessage({ label: 'build', image: DIGEST, dns: { nameservers: ['100.100.100.100'] } }),
+            ).toMatch(/DNS settings need at least one allowed host/)
+        }),
+    )
+})

@@ -17,6 +17,8 @@ const netHost = process.env['LOOPFAB_SANDBOX_SMOKE_NET'] || undefined
 const echoUrl = (netHost && process.env['LOOPFAB_SANDBOX_SMOKE_ECHO_URL']) || undefined
 const echoHost = echoUrl === undefined ? undefined : new URL(echoUrl).hostname
 const secretHost = echoHost ?? netHost
+const dnsServer = (netHost && process.env['LOOPFAB_SANDBOX_SMOKE_DNS']) || undefined
+const shouldAllowPrivateAnswers = process.env['LOOPFAB_SANDBOX_SMOKE_DNS_ALLOW_PRIVATE'] === '1'
 const REAL_SECRET = 'loopfab-smoke-not-a-real-secret'
 const SANDBOX_CA = '/usr/local/share/ca-certificates/microsandbox-ca.crt'
 
@@ -42,6 +44,14 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
             Effect.gen(function* () {
                 if (echoUrl === undefined && process.env['LOOPFAB_SANDBOX_SMOKE_ECHO_URL']) {
                     throw new Error('LOOPFAB_SANDBOX_SMOKE_ECHO_URL needs LOOPFAB_SANDBOX_SMOKE_NET')
+                }
+
+                if (dnsServer === undefined && process.env['LOOPFAB_SANDBOX_SMOKE_DNS']) {
+                    throw new Error('LOOPFAB_SANDBOX_SMOKE_DNS needs LOOPFAB_SANDBOX_SMOKE_NET')
+                }
+
+                if (shouldAllowPrivateAnswers && dnsServer === undefined) {
+                    throw new Error('LOOPFAB_SANDBOX_SMOKE_DNS_ALLOW_PRIVATE needs LOOPFAB_SANDBOX_SMOKE_DNS')
                 }
 
                 const root = mkdtempSync(join(tmpdir(), 'loopfab-smoke-'))
@@ -71,6 +81,9 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                                 .map((host) => ({ host, port: 443 })),
                             ...(secretHost !== undefined && {
                                 secret: { env: 'SMOKE_TOKEN', value: Redacted.make(REAL_SECRET), host: secretHost },
+                            }),
+                            ...(dnsServer !== undefined && {
+                                dns: { nameservers: [dnsServer], rebindProtection: !shouldAllowPrivateAnswers },
                             }),
                         })
 
@@ -104,7 +117,8 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                                     args: ['-q', '-T', '10', '-O', '/dev/null', `https://${host}/`],
                                     timeoutMs: 30_000,
                                 })
-                                .pipe(Effect.map((result) => result.exitCode === 0))
+                                // wget exits 8 when the server answers with an error status, which still means the request got through.
+                                .pipe(Effect.map((result) => result.exitCode === 0 || result.exitCode === 8))
                         const resolves = (host: string) =>
                             vm
                                 .exec({ cmd: 'getent', args: ['hosts', host] })

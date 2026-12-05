@@ -93,6 +93,22 @@ describe('VM lifetime bounded by scope', () => {
     )
 })
 
+describe('guest DNS settings', () => {
+    it.effect('reach the SDK config only when set', () =>
+        Effect.gen(function* () {
+            const { sandbox, configs } = setup()
+            const allow = [{ host: 'gateway.internal', port: 443 }]
+            yield* Effect.scoped(sandbox.create({ ...SPEC, allow }))
+            yield* Effect.scoped(
+                sandbox.create({ ...SPEC, allow, dns: { nameservers: ['100.100.100.100'], rebindProtection: false } }),
+            )
+
+            expect(configs[0]?.dns).toBeUndefined()
+            expect(configs[1]?.dns).toEqual({ nameservers: ['100.100.100.100'], rebindProtection: false })
+        }),
+    )
+})
+
 describe('secret handling', () => {
     it.effect('the real value reaches only the SDK, and never an error message', () =>
         Effect.gen(function* () {

@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { isAbsolute, posix } from 'node:path'
 
 import { Effect, Redacted, Schema } from 'effect'
@@ -24,6 +25,15 @@ export const AllowedHost = Schema.Struct({
     port: Port,
 })
 
+const Nameserver = Schema.String.check(
+    Schema.makeFilter((value) => isIP(value) !== 0 || 'must be an IPv4 or IPv6 address'),
+)
+
+const DnsSettings = Schema.Struct({
+    nameservers: Schema.Array(Nameserver).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+    rebindProtection: Schema.optionalKey(Schema.Boolean),
+})
+
 const SecretBinding = Schema.Struct({
     env: EnvName,
     value: Schema.Redacted(Schema.String),
@@ -38,6 +48,7 @@ export const SandboxSpec = Schema.Struct({
     env: Schema.optionalKey(Schema.Record(EnvName, Schema.String)),
     allow: Schema.optionalKey(Schema.Array(AllowedHost)),
     secret: Schema.optionalKey(SecretBinding),
+    dns: Schema.optionalKey(DnsSettings),
     cpus: Schema.optionalKey(PositiveInt),
     memoryMib: Schema.optionalKey(PositiveInt),
 })
@@ -62,6 +73,7 @@ export interface ResolvedSpec {
     readonly secret:
         | { readonly env: string; readonly value: Redacted.Redacted<string>; readonly host: string }
         | undefined
+    readonly dns: { readonly nameservers: readonly string[]; readonly rebindProtection: boolean } | undefined
     readonly cpus: number | undefined
     readonly memoryMib: number | undefined
 }
@@ -124,6 +136,10 @@ const checkRules = (spec: SandboxSpec): Effect.Effect<ResolvedSpec, InvalidSpec>
         }
     }
 
+    if (spec.dns !== undefined && allow.length === 0) {
+        return Effect.fail(invalid('DNS settings need at least one allowed host'))
+    }
+
     return Effect.succeed({
         label: spec.label,
         image: spec.image,
@@ -131,6 +147,10 @@ const checkRules = (spec: SandboxSpec): Effect.Effect<ResolvedSpec, InvalidSpec>
         env,
         allow,
         secret,
+        dns:
+            spec.dns === undefined
+                ? undefined
+                : { nameservers: spec.dns.nameservers, rebindProtection: spec.dns.rebindProtection ?? true },
         cpus: spec.cpus,
         memoryMib: spec.memoryMib,
     })

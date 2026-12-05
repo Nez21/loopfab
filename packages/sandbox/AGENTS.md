@@ -33,6 +33,7 @@ const program = Effect.gen(function* () {
 - Mounts are read-only unless `writable`. `cloneWorkspace` needs a read-only mount at `/source`. Don't give agent VMs writable mounts: results leave through `exportFolder`/`exportFile`, which read the guest's disk after `stopGuestProcesses`. No mount may cover, contain or sit inside `/tmp/loopfab` (`BUNDLE_DIRECTORY`), where `exportBundle` writes the bundle.
 - Exports write to a host path that must not exist yet, build it in a temp sibling and rename it into place, so it is complete or absent. They accept plain files and folders only (symlinks, FIFOs, devices, control characters and case-only name clashes are `ExportRejected`), within 1,000 entries, 10 MiB per file, 50 MiB total and depth 16; callers can only lower these. `exportBundle` copies the bundle with its own 512 MiB file limit.
 - Egress is denied unless `allow` lists a host and port. Names outside the list don't resolve, and TLS on allowed ports is intercepted by the microsandbox CA, which the guest trusts. A TCP connect in the guest succeeds even to a denied host, so test reachability with real requests.
+- `dns` sets the upstream nameservers (one to three IP addresses) used to resolve allowed names, for a host only a private resolver knows, such as a gateway on Tailscale (`100.100.100.100`). It needs at least one allowed host. `rebindProtection` stays on unless set to `false`; turning it off lets allowed names resolve to private addresses, so do it only for a gateway you trust. It never opens other names, and private addresses stay unreachable by IP.
 - A `secret` reaches the guest only as a placeholder (`$MSB_<ENV>`); the proxy substitutes the real value on requests to its host. The value is `Redacted` and scrubbed from error messages.
 
 ## Tests
@@ -56,6 +57,17 @@ LOOPFAB_SANDBOX_SMOKE=1 \
 LOOPFAB_SANDBOX_SMOKE_IMAGE=alpine/git@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7 \
 LOOPFAB_SANDBOX_SMOKE_NET=github.com \
 LOOPFAB_SANDBOX_SMOKE_ECHO_URL=https://postman-echo.com/headers \
+pnpm exec vitest run smoke
+```
+
+For a host behind a private resolver, add `LOOPFAB_SANDBOX_SMOKE_DNS` (a nameserver IP), plus `LOOPFAB_SANDBOX_SMOKE_DNS_ALLOW_PRIVATE=1` if the host resolves to a private address. Both need `LOOPFAB_SANDBOX_SMOKE_NET`:
+
+```sh
+LOOPFAB_SANDBOX_SMOKE=1 \
+LOOPFAB_SANDBOX_SMOKE_IMAGE=alpine/git@sha256:27279f417b0d0f6267fe22468fb12ecc2dd84783e6b44a6642d1c31f61e174b7 \
+LOOPFAB_SANDBOX_SMOKE_NET=gateway.tailnet.example \
+LOOPFAB_SANDBOX_SMOKE_DNS=100.100.100.100 \
+LOOPFAB_SANDBOX_SMOKE_DNS_ALLOW_PRIVATE=1 \
 pnpm exec vitest run smoke
 ```
 
