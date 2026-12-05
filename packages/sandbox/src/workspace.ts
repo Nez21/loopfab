@@ -1,10 +1,10 @@
 import { Effect } from 'effect'
 
-import { InvalidSpec, WorkspaceError } from '#/errors.ts'
-import type { CommandTimeout, ExportRejected, RuntimeFailure, WorkspaceStep } from '#/errors.ts'
-import { exportFile } from '#/output.ts'
-import type { ExecResult, Vm } from '#/sandbox.ts'
-import { BUNDLE_DIRECTORY } from '#/spec.ts'
+import { InvalidSpec, WorkspaceError } from './errors.ts'
+import type { CommandTimeout, ExportRejected, RuntimeFailure, WorkspaceStep } from './errors.ts'
+import { exportFile } from './output.ts'
+import type { ExecResult, Vm } from './sandbox.ts'
+import { BUNDLE_DIRECTORY } from './spec.ts'
 
 export const SOURCE = '/source'
 export const WORK = '/work'

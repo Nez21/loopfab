@@ -1,9 +1,9 @@
 import { Context } from 'effect'
 import type { Effect, Scope, Stream } from 'effect'
 
-import type { CommandTimeout, CreateFailed, HostUnsupported, InvalidSpec, RuntimeFailure } from '#/errors.ts'
-import type { HostInfo } from '#/preflight.ts'
-import type { SandboxSpec } from '#/spec.ts'
+import type { CommandTimeout, CreateFailed, HostUnsupported, InvalidSpec, RuntimeFailure } from './errors.ts'
+import type { HostInfo } from './preflight.ts'
+import type { SandboxSpec } from './spec.ts'
 
 export interface Command {
     readonly cmd: string

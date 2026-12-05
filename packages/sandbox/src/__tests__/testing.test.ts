@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Stream } from 'effect'
 
-import { Sandbox } from '#/sandbox.ts'
-import { makeSandboxFake } from '#/testing.ts'
+import { Sandbox } from '../sandbox.ts'
+import { makeSandboxFake } from '../testing.ts'
 
 const SPEC = { label: 'fake', image: 'alpine:3', allowUnpinned: true, mounts: [{ host: '/nowhere', guest: '/source' }] }
 

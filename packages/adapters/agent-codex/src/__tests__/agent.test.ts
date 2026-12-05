@@ -6,7 +6,7 @@ import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Cause, Deferred, Effect, Exit, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 
-import { makeCodexAgent } from '#/index.ts'
+import { makeCodexAgent } from '../index.ts'
 
 const options = {
     baseUrl: 'https://gateway.example/v1',

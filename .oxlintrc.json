@@ -477,17 +477,6 @@
     "no-process-exit": "off",
     "import/default": "off",
     "import/no-duplicates": "error",
-    "no-restricted-imports": [
-      "error",
-      {
-        "patterns": [
-          {
-            "regex": "^\\.\\./",
-            "message": "Import inside a package through its #/ alias and across packages by package name, not parent-relative paths."
-          }
-        ]
-      }
-    ],
     "no-empty-interface": "off",
     "no-misused-spread": "off",
     "no-unused-vars": "error",
@@ -563,7 +552,6 @@
     "@nx/enforce-module-boundaries": [
       "error",
       {
-        "allow": ["#/**"],
         "depConstraints": [
           {
             "sourceTag": "type:lib",

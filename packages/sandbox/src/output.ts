@@ -4,9 +4,9 @@ import { dirname, isAbsolute, join, posix } from 'node:path'
 
 import { Effect, Stream } from 'effect'
 
-import { ExportRejected, InvalidSpec, RuntimeFailure } from '#/errors.ts'
-import type { CommandTimeout, ExportReason } from '#/errors.ts'
-import type { GuestEntry, Vm } from '#/sandbox.ts'
+import { ExportRejected, InvalidSpec, RuntimeFailure } from './errors.ts'
+import type { CommandTimeout, ExportReason } from './errors.ts'
+import type { GuestEntry, Vm } from './sandbox.ts'
 
 export interface ExportLimits {
     readonly maxEntries: number

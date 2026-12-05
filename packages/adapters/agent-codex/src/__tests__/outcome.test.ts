@@ -4,7 +4,7 @@ import type { ExecEvent } from '@loopfab/sandbox'
 import { Effect, Stream } from 'effect'
 import { expect } from 'vitest'
 
-import { readOutcome } from '#/outcome.ts'
+import { readOutcome } from '../outcome.ts'
 
 const encoder = new TextEncoder()
 const stdout = (data: Uint8Array | string): ExecEvent => ({

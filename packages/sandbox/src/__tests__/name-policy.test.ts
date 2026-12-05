@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { vmName } from '#/name.ts'
-import { egressPolicy, interceptedPorts } from '#/policy.ts'
+import { vmName } from '../name.ts'
+import { egressPolicy, interceptedPorts } from '../policy.ts'
 
 describe('unique names', () => {
     it('Two creates with the same label get distinct names that start with the label', () => {

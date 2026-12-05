@@ -10,8 +10,8 @@ import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Effect, Layer, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { CANDIDATE_REF } from '#/git.ts'
-import type { BuildInput } from '#/index.ts'
+import { CANDIDATE_REF } from '../git.ts'
+import type { BuildInput } from '../index.ts'
 
 const IMAGE = `fixture@sha256:${'0'.repeat(64)}`
 

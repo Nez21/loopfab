@@ -7,7 +7,7 @@ import { makeAgentFake } from '@loopfab/contracts/testing'
 import { CommandTimeout } from '@loopfab/sandbox'
 import { Cause, Deferred, Effect, Fiber, Redacted } from 'effect'
 
-import { runBuild } from '#/index.ts'
+import { runBuild } from '../index.ts'
 
 import { fixture, sandboxFixture } from './fixture.ts'
 import type { GitFixture } from './fixture.ts'

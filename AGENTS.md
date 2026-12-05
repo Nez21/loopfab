@@ -33,14 +33,13 @@ Each package lives in one of these workspace folders and is named `@loopfab/<fol
 | `tooling/*`           | repo-internal checks and scripts                                  | `type:tooling` | `type:lib`                                 |
 
 - Each package sets its tag in `package.json` under `"nx": { "tags": [...] }`. Nx's `@nx/enforce-module-boundaries` rule, run by oxlint, rejects imports the table doesn't allow, and rejects agent SDK, forge client and CI library imports (`@openai/*`, `@anthropic-ai/*`, `@octokit/*`, `@actions/*`, `@gitbeaker/*`) in `type:lib` and `type:station` packages. The constraints live in `.oxlintrc.json`.
-- TypeScript is pinned to 5.9, which can't resolve `#/` through `package.json` `imports`. `tsconfig.base.json` maps `#/*` with `paths`; Node resolves it at runtime through each package's `imports`, so keep the two in step.
-- A new package needs `"private": true`, `exports`, `typecheck` and `test` scripts, and a short `AGENTS.md`.
+- A new package needs `"private": true`, `exports` pointing at its `.ts` source, `typecheck` and `test` scripts, and a short `AGENTS.md`.
 
 ## Code conventions
 
 - TypeScript runs through Node type stripping (`erasableSyntaxOnly`): no `enum`, `namespace` or parameter properties. Use `as const` objects and union types.
-- Imports: `./file.ts` in the same folder, `#/…` elsewhere in the same package, and the package name across packages. Lint rejects `../`. Always write `.ts`, use `node:` for built-ins and `import type` for types.
-- Internal packages export TypeScript source by default. Bundle apps and libraries whose private import aliases cannot be resolved by consumers' TypeScript checks.
+- Imports: relative paths inside a package and the package name across packages. Always write `.ts`, use `node:` for built-ins and `import type` for types.
+- Internal packages ship source, not builds. Only apps are bundled.
 - Shared dependency versions live in the `catalog` in `pnpm-workspace.yaml`; packages write `"catalog:"`.
 - Write no comments unless someone asks for one. Let names, types and small well-named functions carry the meaning; put the reasons behind a design in the OpenSpec change or the commit message. Lint directives such as `// oxlint-disable-next-line <rule>` are the only exception.
 - Write code in its normal form. If a lint rule misfires on it, raise the rule instead of reshaping the code.

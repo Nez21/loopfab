@@ -5,10 +5,10 @@ import { Layer } from 'effect'
 import { ensureRuntime, Sandbox as MicroSandbox } from 'microsandbox'
 import type { NetworkPolicy } from 'microsandbox'
 
-import { makeSandbox } from '#/core.ts'
-import type { CoreOptions, SdkExecHandle, SdkPort, SdkVm } from '#/core.ts'
-import { egressPolicy, interceptedPorts } from '#/policy.ts'
-import { Sandbox } from '#/sandbox.ts'
+import { makeSandbox } from './core.ts'
+import type { CoreOptions, SdkExecHandle, SdkPort, SdkVm } from './core.ts'
+import { egressPolicy, interceptedPorts } from './policy.ts'
+import { Sandbox } from './sandbox.ts'
 
 interface NetworkSetup {
     policy(policy: NetworkPolicy): NetworkSetup

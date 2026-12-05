@@ -1,15 +1,15 @@
 import { Effect, Redacted, Stream } from 'effect'
 import type { Scope } from 'effect'
 
-import { CommandTimeout, CreateFailed, RuntimeFailure } from '#/errors.ts'
-import type { InvalidSpec } from '#/errors.ts'
-import { vmName } from '#/name.ts'
-import { preflight } from '#/preflight.ts'
-import type { HostProbe } from '#/preflight.ts'
-import { DEFAULT_MAX_OUTPUT_BYTES } from '#/sandbox.ts'
-import type { Command, ExecEvent, ExecResult, GuestEntry, InteractiveExec, Sandbox, Vm } from '#/sandbox.ts'
-import { resolveSpec } from '#/spec.ts'
-import type { ResolvedSpec, SandboxSpec } from '#/spec.ts'
+import { CommandTimeout, CreateFailed, RuntimeFailure } from './errors.ts'
+import type { InvalidSpec } from './errors.ts'
+import { vmName } from './name.ts'
+import { preflight } from './preflight.ts'
+import type { HostProbe } from './preflight.ts'
+import { DEFAULT_MAX_OUTPUT_BYTES } from './sandbox.ts'
+import type { Command, ExecEvent, ExecResult, GuestEntry, InteractiveExec, Sandbox, Vm } from './sandbox.ts'
+import { resolveSpec } from './spec.ts'
+import type { ResolvedSpec, SandboxSpec } from './spec.ts'
 
 export interface SdkPort {
     readonly probe: HostProbe

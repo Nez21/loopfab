@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { Effect, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { RuntimeFailure } from '#/errors.ts'
-import type { Command, ExecResult, GuestEntry, Vm, VmMount } from '#/sandbox.ts'
+import { RuntimeFailure } from '../errors.ts'
+import type { Command, ExecResult, GuestEntry, Vm, VmMount } from '../sandbox.ts'
 
 const GUEST = /(^|[=^:\s])(\/source|\/work|\/out|\/artifacts|\/tmp\/loopfab)(?=\/|$|\s)/g
 

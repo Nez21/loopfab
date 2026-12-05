@@ -11,19 +11,12 @@
   "bracketSpacing": true,
   "embeddedLanguageFormatting": "auto",
   "sortImports": {
-    "customGroups": [
-      {
-        "groupName": "hash-alias",
-        "elementNamePattern": ["#/**"]
-      }
-    ],
     "groups": [
       ["value-builtin", "type-import"],
       ["value-external", "type-external"],
-      "hash-alias",
-      ["value-index", "type-index"],
-      ["value-sibling", "type-sibling"],
       ["value-parent", "type-parent"],
+      ["value-sibling", "type-sibling"],
+      ["value-index", "type-index"],
       "unknown"
     ]
   },

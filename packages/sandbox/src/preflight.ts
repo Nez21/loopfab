@@ -1,6 +1,6 @@
 import { Effect } from 'effect'
 
-import { HostUnsupported } from '#/errors.ts'
+import { HostUnsupported } from './errors.ts'
 
 export interface RuntimeInfo {
     readonly msbPath: string

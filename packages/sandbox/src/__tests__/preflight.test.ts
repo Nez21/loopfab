@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 
-import { preflight } from '#/preflight.ts'
+import { preflight } from '../preflight.ts'
 
 import { okProbe } from './fake-sdk.ts'
 

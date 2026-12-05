@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Redacted } from 'effect'
 
-import { resolveSpec, validateSpec } from '#/spec.ts'
+import { resolveSpec, validateSpec } from '../spec.ts'
 
 const DIGEST = `alpine/git@sha256:${'a'.repeat(64)}`
 

@@ -1,5 +1,5 @@
-import type { SdkCommand, SdkExecEvent, SdkExecHandle, SdkFsEntry, SdkPort, SdkVm, SdkVmConfig } from '#/core.ts'
-import type { HostProbe } from '#/preflight.ts'
+import type { SdkCommand, SdkExecEvent, SdkExecHandle, SdkFsEntry, SdkPort, SdkVm, SdkVmConfig } from '../core.ts'
+import type { HostProbe } from '../preflight.ts'
 
 type ScriptStep = SdkExecEvent | { readonly kind: 'wait' } | { readonly kind: 'fail'; readonly message: string }
 

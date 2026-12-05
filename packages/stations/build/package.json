@@ -5,9 +5,6 @@
   "description": "Checked local build station for Loopfab",
   "license": "Apache-2.0",
   "type": "module",
-  "imports": {
-    "#/*": "./src/*"
-  },
   "exports": {
     ".": "./src/index.ts"
   },
@@ -27,20 +24,6 @@
     "vitest": "catalog:"
   },
   "nx": {
-    "targets": {
-      "typecheck": {
-        "dependsOn": [
-          "^typecheck",
-          "^build"
-        ]
-      },
-      "test": {
-        "dependsOn": [
-          "^typecheck",
-          "^build"
-        ]
-      }
-    },
     "tags": [
       "type:station"
     ]

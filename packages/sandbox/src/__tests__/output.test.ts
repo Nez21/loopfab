@@ -5,7 +5,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { exportFile, exportFolder, stopGuestProcesses } from '#/output.ts'
+import { exportFile, exportFolder, stopGuestProcesses } from '../output.ts'
 
 import { makeHostVm } from './host-vm.ts'
 

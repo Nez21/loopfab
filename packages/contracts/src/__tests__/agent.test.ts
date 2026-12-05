@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Cause, Deferred, Effect, Exit, Fiber, Result } from 'effect'
 
-import { Agent, AgentError, Quota } from '#/index.ts'
-import { makeAgentFake } from '#/testing.ts'
+import { Agent, AgentError, Quota } from '../index.ts'
+import { makeAgentFake } from '../testing.ts'
 
 const request = (prompt: string) =>
     Effect.gen(function* () {

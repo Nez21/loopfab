@@ -8,7 +8,7 @@ import {
     InvalidSpec,
     RuntimeFailure,
     WorkspaceError,
-} from '#/errors.ts'
+} from '../errors.ts'
 
 describe('typed failures', () => {
     it('each error carries its tag and fields', () => {

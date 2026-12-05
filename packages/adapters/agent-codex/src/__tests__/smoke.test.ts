@@ -8,7 +8,7 @@ import { Agent } from '@loopfab/contracts'
 import { Sandbox, SandboxLive, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Redacted } from 'effect'
 
-import { makeCodexAgent } from '#/index.ts'
+import { makeCodexAgent } from '../index.ts'
 
 const SECRET_ENV = 'LOOPFAB_CODEX_GATEWAY_KEY'
 const PLACEHOLDER = `$MSB_${SECRET_ENV}`

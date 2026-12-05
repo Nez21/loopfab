@@ -1,4 +1,4 @@
-import type { AllowedHost } from '#/spec.ts'
+import type { AllowedHost } from './spec.ts'
 
 export interface EgressPolicy {
     readonly defaultEgress: 'deny'

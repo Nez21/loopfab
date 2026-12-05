@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Result, Schema } from 'effect'
 
-import { decodeWorkItem, WorkItem, WorkItemDecodeError } from '#/index.ts'
+import { decodeWorkItem, WorkItem, WorkItemDecodeError } from '../index.ts'
 
 describe('decodeWorkItem', () => {
     it.effect.each(['\n', '\r\n'])('preserves the Markdown body after frontmatter with %j line endings', (eol) =>

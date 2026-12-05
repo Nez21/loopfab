@@ -6,7 +6,7 @@ import { makeAgentFake } from '@loopfab/contracts/testing'
 import { Sandbox, SandboxLive, WORK } from '@loopfab/sandbox'
 import { Effect } from 'effect'
 
-import { runBuild } from '#/index.ts'
+import { runBuild } from '../index.ts'
 
 import { fixture } from './fixture.ts'
 

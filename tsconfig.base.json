@@ -17,7 +17,6 @@
     "allowUnusedLabels": false,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "paths": { "#/*": ["${configDir}/src/*"] },
     "types": ["node"],
     "plugins": [{ "name": "@effect/language-service" }]
   }

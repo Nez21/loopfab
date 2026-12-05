@@ -5,7 +5,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { cloneWorkspace, commitWorkspace, exportBundle } from '#/workspace.ts'
+import { cloneWorkspace, commitWorkspace, exportBundle } from '../workspace.ts'
 
 import { makeHostVm } from './host-vm.ts'
 

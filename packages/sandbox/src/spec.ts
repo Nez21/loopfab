@@ -4,7 +4,7 @@ import { isAbsolute, posix } from 'node:path'
 
 import { Effect, Redacted, Schema } from 'effect'
 
-import { InvalidSpec } from '#/errors.ts'
+import { InvalidSpec } from './errors.ts'
 
 const Label = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/))
 const EnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/))

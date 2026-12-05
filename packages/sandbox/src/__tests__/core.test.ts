@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Exit, Fiber, Redacted, Stream } from 'effect'
 
-import { makeSandbox } from '#/core.ts'
-import type { SandboxSpec } from '#/spec.ts'
+import { makeSandbox } from '../core.ts'
+import type { SandboxSpec } from '../spec.ts'
 
 import { stderrEvent, exit, makeFakeSdk, stdoutEvent } from './fake-sdk.ts'
 import type { FakeSdkOptions } from './fake-sdk.ts'
