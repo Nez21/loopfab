@@ -1,0 +1,34 @@
+import type { Agent, WorkItem } from '@loopfab/contracts'
+import type { ExecResult, Identity, SandboxSpec, Vm } from '@loopfab/sandbox'
+import { Schema } from 'effect'
+import type { Layer } from 'effect'
+
+export interface BuildInput {
+    readonly repository: string
+    readonly base: string
+    readonly workItem: WorkItem
+    readonly identity: Identity
+    readonly message: string
+    readonly agentVm: Omit<SandboxSpec, 'mounts'>
+    readonly bindAgent: (vm: Vm) => Layer.Layer<Agent>
+    readonly checkImage: string
+    readonly check: { readonly command: string; readonly timeoutMs: number }
+}
+
+export type CheckResult =
+    | ({ readonly _tag: 'exited' } & ExecResult)
+    | { readonly _tag: 'timed-out'; readonly timeoutMs: number; readonly stdout: string; readonly stderr: string }
+
+type BuildDisposition =
+    | { readonly _tag: 'quota' | 'agent-error' | 'no-changes' }
+    | { readonly _tag: 'invalid-candidate' }
+    | { readonly _tag: 'gate-changed'; readonly path: string }
+    | { readonly _tag: 'check-failed' | 'branch-conflict'; readonly check: CheckResult }
+    | { readonly _tag: 'published'; readonly branch: string; readonly commit: string; readonly check: CheckResult }
+
+export type BuildOutcome = BuildDisposition & { readonly id: string; readonly base: string }
+
+export class BuildFailure extends Schema.TaggedError<BuildFailure>()('BuildFailure', {
+    phase: Schema.Literals(['input', 'scratch', 'capture', 'intake', 'check', 'publish']),
+    operation: Schema.String,
+}) {}
