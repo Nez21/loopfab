@@ -104,7 +104,7 @@ it.effect.each(['interrupt', 'timeout'] as const)(
             if (mode === 'interrupt') {
                 expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
             } else {
-                expect(exit).toEqual(Exit.fail(new AgentError()))
+                expect(exit).toEqual(Exit.fail(new AgentError({ reason: 'timeout' })))
             }
 
             expect([starts, stops]).toEqual([1, 1])
@@ -118,12 +118,35 @@ it.effect('sanitizes command failures and times out stalled startup', () =>
         const stopped = yield* setup(() =>
             Effect.fail(new RuntimeFailure({ vm: 'private-vm', message: 'private input' })),
         )
-        expect(yield* Effect.exit(stopped.agent.run('private prompt'))).toEqual(Exit.fail(new AgentError()))
+        expect(yield* Effect.exit(stopped.agent.run('private prompt'))).toEqual(
+            Exit.fail(new AgentError({ reason: 'runtime' })),
+        )
 
         const stalled = yield* setup(() => Deferred.done(startup, Exit.void).pipe(Effect.andThen(Effect.never)))
         const turn = yield* stalled.agent.run('wait').pipe(Effect.forkChild)
         yield* Deferred.await(startup)
         yield* TestClock.adjust(options.timeoutMs)
-        expect(yield* Fiber.await(turn)).toEqual(Exit.fail(new AgentError()))
+        expect(yield* Fiber.await(turn)).toEqual(Exit.fail(new AgentError({ reason: 'timeout' })))
+    }),
+)
+
+it.effect.each([
+    ['a plain HTTP gateway', { baseUrl: 'http://gateway.example/v1' }],
+    ['gateway credentials in the URL', { baseUrl: 'https://user:pass@gateway.example/v1' }],
+    ['a non-positive deadline', { timeoutMs: 0 }],
+] as const)('reports %s as a configuration error without starting Codex', ([, override]) =>
+    Effect.gen(function* () {
+        let starts = 0
+        const fake = makeSandboxFake()
+        const vm = yield* fake.service.create({ label: 'codex-test', image: 'fixture:latest', allowUnpinned: true })
+        const open: Vm['execStreamWithStdin'] = () =>
+            Effect.sync(() => {
+                starts += 1
+            }).pipe(Effect.andThen(Effect.never))
+        const agent = yield* Agent.pipe(
+            Effect.provide(makeCodexAgent({ ...vm, execStreamWithStdin: open }, { ...options, ...override })),
+        )
+        expect(yield* Effect.exit(agent.run('prompt'))).toEqual(Exit.fail(new AgentError({ reason: 'configuration' })))
+        expect(starts).toBe(0)
     }),
 )

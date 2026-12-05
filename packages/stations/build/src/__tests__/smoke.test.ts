@@ -63,8 +63,12 @@ test('checks the agent candidate in a fresh workspace', () => {
                                     cwd: WORK,
                                 })
                                 .pipe(
-                                    Effect.mapError(() => new AgentError()),
-                                    Effect.flatMap((exec) => (exec.exitCode === 0 ? Effect.void : new AgentError())),
+                                    Effect.mapError(() => new AgentError({ reason: 'runtime' })),
+                                    Effect.flatMap((exec) =>
+                                        exec.exitCode === 0
+                                            ? Effect.void
+                                            : new AgentError({ reason: 'exit', exitCode: exec.exitCode }),
+                                    ),
                                 ),
                         )
                     },

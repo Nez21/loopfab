@@ -5,7 +5,8 @@ import { join } from 'node:path'
 
 import { Effect } from 'effect'
 
-import { BuildFailure } from './model.ts'
+import { buildFailure, fromNode } from './failure.ts'
+import type { BuildFailure } from './model.ts'
 
 export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 export const BASE_REF = 'refs/heads/base'
@@ -25,6 +26,7 @@ const GIT_ENV = {
 interface GitResult {
     readonly code: number
     readonly output: Buffer
+    readonly stderr: Buffer
 }
 
 export const runGit = (
@@ -61,11 +63,11 @@ export const runGit = (
                     killSignal: 'SIGKILL',
                     maxBuffer: HOST_GIT_LIMIT,
                 },
-                (error, output) => {
+                (error, output, stderr) => {
                     if (error === null) {
-                        resolve({ code: 0, output })
+                        resolve({ code: 0, output, stderr })
                     } else if (typeof error.code === 'number') {
-                        resolve({ code: error.code, output })
+                        resolve({ code: error.code, output, stderr })
                     } else {
                         reject(error)
                     }
@@ -76,7 +78,7 @@ export const runGit = (
 
             return promise
         },
-        catch: () => new BuildFailure({ phase, operation }),
+        catch: fromNode(phase, operation),
     }).pipe(Effect.uninterruptible)
 
 export const git = Effect.fnUntraced(function* (
@@ -89,7 +91,10 @@ export const git = Effect.fnUntraced(function* (
     const result = yield* runGit(phase, cwd, operation, args, options)
 
     if (result.code !== 0) {
-        return yield* new BuildFailure({ phase, operation })
+        return yield* buildFailure(phase, operation, {
+            exitCode: result.code,
+            detail: result.stderr.toString('utf8'),
+        })
     }
 
     return result.output
@@ -98,7 +103,7 @@ export const git = Effect.fnUntraced(function* (
 export const scratchDirectory = Effect.acquireRelease(
     Effect.tryPromise({
         try: () => mkdtemp(join(tmpdir(), 'loopfab-build-')),
-        catch: () => new BuildFailure({ phase: 'scratch', operation: 'create-directory' }),
+        catch: fromNode('scratch', 'create-directory'),
     }),
     (path) =>
         Effect.tryPromise(() => rm(path, { recursive: true, force: true })).pipe(
@@ -131,7 +136,7 @@ export const seedSource = Effect.fnUntraced(function* (directory: string, reposi
     const resolved = yield* git('input', repository, 'resolve-base', ['rev-parse', '--verify', base + '^{commit}'])
 
     if (resolved.toString('utf8').trim() !== base) {
-        return yield* new BuildFailure({ phase: 'input', operation: 'resolve-base' })
+        return yield* buildFailure('input', 'resolve-base')
     }
 
     const source = join(directory, 'source.git')

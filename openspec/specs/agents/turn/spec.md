@@ -22,7 +22,7 @@ The service SHALL accept a prompt and complete successfully only when the reques
 
 ### Requirement: Report typed turn failures
 
-The service SHALL report quota or usage-limit exhaustion as `quota` and other expected failures as `agent-error`. The failure SHALL NOT expose credentials or raw provider payloads.
+The service SHALL report quota or usage-limit exhaustion as `quota` and other expected failures as `agent-error`. An `agent-error` SHALL carry a provider-neutral reason, one of `configuration`, `runtime`, `timeout`, `protocol`, `turn-failed` or `exit`, and the agent process exit code when one is known. The failure SHALL NOT expose credentials or raw provider payloads.
 
 #### Scenario: Quota exhausted
 
@@ -32,7 +32,7 @@ The service SHALL report quota or usage-limit exhaustion as `quota` and other ex
 #### Scenario: Other execution failure
 
 - **WHEN** the bound agent fails for a reason other than quota exhaustion
-- **THEN** the caller receives an `agent-error` failure
+- **THEN** the caller receives an `agent-error` failure with a reason it can distinguish without examining text
 
 ### Requirement: Substitute an agent in tests
 

@@ -21,39 +21,59 @@ const writeCommit = (repository: GitFixture, path: string, contents: string) => 
 }
 
 describe('build capture', () => {
-    it.effect.each([new Quota(), new AgentError()])(
-        'returns $_tag without checking or touching dirty host files',
-        (failure, context) =>
-            Effect.gen(function* () {
-                const repository = fixture(context)
-                writeFileSync(join(repository.repository, 'base.txt'), 'dirty host\n')
-                writeFileSync(join(repository.repository, 'private.txt'), 'host only\n')
-                const vm = sandboxFixture(repository.base)
-                let source = ''
-                const result = yield* runBuild({
-                    ...repository.input,
-                    bindAgent: (guest) =>
-                        makeAgentFake((prompt) =>
-                            Effect.sync(() => {
-                                source = guest.mounts[0]?.host ?? ''
-                                expect(repository.git('--git-dir', source, 'show', 'HEAD:base.txt')).toBe(
-                                    'committed base',
-                                )
-                                expect(repository.git('--git-dir', source, 'ls-tree', '--name-only', 'HEAD')).toBe(
-                                    'base.txt',
-                                )
-                                expect(prompt).toBe(repository.input.workItem.body)
-                            }).pipe(Effect.andThen(Effect.fail(failure))),
-                        ),
-                }).pipe(Effect.provide(vm.layer))
+    it.effect.each([
+        { failure: new Quota(), expected: { _tag: 'quota' } },
+        {
+            failure: new AgentError({ reason: 'turn-failed', exitCode: 1 }),
+            expected: { _tag: 'agent-error', reason: 'turn-failed', exitCode: 1 },
+        },
+        { failure: new AgentError({ reason: 'timeout' }), expected: { _tag: 'agent-error', reason: 'timeout' } },
+    ])('returns $expected._tag without checking or touching dirty host files', ({ failure, expected }, context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            writeFileSync(join(repository.repository, 'base.txt'), 'dirty host\n')
+            writeFileSync(join(repository.repository, 'private.txt'), 'host only\n')
+            const vm = sandboxFixture(repository.base)
+            let source = ''
+            const result = yield* runBuild({
+                ...repository.input,
+                bindAgent: (guest) =>
+                    makeAgentFake((prompt) =>
+                        Effect.sync(() => {
+                            source = guest.mounts[0]?.host ?? ''
+                            expect(repository.git('--git-dir', source, 'show', 'HEAD:base.txt')).toBe('committed base')
+                            expect(repository.git('--git-dir', source, 'ls-tree', '--name-only', 'HEAD')).toBe(
+                                'base.txt',
+                            )
+                            expect(prompt).toBe(repository.input.workItem.body)
+                        }).pipe(Effect.andThen(Effect.fail(failure))),
+                    ),
+            }).pipe(Effect.provide(vm.layer))
 
-                expect(result._tag).toBe(failure._tag)
-                expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
-                expect(vm.events.at(-1)?._tag).toBe('Released')
-                expect(existsSync(source)).toBe(false)
-                expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
-                expect(readFileSync(join(repository.repository, 'base.txt'), 'utf8')).toBe('dirty host\n')
-            }),
+            expect(result).toEqual({ ...expected, id: 'fixture', base: repository.base })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+            expect(vm.events.at(-1)?._tag).toBe('Released')
+            expect(existsSync(source)).toBe(false)
+            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+            expect(readFileSync(join(repository.repository, 'base.txt'), 'utf8')).toBe('dirty host\n')
+        }),
+    )
+
+    it.effect('reports the exit code and error output of a failing host Git step', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            const vm = sandboxFixture(repository.base)
+            const failure = yield* Effect.flip(
+                runBuild({ ...repository.input, base: '0'.repeat(repository.base.length) }).pipe(
+                    Effect.provide(vm.layer),
+                ),
+            )
+
+            expect(failure).toMatchObject({ _tag: 'BuildFailure', phase: 'input', operation: 'resolve-base' })
+            expect(failure.exitCode).toBe(128)
+            expect(failure.detail).toMatch(/^fatal: /m)
+            expect(vm.events).toHaveLength(0)
+        }),
     )
 
     it.effect('stops after an unchanged agent checkout', (context) =>

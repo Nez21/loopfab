@@ -61,7 +61,7 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
     return Layer.succeed(Agent, {
         run: (prompt) => {
             if (command === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-                return Effect.fail(new AgentError())
+                return Effect.fail(new AgentError({ reason: 'configuration' }))
             }
 
             return Effect.scoped(
@@ -74,8 +74,11 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                     )
                 }),
             ).pipe(
-                Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError())),
-                Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.fail(new AgentError()) }),
+                Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError({ reason: 'runtime' }))),
+                Effect.timeoutOrElse({
+                    duration: timeoutMs,
+                    orElse: () => Effect.fail(new AgentError({ reason: 'timeout' })),
+                }),
             )
         },
     })

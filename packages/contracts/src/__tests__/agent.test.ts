@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Cause, Deferred, Effect, Exit, Fiber, Result } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Result, Schema } from 'effect'
 
 import { Agent, AgentError, Quota } from '../index.ts'
 import { makeAgentFake } from '../testing.ts'
@@ -21,7 +21,11 @@ describe('Agent', () => {
             const layer = makeAgentFake((prompt) =>
                 Effect.sync(() => {
                     prompts.push(prompt)
-                }).pipe(Effect.andThen(() => Effect.fail(prompt === 'first' ? new Quota() : new AgentError()))),
+                }).pipe(
+                    Effect.andThen(() =>
+                        Effect.fail(prompt === 'first' ? new Quota() : new AgentError({ reason: 'exit', exitCode: 2 })),
+                    ),
+                ),
             )
             const result = yield* Effect.gen(function* () {
                 const first = yield* request('first')
@@ -32,9 +36,17 @@ describe('Agent', () => {
             }).pipe(Effect.provide(layer))
             expect(prompts).toEqual(['first', 'second'])
             expect.assert(Result.isFailure(result))
-            expect(result.failure._tag).toBe('agent-error')
+            expect(result.failure).toMatchObject({ _tag: 'agent-error', reason: 'exit', exitCode: 2 })
         }),
     )
+
+    it('accepts only the provider-neutral reasons and an integer exit code', () => {
+        const decode = Schema.decodeUnknownExit(AgentError)
+        expect(Exit.isSuccess(decode({ _tag: 'agent-error', reason: 'timeout' }))).toBe(true)
+        expect(Exit.isSuccess(decode({ _tag: 'agent-error', reason: 'turn-failed', exitCode: 1 }))).toBe(true)
+        expect(Exit.isFailure(decode({ _tag: 'agent-error', reason: 'codex-crashed' }))).toBe(true)
+        expect(Exit.isFailure(decode({ _tag: 'agent-error', reason: 'exit', exitCode: 1.5 }))).toBe(true)
+    })
 
     it.effect('cancels the active turn and preserves interruption', () =>
         Effect.gen(function* () {

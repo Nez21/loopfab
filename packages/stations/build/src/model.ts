@@ -1,4 +1,4 @@
-import type { Agent, WorkItem } from '@loopfab/contracts'
+import type { Agent, AgentErrorReason, WorkItem } from '@loopfab/contracts'
 import type { ExecResult, Identity, SandboxSpec, Vm } from '@loopfab/sandbox'
 import { Schema } from 'effect'
 import type { Layer } from 'effect'
@@ -20,7 +20,8 @@ export type CheckResult =
     | { readonly _tag: 'timed-out'; readonly timeoutMs: number; readonly stdout: string; readonly stderr: string }
 
 type BuildDisposition =
-    | { readonly _tag: 'quota' | 'agent-error' | 'no-changes' }
+    | { readonly _tag: 'quota' | 'no-changes' }
+    | { readonly _tag: 'agent-error'; readonly reason: AgentErrorReason; readonly exitCode?: number }
     | { readonly _tag: 'invalid-candidate' }
     | { readonly _tag: 'gate-changed'; readonly path: string }
     | { readonly _tag: 'check-failed' | 'branch-conflict'; readonly check: CheckResult }
@@ -31,4 +32,6 @@ export type BuildOutcome = BuildDisposition & { readonly id: string; readonly ba
 export class BuildFailure extends Schema.TaggedError<BuildFailure>()('BuildFailure', {
     phase: Schema.Literals(['input', 'scratch', 'capture', 'intake', 'check', 'publish']),
     operation: Schema.String,
+    exitCode: Schema.optionalKey(Schema.Int),
+    detail: Schema.optionalKey(Schema.String),
 }) {}

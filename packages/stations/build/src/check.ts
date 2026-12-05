@@ -3,8 +3,8 @@ import { join } from 'node:path'
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect } from 'effect'
 
+import { buildFailure, fromSandbox } from './failure.ts'
 import { BASE_REF, fetchArgs, git, initBare, runGit } from './git.ts'
-import { BuildFailure } from './model.ts'
 import type { BuildInput, CheckResult } from './model.ts'
 
 const MAX_CHECK_OUTPUT_BYTES = 64 * 1024
@@ -53,10 +53,8 @@ export const checkCandidate = Effect.fnUntraced(function* (
                     image: input.checkImage,
                     mounts: [{ host: checkSource, guest: SOURCE }],
                 })
-                .pipe(Effect.mapError(() => new BuildFailure({ phase: 'check', operation: 'create-vm' })))
-            yield* cloneWorkspace(vm, snapshot).pipe(
-                Effect.mapError(() => new BuildFailure({ phase: 'check', operation: 'clone-workspace' })),
-            )
+                .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
+            yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
 
             return yield* vm
                 .exec({
@@ -71,7 +69,7 @@ export const checkCandidate = Effect.fnUntraced(function* (
                     Effect.catchTags({
                         CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
                             Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
-                        RuntimeFailure: () => new BuildFailure({ phase: 'check', operation: 'run-check' }),
+                        RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-check')(failure)),
                     }),
                 )
         }),
@@ -104,5 +102,8 @@ export const publishCandidate = Effect.fnUntraced(function* (
         return { _tag: 'branch-conflict', check } as const
     }
 
-    return yield* new BuildFailure({ phase: 'publish', operation: 'create-branch' })
+    return yield* buildFailure('publish', 'create-branch', {
+        exitCode: update.code,
+        detail: update.stderr.toString('utf8'),
+    })
 })

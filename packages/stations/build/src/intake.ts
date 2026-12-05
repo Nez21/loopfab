@@ -3,8 +3,8 @@ import { dirname, join, posix } from 'node:path'
 
 import { Effect } from 'effect'
 
+import { buildFailure, fromNode } from './failure.ts'
 import { CANDIDATE_REF, fetchArgs, git, runGit } from './git.ts'
-import { BuildFailure } from './model.ts'
 
 const PROTECTED =
     /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig.*\.json|\.oxlintrc\.json|.*\.config\..*)$/s
@@ -34,7 +34,7 @@ const inspectTree = Effect.fnUntraced(function* (source: string, commit: string)
 const materializeIgnore = (action: () => Promise<unknown>) =>
     Effect.tryPromise({
         try: action,
-        catch: () => new BuildFailure({ phase: 'intake', operation: 'materialize-base-ignores' }),
+        catch: fromNode('intake', 'materialize-base-ignores'),
     }).pipe(Effect.uninterruptible)
 
 const ignoredAdditions = Effect.fnUntraced(function* (
@@ -79,7 +79,10 @@ const ignoredAdditions = Effect.fnUntraced(function* (
     )
 
     if (result.code !== 0 && result.code !== 1) {
-        return yield* new BuildFailure({ phase: 'intake', operation: 'match-base-ignores' })
+        return yield* buildFailure('intake', 'match-base-ignores', {
+            exitCode: result.code,
+            detail: result.stderr.toString('utf8'),
+        })
     }
 
     return result.output

@@ -151,19 +151,39 @@ class Outcome {
     }
 
     finish(): Effect.Effect<void, Quota | AgentError> {
-        if (this.terminal === 'completed' && this.exit === 0) {
-            return Effect.void
+        const exitCode = this.exit
+
+        if (exitCode === undefined) {
+            return Effect.fail(new AgentError({ reason: 'protocol' }))
         }
 
-        return Effect.fail(
-            this.terminal === 'quota' && this.exit !== undefined && this.exit !== 0 ? new Quota() : new AgentError(),
-        )
+        if (exitCode === 0) {
+            return this.terminal === 'completed'
+                ? Effect.void
+                : Effect.fail(new AgentError({ reason: 'protocol', exitCode }))
+        }
+
+        switch (this.terminal) {
+            case 'quota': {
+                return Effect.fail(new Quota())
+            }
+
+            case 'failed': {
+                return Effect.fail(new AgentError({ reason: 'turn-failed', exitCode }))
+            }
+
+            default: {
+                return Effect.fail(new AgentError({ reason: 'exit', exitCode }))
+            }
+        }
     }
 }
 
 export const readOutcome = <E>(events: Stream.Stream<ExecEvent, E>): Effect.Effect<void, E | AgentError | Quota> =>
     Effect.gen(function* () {
         const outcome = new Outcome()
-        yield* Stream.runForEach(events, (event) => (outcome.push(event) ? Effect.void : Effect.fail(new AgentError())))
+        yield* Stream.runForEach(events, (event) =>
+            outcome.push(event) ? Effect.void : Effect.fail(new AgentError({ reason: 'protocol' })),
+        )
         yield* outcome.finish()
     })
