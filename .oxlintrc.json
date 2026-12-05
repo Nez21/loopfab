@@ -470,7 +470,7 @@
     "unicorn/switch-case-break-position": "error",
     "unicorn-js/template-indent": "error",
     "unicorn/text-encoding-identifier-case": "error",
-    "unicorn/throw-new-error": "error",
+    "unicorn/throw-new-error": "off",
     "logical-assignment-operators": "off",
     "no-negated-condition": "off",
     "no-nested-ternary": "off",
