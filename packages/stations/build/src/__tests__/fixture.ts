@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { makeAgentFake } from '@loopfab/contracts/testing'
 import { Sandbox } from '@loopfab/sandbox'
@@ -35,6 +35,7 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
     writeFileSync(join(repository, 'base.txt'), 'committed base\n')
 
     for (const [path, contents] of Object.entries(files)) {
+        mkdirSync(dirname(join(repository, path)), { recursive: true })
         writeFileSync(join(repository, path), contents)
     }
 

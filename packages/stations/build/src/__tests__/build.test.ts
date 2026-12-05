@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
 import { AgentError, Quota } from '@loopfab/contracts'
@@ -15,6 +15,7 @@ import type { GitFixture } from './fixture.ts'
 const passed = { exitCode: 0, stdout: 'checked\n', stderr: '', stdoutTruncated: false, stderrTruncated: false }
 
 const writeCommit = (repository: GitFixture, path: string, contents: string) => {
+    mkdirSync(dirname(join(repository.repository, path)), { recursive: true })
     writeFileSync(join(repository.repository, path), contents)
     repository.git('add', '-f', '--', path)
     repository.git('commit', '-m', 'guest change')
@@ -163,6 +164,70 @@ describe('candidate intake', () => {
 
                 expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
                 expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+            }),
+    )
+
+    it.effect.each([
+        ['add', 'pnpm-workspace.yaml'],
+        ['modify', 'pnpm-workspace.yaml'],
+        ['add', '.npmrc'],
+        ['modify', '.npmrc'],
+        ['add', 'nx.json'],
+        ['modify', 'nx.json'],
+    ])('rejects a workspace configuration %s of %s before checking', ([change, path], context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, change === 'add' ? {} : { [path]: 'base\n' })
+            writeCommit(repository, path, 'candidate\n')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+        }),
+    )
+
+    it.effect.each([
+        ['modify', 'src/__tests__/sum.ts'],
+        ['modify', 'test/sum.js'],
+        ['modify', 'tests/fixtures/data.json'],
+        ['modify', 'src/sum.test.ts'],
+        ['modify', 'src/sum.spec.js'],
+        ['modify', 'pkg/sum_test.go'],
+        ['modify', 'test_sum.py'],
+        ['delete', 'src/sum.test.ts'],
+        ['rename', 'src/sum.test.ts'],
+    ])('rejects a %s of the existing test %s before checking', ([change, path], context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { [path]: 'assert(true)\n' })
+
+            if (change === 'delete') {
+                repository.git('rm', path)
+                repository.git('commit', '-m', 'remove test')
+            } else if (change === 'rename') {
+                repository.git('mv', path, 'src/renamed.ts')
+                repository.git('commit', '-m', 'rename test')
+            } else {
+                writeCommit(repository, path, 'assert(false)\n')
+            }
+
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+        }),
+    )
+
+    it.effect.each(['src/__tests__/new.test.ts', 'test/new.js', 'src/testing.ts', 'src/contest.ts'])(
+        'publishes a candidate that adds %s',
+        (path, context) =>
+            Effect.gen(function* () {
+                const repository = fixture(context, { 'src/sum.test.ts': 'assert(true)\n' })
+                writeCommit(repository, path, 'assert(true)\n')
+                const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+                const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+                expect(outcome._tag).toBe('published')
             }),
     )
 

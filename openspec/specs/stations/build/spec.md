@@ -28,7 +28,7 @@ The station SHALL use a caller-selected local Git commit as the base, prepare a 
 
 ### Requirement: Validate the candidate against the base
 
-The station SHALL validate the incoming Git bundle and require one candidate commit with the fixed base as its only parent. It SHALL reject unsupported tree entries and additions, deletions, or modifications of protected check inputs. It SHALL omit newly added paths ignored by the base's tracked ignore rules, not by candidate or host-local rules.
+The station SHALL validate the incoming Git bundle and require one candidate commit with the fixed base as its only parent. It SHALL reject unsupported tree entries and additions, deletions, or modifications of protected check inputs. Protected check inputs SHALL include test files present in the base. It SHALL omit newly added paths ignored by the base's tracked ignore rules, not by candidate or host-local rules.
 
 #### Scenario: The bundle does not describe a single child
 
@@ -42,8 +42,18 @@ The station SHALL validate the incoming Git bundle and require one candidate com
 
 #### Scenario: The candidate changes a protected input
 
-- **WHEN** the candidate adds, deletes, or modifies a protected input such as a package manifest or lockfile
+- **WHEN** the candidate adds, deletes, or modifies a protected input such as a package manifest, lockfile, or workspace configuration
 - **THEN** the station reports `gate-changed` without running the check
+
+#### Scenario: The candidate changes an existing test
+
+- **WHEN** the candidate modifies, deletes, or renames a test file present in the base
+- **THEN** the station reports `gate-changed` without running the check
+
+#### Scenario: The candidate adds a test
+
+- **WHEN** the candidate adds a new test file and changes no protected input
+- **THEN** the station validates the candidate and runs the check
 
 #### Scenario: An addition is ignored by the base
 

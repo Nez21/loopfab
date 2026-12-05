@@ -7,8 +7,13 @@ import { buildFailure, fromNode } from './failure.ts'
 import { CANDIDATE_REF, fetchArgs, git, runGit } from './git.ts'
 
 const PROTECTED =
-    /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|tsconfig.*\.json|\.oxlintrc\.json|.*\.config\..*)$/s
+    /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pnpm-workspace\.yaml|\.npmrc|nx\.json|tsconfig.*\.json|\.oxlintrc\.json|.*\.config\..*)$/s
+const TEST_DIRECTORY = /(?:^|\/)(?:__tests__|tests?)\//s
+const TEST_FILE = /^(?:test[_-].+|.+(?:[._-]test|\.spec|_spec)\..+)$/s
 const TREE_ENTRY = /^(100644|100755|120000) blob ([0-9a-f]+)\t/s
+
+const isProtected = (path: string) => PROTECTED.test(posix.basename(path))
+const isTest = (path: string) => TEST_DIRECTORY.test(path) || TEST_FILE.test(posix.basename(path))
 
 type Tree = Map<string, { readonly mode: string; readonly object: string }>
 
@@ -147,7 +152,7 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (PROTECTED.test(posix.basename(path))) {
+        if (isProtected(path) || isTest(path)) {
             return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
         }
 
@@ -159,7 +164,7 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (PROTECTED.test(posix.basename(path))) {
+        if (isProtected(path)) {
             return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
         }
 
