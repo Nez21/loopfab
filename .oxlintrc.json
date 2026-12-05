@@ -93,7 +93,7 @@
     "no-empty-static-block": "error",
     "no-ex-assign": "error",
     "no-extra-boolean-cast": "error",
-    "no-fallthrough": "error",
+    "no-fallthrough": ["error", { "allowEmptyCase": true }],
     "no-func-assign": "error",
     "no-global-assign": "error",
     "no-import-assign": "error",
