@@ -147,23 +147,33 @@ const makeVm = (name: string, spec: ResolvedSpec, sdkVm: SdkVm, scrub: (text: st
 
     const open = (command: Command, hasStdin: boolean) =>
         Effect.acquireRelease(
-            Effect.tryPromise({
-                try: () =>
-                    sdkVm.execStream({
+            Effect.callback<{ handle: SdkExecHandle; exited: boolean }, RuntimeFailure>((resume, signal) => {
+                void sdkVm
+                    .execStream({
                         cmd: command.cmd,
                         args: command.args ?? [],
                         cwd: command.cwd,
                         env: command.env ?? {},
                         hasStdin,
-                    }),
-                catch: failure,
-            }).pipe(Effect.map((handle) => ({ handle, exited: false }))),
+                    })
+                    .then(async (handle) => {
+                        if (signal.aborted) {
+                            await handle.kill().catch(() => {})
+                        } else {
+                            resume(Effect.succeed({ handle, exited: false }))
+                        }
+                    })
+                    .catch((error: unknown) => {
+                        resume(Effect.fail(failure(error)))
+                    })
+            }),
             (opened) =>
                 opened.exited
                     ? Effect.void
                     : attempt(() => opened.handle.kill()).pipe(
                           Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => Effect.void }),
                       ),
+            { interruptible: true },
         )
 
     const events = (opened: { handle: SdkExecHandle; exited: boolean }): Stream.Stream<ExecEvent, RuntimeFailure> =>

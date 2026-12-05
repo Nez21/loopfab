@@ -1,0 +1,82 @@
+import { Agent, AgentError } from '@loopfab/contracts'
+import { WORK } from '@loopfab/sandbox'
+import type { Command, Vm } from '@loopfab/sandbox'
+import { Effect, Layer } from 'effect'
+
+import { readOutcome } from './outcome.ts'
+
+export interface CodexOptions {
+    readonly baseUrl: string
+    readonly model: string
+    readonly secretEnv: string
+    readonly timeoutMs?: number
+}
+
+const DEFAULT_TIMEOUT_MS = 300_000
+
+const invocation = (options: CodexOptions): Command | undefined => {
+    const url = URL.parse(options.baseUrl)
+
+    if (url?.protocol !== 'https:' || url.username || url.password) {
+        return undefined
+    }
+
+    return {
+        cmd: 'codex',
+        cwd: WORK,
+        args: [
+            'exec',
+            '--json',
+            '--ephemeral',
+            '--ignore-user-config',
+            '--ignore-rules',
+            '--dangerously-bypass-approvals-and-sandbox',
+            '-c',
+            'model_provider="loopfab"',
+            '-c',
+            `model=${JSON.stringify(options.model)}`,
+            '-c',
+            'model_providers.loopfab.name="Loopfab gateway"',
+            '-c',
+            `model_providers.loopfab.base_url=${JSON.stringify(url.href)}`,
+            '-c',
+            `model_providers.loopfab.env_key=${JSON.stringify(options.secretEnv)}`,
+            '-c',
+            'model_providers.loopfab.wire_api="responses"',
+            '-c',
+            'model_providers.loopfab.request_max_retries=0',
+            '-c',
+            'model_providers.loopfab.stream_max_retries=0',
+            '-c',
+            'projects."/work".trust_level="untrusted"',
+            '-',
+        ],
+    }
+}
+
+export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent> => {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const command = invocation(options)
+
+    return Layer.succeed(Agent, {
+        run: (prompt) => {
+            if (command === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+                return Effect.fail(new AgentError())
+            }
+
+            return Effect.scoped(
+                Effect.gen(function* () {
+                    const process = yield* vm.execStreamWithStdin(command)
+                    yield* Effect.zip(
+                        process.write(prompt).pipe(Effect.andThen(process.closeStdin)),
+                        readOutcome(process.events),
+                        { concurrent: true },
+                    )
+                }),
+            ).pipe(
+                Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError())),
+                Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.fail(new AgentError()) }),
+            )
+        },
+    })
+}

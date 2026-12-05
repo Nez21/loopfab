@@ -4,6 +4,7 @@ Boots [microsandbox](https://github.com/superradcompany/microsandbox) microVMs f
 
 - Depends on no loopfab package. Only `src/microsandbox.ts` imports `microsandbox`; everything else talks to the internal `SdkPort` in `src/core.ts`.
 - Plain library, not a port: there is one sandbox, and apps provide `SandboxLive` directly.
+- `pnpm nx build @loopfab/sandbox` bundles the public and testing entry points with tsdown. Consumers resolve `dist/`; source tests still use `#/`.
 
 ## Use
 

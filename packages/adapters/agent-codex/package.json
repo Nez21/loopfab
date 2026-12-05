@@ -1,0 +1,48 @@
+{
+  "name": "@loopfab/agent-codex",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Codex CLI agent adapter for Loopfab microVMs",
+  "license": "Apache-2.0",
+  "type": "module",
+  "imports": {
+    "#/*": "./src/*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@loopfab/contracts": "workspace:*",
+    "@loopfab/sandbox": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "nx": {
+    "targets": {
+      "typecheck": {
+        "dependsOn": [
+          "^typecheck",
+          "^build"
+        ]
+      },
+      "test": {
+        "dependsOn": [
+          "^typecheck",
+          "^build"
+        ]
+      }
+    },
+    "tags": [
+      "type:adapter"
+    ]
+  }
+}

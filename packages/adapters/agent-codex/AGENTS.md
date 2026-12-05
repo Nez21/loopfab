@@ -1,0 +1,21 @@
+# @loopfab/agent-codex
+
+Implements the `Agent` contract with the Codex CLI in a caller-owned microVM. Depends on `@loopfab/contracts`, `@loopfab/sandbox`, and Effect. Apps choose this adapter and configure the VM and its host-bound gateway secret.
+
+- Use `Vm` for all guest interaction. Do not run a host Codex process, create a VM, or take the real gateway credential as an adapter option.
+- Codex stdout is untrusted protocol input. Never log the prompt, the transcript, or raw causes. Preserve interruption.
+- Ordinary tests use recorded events and guest command doubles. Real turns belong in the opt-in microVM smoke test.
+
+## Gateway smoke test
+
+Build and cache-load `images/agent-codex/` first. Run from the repository root with `LOOPFAB_CODEX_SMOKE_KEY` supplied securely in the environment. The test makes a real model request.
+
+```sh
+LOOPFAB_CODEX_SMOKE=1 \
+LOOPFAB_CODEX_SMOKE_IMAGE='loopfab-agent-codex@sha256:…' \
+LOOPFAB_CODEX_SMOKE_URL='https://gateway.example/v1' \
+LOOPFAB_CODEX_SMOKE_MODEL='model-name' \
+pnpm nx test @loopfab/agent-codex --skip-nx-cache -- src/__tests__/smoke.test.ts
+```
+
+For a gateway behind a private resolver, set `LOOPFAB_CODEX_SMOKE_DNS` to the nameserver IP and set `LOOPFAB_CODEX_SMOKE_DNS_ALLOW_PRIVATE=1` only if the allowed gateway hostname resolves to a private address.

@@ -1,0 +1,129 @@
+import { expect, it } from '@effect/vitest'
+import { Agent, AgentError } from '@loopfab/contracts'
+import { RuntimeFailure } from '@loopfab/sandbox'
+import type { Command, ExecEvent, InteractiveExec, Vm } from '@loopfab/sandbox'
+import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import { Cause, Deferred, Effect, Exit, Fiber, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
+
+import { makeCodexAgent } from '#/index.ts'
+
+const options = {
+    baseUrl: 'https://gateway.example/v1',
+    model: 'fixture-model',
+    secretEnv: 'GATEWAY_KEY',
+    timeoutMs: 100,
+}
+const completion: ExecEvent = {
+    _tag: 'Stdout',
+    data: new TextEncoder().encode(
+        '{"type":"turn.completed","usage":{"input_tokens":4,"cached_input_tokens":0,"output_tokens":2,"reasoning_output_tokens":0}}\n',
+    ),
+}
+
+const setup = Effect.fnUntraced(function* (open: Vm['execStreamWithStdin']) {
+    const fake = makeSandboxFake({ scripts: [{ argv: ['echo', 'still here'], reply: { stdout: 'still here' } }] })
+    const vm = yield* fake.service.create({ label: 'codex-test', image: 'fixture:latest', allowUnpinned: true })
+    const layer = makeCodexAgent({ ...vm, execStreamWithStdin: open }, options)
+    const agent = yield* Agent.pipe(Effect.provide(layer))
+
+    return { agent, vm }
+})
+
+it.effect('sends exact stdin and EOF while consuming events from one invocation', () =>
+    Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>()
+        const eof = yield* Deferred.make<void>()
+        const commands: Command[] = []
+        const input: (string | Uint8Array)[] = []
+        const prompt = '--not-an-option\n雪\n$(echo not a shell)\n'
+        const { agent } = yield* setup((command) =>
+            Effect.sync((): InteractiveExec => {
+                commands.push(command)
+
+                return {
+                    events: Stream.unwrap(
+                        Deferred.done(reading, Exit.void).pipe(
+                            Effect.andThen(Deferred.await(eof)),
+                            Effect.as(Stream.make(completion, { _tag: 'Exit', code: 0 } satisfies ExecEvent)),
+                        ),
+                    ),
+                    write: (data) =>
+                        Deferred.await(reading).pipe(
+                            Effect.andThen(
+                                Effect.sync(() => {
+                                    input.push(data)
+                                }),
+                            ),
+                        ),
+                    closeStdin: Deferred.done(eof, Exit.void).pipe(Effect.asVoid),
+                }
+            }),
+        )
+
+        yield* agent.run(prompt)
+        expect(input).toEqual([prompt])
+        expect(commands).toEqual([expect.objectContaining({ cmd: 'codex', cwd: '/work' })])
+        expect(commands[0]?.args?.at(-1)).toBe('-')
+        expect(commands[0]?.args).not.toContain(prompt)
+    }),
+)
+
+it.effect.each(['interrupt', 'timeout'] as const)(
+    'stops stalled stdin on %s without closing the VM or retrying',
+    (mode) =>
+        Effect.gen(function* () {
+            const writing = yield* Deferred.make<void>()
+            let starts = 0
+            let stops = 0
+            const { agent, vm } = yield* setup(() =>
+                Effect.acquireRelease(
+                    Effect.sync((): InteractiveExec => {
+                        starts += 1
+
+                        return {
+                            events: Stream.never,
+                            write: () => Deferred.done(writing, Exit.void).pipe(Effect.andThen(Effect.never)),
+                            closeStdin: Effect.die('stdin never completed'),
+                        }
+                    }),
+                    () =>
+                        Effect.sync(() => {
+                            stops += 1
+                        }),
+                ),
+            )
+            const turn = yield* agent.run('wait').pipe(Effect.forkChild)
+            yield* Deferred.await(writing)
+
+            yield* mode === 'interrupt' ? Fiber.interrupt(turn) : TestClock.adjust(options.timeoutMs)
+
+            const exit = yield* Fiber.await(turn)
+            expect.assert(Exit.isFailure(exit))
+
+            if (mode === 'interrupt') {
+                expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+            } else {
+                expect(exit).toEqual(Exit.fail(new AgentError()))
+            }
+
+            expect([starts, stops]).toEqual([1, 1])
+            expect((yield* vm.exec({ cmd: 'echo', args: ['still here'] })).stdout).toBe('still here')
+        }),
+)
+
+it.effect('sanitizes command failures and times out stalled startup', () =>
+    Effect.gen(function* () {
+        const startup = yield* Deferred.make<void>()
+        const stopped = yield* setup(() =>
+            Effect.fail(new RuntimeFailure({ vm: 'private-vm', message: 'private input' })),
+        )
+        expect(yield* Effect.exit(stopped.agent.run('private prompt'))).toEqual(Exit.fail(new AgentError()))
+
+        const stalled = yield* setup(() => Deferred.done(startup, Exit.void).pipe(Effect.andThen(Effect.never)))
+        const turn = yield* stalled.agent.run('wait').pipe(Effect.forkChild)
+        yield* Deferred.await(startup)
+        yield* TestClock.adjust(options.timeoutMs)
+        expect(yield* Fiber.await(turn)).toEqual(Exit.fail(new AgentError()))
+    }),
+)

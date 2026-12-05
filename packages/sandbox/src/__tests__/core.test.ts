@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Exit, Redacted, Stream } from 'effect'
+import { Effect, Exit, Fiber, Redacted, Stream } from 'effect'
 
 import { makeSandbox } from '#/core.ts'
 import type { SandboxSpec } from '#/spec.ts'
@@ -240,6 +240,56 @@ describe('streamed exec', () => {
 
             expect(first).toHaveLength(1)
             expect(log).toContain('kill-exec tail')
+            expect((yield* vm.exec({ cmd: 'echo' })).stdout).toBe('ok')
+        }),
+    )
+
+    it.live('Startup timeout returns before the SDK and kills a late process handle', () =>
+        Effect.gen(function* () {
+            const { sdk } = makeFakeSdk({ script: () => [stdoutEvent('ok'), exit(0)] })
+            const started = Promise.withResolvers<void>()
+            const released = Promise.withResolvers<void>()
+            const killed = Promise.withResolvers<void>()
+            const sandbox = makeSandbox(
+                {
+                    ...sdk,
+                    create: async (config) => {
+                        const vm = await sdk.create(config)
+
+                        return {
+                            ...vm,
+                            execStream: async (command) => {
+                                const handle = await vm.execStream(command)
+
+                                if (command.cmd !== 'slow') {
+                                    return handle
+                                }
+
+                                started.resolve()
+                                await released.promise
+
+                                return {
+                                    ...handle,
+                                    kill: async () => {
+                                        await handle.kill()
+                                        killed.resolve()
+                                    },
+                                }
+                            },
+                        }
+                    },
+                },
+                fast,
+            )
+            const vm = yield* sandbox.create(SPEC)
+            const opening = Effect.scoped(vm.execStreamWithStdin({ cmd: 'slow' }))
+            const fiber = yield* opening.pipe(Effect.timeout('100 millis'), Effect.forkChild)
+            yield* Effect.promise(() => started.promise)
+            const failure = yield* Effect.flip(Fiber.join(fiber))
+            expect(failure._tag).toBe('TimeoutError')
+
+            released.resolve()
+            yield* Effect.promise(() => killed.promise)
             expect((yield* vm.exec({ cmd: 'echo' })).stdout).toBe('ok')
         }),
     )

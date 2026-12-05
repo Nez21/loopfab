@@ -1,0 +1,97 @@
+# Spec Delta
+
+## Purpose
+
+Runs a single Codex CLI turn in a prepared microVM and maps its outcome to the provider-neutral Agent contract. Defines the base image and the boundary for caller-supplied images.
+
+## ADDED Requirements
+
+### Requirement: Run Codex in the prepared VM
+
+The adapter SHALL run one noninteractive Codex turn in the caller's prepared `/work` using the guest executable. It SHALL send the prompt as input, not as shell code or command arguments. It SHALL use the caller's gateway and model configuration without taking ownership of the VM, changing its network policy, or receiving the real gateway credential.
+
+#### Scenario: Prompt is passed as data
+
+- **GIVEN** a VM with a prepared `/work` and an allowed HTTPS gateway
+- **WHEN** the caller submits a multiline prompt whose first line starts with `--`
+- **THEN** the guest Codex process receives the prompt as data followed by EOF
+- **AND** its workspace changes remain in the caller's VM
+
+#### Scenario: Gateway credential stays on the host
+
+- **GIVEN** the sandbox binds a credential to the allowed gateway host
+- **WHEN** the adapter starts Codex using that credential's environment variable name
+- **THEN** only the sandbox's placeholder is present in the guest, and only the sandbox proxy substitutes the real credential
+
+#### Scenario: Candidate config cannot choose the provider
+
+- **GIVEN** `/work` contains project configuration naming another provider or an MCP server
+- **WHEN** a turn runs
+- **THEN** the adapter uses the caller-supplied provider settings and does not start that project's MCP server
+
+### Requirement: Report successful turn completion
+
+A turn SHALL succeed only after a valid Codex completion event and a successful process exit, with no conflicting terminal failure. The adapter SHALL frame stdout JSONL independently of stderr and SHALL NOT treat model messages, tool output, or stderr as terminal evidence.
+
+#### Scenario: Completion split across chunks
+
+- **WHEN** a valid completion record is split across stdout chunks with stderr interleaved, followed by exit zero
+- **THEN** the turn succeeds without exposing provider output
+
+#### Scenario: Exit zero without completion
+
+- **WHEN** the process exits zero without a valid completion record
+- **THEN** the turn fails as `agent-error`
+
+#### Scenario: Completion followed by nonzero exit
+
+- **WHEN** the process reports completion but then exits nonzero
+- **THEN** the turn fails as `agent-error`
+
+### Requirement: Classify terminal turn failures
+
+The adapter SHALL return `quota` for recognized terminal gateway quota or usage-limit evidence and `agent-error` for other expected failures, including malformed protocol data or runtime failures. It SHALL NOT include raw output, prompt text, or credentials in failures or logs.
+
+#### Scenario: Gateway exhausts its request limit
+
+- **WHEN** Codex reports a terminal failure matching the recorded gateway retry-exhausted HTTP 429 message and exits nonzero
+- **THEN** the turn fails as `quota`
+
+#### Scenario: A model message mentions a limit
+
+- **WHEN** a model message, tool output, or stderr contains the quota marker without a terminal quota failure
+- **THEN** the marker does not affect the outcome
+
+#### Scenario: Terminal record is malformed
+
+- **WHEN** stdout contains a malformed JSONL record or a completion or failure record with an invalid payload
+- **THEN** the turn fails as `agent-error` without exposing the record
+
+### Requirement: Bound and cancel the invocation
+
+The adapter SHALL enforce a finite deadline across process startup, prompt delivery and event consumption. It SHALL bound retained output, stop the command on timeout or caller interruption, and leave the caller's VM open. Timeout SHALL be `agent-error`; caller interruption SHALL remain interruption. The adapter SHALL NOT restart the turn.
+
+#### Scenario: Provider disconnect stalls Codex
+
+- **WHEN** the process does not terminate before the deadline
+- **THEN** the adapter stops it and returns `agent-error` without starting another turn
+
+#### Scenario: Caller interrupts the turn
+
+- **WHEN** the caller interrupts while Codex is running
+- **THEN** the command stops, the caller observes interruption, and the VM can still run another command
+
+### Requirement: Supply a compatible Codex base image
+
+The project SHALL provide a buildable non-root OCI base image with pinned upstream base and Codex CLI versions, a writable guest home and `/work`, and Git and the guest tools required for workspace handoff. It SHALL contain no bundled gateway settings, credentials, or MCP servers. A caller MAY boot an extension or another compatible image by digest without changing the adapter.
+
+#### Scenario: Boot the supplied image
+
+- **WHEN** the project builds and loads the base image into the sandbox image cache
+- **THEN** the emitted digest reference boots from that cache and runs the pinned Codex version as a non-root user
+
+#### Scenario: Boot a compatible custom image
+
+- **GIVEN** the caller boots a digest-pinned image with the compatible Codex CLI and guest workspace layout
+- **WHEN** the adapter runs a turn
+- **THEN** it uses the same invocation and outcome contract without checking for a project-owned image name
