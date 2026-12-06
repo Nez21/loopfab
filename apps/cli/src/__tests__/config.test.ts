@@ -1,0 +1,304 @@
+import { mkdirSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describe, expect, it } from '@effect/vitest'
+import { runBuild } from '@loopfab/build'
+import { Quota } from '@loopfab/contracts'
+import { makeAgentFake } from '@loopfab/contracts/testing'
+import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import { Effect, Option } from 'effect'
+
+import { CONFIG_PATH, EMPTY_CONFIG, MAX_CONFIG_BYTES, decodeConfig, loadConfig } from '../config.ts'
+import type { Build } from '../run.ts'
+import { runIssue } from '../run.ts'
+import { specIssue } from '../spec.ts'
+import type { SpecStation } from '../spec.ts'
+
+import { IMAGE, buildFake, repositoryFixture, write } from './fixture.ts'
+
+const FULL = `version: 1
+agent:
+  model: model-config
+  image: image-config
+  timeoutSeconds: 120
+build:
+  check:
+    command: pnpm check
+    timeoutSeconds: 900
+    image: check-config
+  maxRepairs: 1
+spec:
+  check:
+    timeoutSeconds: 60
+  maxRepairs: 0
+  maxQuestionRounds: 5
+`
+
+const sandbox = makeSandboxFake({
+    scripts: [
+        { argv: ['git'], reply: {} },
+        { argv: ['rm'], reply: {} },
+    ],
+}).layer
+
+const quota: Build = (input) => runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) })
+
+const reasonOf = (text: string) =>
+    decodeConfig(text).pipe(
+        Effect.flip,
+        Effect.map((refused) => refused.reason),
+    )
+
+const published = (input: Parameters<Build>[0]) =>
+    ({
+        _tag: 'no-changes',
+        id: input.workItem.id,
+        base: input.base,
+        checks: [],
+    }) as const
+
+function configured(context: Parameters<typeof repositoryFixture>[0], text: string) {
+    const fixture = repositoryFixture(context)
+    write(fixture.repository, CONFIG_PATH, text)
+    fixture.git('add', CONFIG_PATH)
+    fixture.git('commit', '-m', 'config')
+
+    return { ...fixture, base: fixture.git('rev-parse', 'HEAD') }
+}
+
+describe('decodeConfig', () => {
+    it.effect('decodes every setting', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig(FULL)
+
+            expect(config).toEqual({
+                version: 1,
+                agent: { model: 'model-config', image: 'image-config', timeoutSeconds: 120 },
+                build: { check: { command: 'pnpm check', timeoutSeconds: 900, image: 'check-config' }, maxRepairs: 1 },
+                spec: { check: { timeoutSeconds: 60 }, maxRepairs: 0, maxQuestionRounds: 5 },
+            })
+        }),
+    )
+
+    it.effect.each([
+        ['version: 1\nbuild:\n  check:\n    timeoutSecs: 3\n', 'build.check.timeoutSecs'],
+        ['version: 2\n', 'version'],
+        ['agent:\n  model: m\n', 'version'],
+        ['version: 1\nbuild:\n  maxRepairs: -1\n', 'build.maxRepairs'],
+        ['version: 1\nagent:\n  timeoutSeconds: 0\n', 'agent.timeoutSeconds'],
+        ['version: 1\nagent:\n  model: ""\n', 'agent.model'],
+        ['version: 1\nversion: 1\n', 'Map keys must be unique'],
+        ['version: 1\nagent: [\n', 'line'],
+        ['version: 1\n---\nversion: 1\n', 'multiple documents'],
+        ['version: &v 1\nagent:\n  timeoutSeconds: *v\n', 'aliases are not allowed'],
+        ['', 'is empty'],
+        ['# only a comment\n', 'is empty'],
+    ])('refuses %j naming %s', ([text, expected]) =>
+        Effect.gen(function* () {
+            const reason = yield* reasonOf(text)
+
+            expect(reason.startsWith(`${CONFIG_PATH}: `)).toBe(true)
+            expect(reason).toContain(expected)
+        }),
+    )
+})
+
+describe('loadConfig', () => {
+    it.effect('uses built-in defaults without a config file', (context) =>
+        Effect.gen(function* () {
+            const { repository, base } = repositoryFixture(context)
+
+            expect(yield* loadConfig(repository, base)).toEqual(EMPTY_CONFIG)
+        }),
+    )
+
+    it.effect('reads the file at the base commit, not the worktree', (context) =>
+        Effect.gen(function* () {
+            const { repository, base } = configured(context, 'version: 1\nbuild:\n  maxRepairs: 1\n')
+            write(repository, CONFIG_PATH, 'version: 1\nbuild:\n  maxRepairs: 7\n')
+
+            expect(yield* loadConfig(repository, base)).toEqual({ version: 1, build: { maxRepairs: 1 } })
+        }),
+    )
+
+    it.effect('refuses a symlinked config file', (context) =>
+        Effect.gen(function* () {
+            const { repository, git } = repositoryFixture(context)
+            write(repository, 'elsewhere.yaml', 'version: 1\n')
+            mkdirSync(join(repository, '.loopfab'))
+            symlinkSync('../elsewhere.yaml', join(repository, CONFIG_PATH))
+            git('add', '.')
+            git('commit', '-m', 'link')
+
+            const refused = yield* Effect.flip(loadConfig(repository, git('rev-parse', 'HEAD')))
+
+            expect(refused.reason).toBe(`${CONFIG_PATH}: must be a regular file`)
+        }),
+    )
+
+    it.effect('refuses an oversized config file', (context) =>
+        Effect.gen(function* () {
+            const { repository, base } = configured(context, `version: 1\n#${'x'.repeat(MAX_CONFIG_BYTES)}\n`)
+            const refused = yield* Effect.flip(loadConfig(repository, base))
+
+            expect(refused.reason).toBe(`${CONFIG_PATH}: is larger than ${MAX_CONFIG_BYTES} bytes`)
+        }),
+    )
+})
+
+describe('settings', () => {
+    it.effect('fills unset flags from the config', (context) =>
+        Effect.gen(function* () {
+            const { request } = configured(context, FULL)
+            const fake = buildFake(published)
+
+            yield* runIssue(
+                {
+                    ...request,
+                    model: Option.none(),
+                    agentImage: Option.none(),
+                    agentTimeoutSeconds: Option.none(),
+                    check: { command: Option.none(), timeoutSeconds: Option.none() },
+                    maxRepairs: Option.none(),
+                },
+                fake.build,
+            )
+
+            expect(fake.inputs[0]).toMatchObject({
+                agentVm: { image: 'image-config' },
+                checkImage: 'check-config',
+                check: { command: 'pnpm check', timeoutMs: 900_000 },
+                maxRepairs: 1,
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('prefers flags over the config', (context) =>
+        Effect.gen(function* () {
+            const { request } = configured(context, FULL)
+            const fake = buildFake(published)
+
+            yield* runIssue(
+                { ...request, checkImage: Option.some('check-flag'), maxRepairs: Option.some(0) },
+                fake.build,
+            )
+
+            expect(fake.inputs[0]).toMatchObject({
+                agentVm: { image: IMAGE },
+                checkImage: 'check-flag',
+                check: { command: 'node --test', timeoutMs: 1000 },
+                maxRepairs: 0,
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('uses built-in defaults when neither sets a value', (context) =>
+        Effect.gen(function* () {
+            const { request } = repositoryFixture(context)
+            const fake = buildFake(published)
+
+            yield* runIssue(
+                {
+                    ...request,
+                    check: { command: Option.some('node --test'), timeoutSeconds: Option.none() },
+                    maxRepairs: Option.none(),
+                },
+                fake.build,
+            )
+
+            expect(fake.inputs[0]).toMatchObject({ checkImage: IMAGE, check: { timeoutMs: 600_000 }, maxRepairs: 2 })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each([
+        [
+            'model',
+            { model: Option.none() },
+            'set the model with --model, LOOPFAB_MODEL or agent.model in .loopfab/config.yaml',
+        ],
+        [
+            'agent image',
+            { agentImage: Option.none() },
+            'set the agent image with --agent-image, LOOPFAB_AGENT_IMAGE or agent.image in .loopfab/config.yaml',
+        ],
+        [
+            'check command',
+            { check: { command: Option.none(), timeoutSeconds: Option.none() } },
+            'set the check command with --check or build.check.command in .loopfab/config.yaml',
+        ],
+    ] as const)('refuses a run without a %s', ([, missing, reason], context) =>
+        Effect.gen(function* () {
+            const { request } = repositoryFixture(context)
+            const fake = buildFake(published)
+            const refused = yield* Effect.flip(runIssue({ ...request, ...missing }, fake.build))
+
+            expect(refused).toMatchObject({ _tag: 'Refused', reason })
+            expect(fake.inputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses an invalid config before the build starts', (context) =>
+        Effect.gen(function* () {
+            const { request } = configured(context, 'version: 1\nworkflows: {}\n')
+            const fake = buildFake(published)
+            const refused = yield* Effect.flip(runIssue(request, fake.build))
+
+            expect(refused.reason).toContain('workflows')
+            expect(fake.inputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('reads the config of a resumed run at its recorded base', (context) =>
+        Effect.gen(function* () {
+            const { git, repository, request } = configured(context, 'version: 1\nbuild:\n  maxRepairs: 1\n')
+            const unset = { ...request, maxRepairs: Option.none() }
+            yield* runIssue(unset, quota)
+            write(repository, CONFIG_PATH, 'version: 1\nbuild:\n  maxRepairs: 0\n')
+            git('commit', '-am', 'change config')
+            const fake = buildFake(published)
+
+            yield* runIssue(unset, fake.build)
+
+            expect(fake.inputs[0]?.maxRepairs).toBe(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('fills the spec settings from the config', (context) =>
+        Effect.gen(function* () {
+            const { request } = configured(context, FULL)
+            const inputs: Parameters<SpecStation>[0][] = []
+            const station: SpecStation = (input) =>
+                Effect.sync(() => {
+                    inputs.push(input)
+
+                    return {
+                        _tag: 'no-changes',
+                        id: input.workItem.id,
+                        base: input.base,
+                        checks: [],
+                        reviews: [],
+                    } as const
+                })
+            const { check: _check, maxRepairs: _maxRepairs, ...agent } = request
+
+            yield* specIssue(
+                {
+                    ...agent,
+                    checkImage: Option.none(),
+                    checkTimeoutSeconds: Option.none(),
+                    maxRepairs: Option.none(),
+                    maxQuestionRounds: Option.none(),
+                    answers: Option.none(),
+                },
+                station,
+            )
+
+            expect(inputs[0]).toMatchObject({
+                checkImage: IMAGE,
+                checkTimeoutMs: 60_000,
+                maxRepairs: 0,
+                maxQuestionRounds: 5,
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+})

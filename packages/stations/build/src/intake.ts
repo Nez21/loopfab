@@ -10,7 +10,9 @@ const PROTECTED =
 const TEST_DIRECTORY = /(?:^|\/)(?:__tests__|tests?)\//s
 const TEST_FILE = /^(?:test[_-].+|.+(?:[._-]test|\.spec|_spec)\..+)$/s
 
-const isProtected = (path: string) => PROTECTED.test(posix.basename(path))
+const LOOPFAB_CONFIG = /^\.loopfab(?:\/|$)/s
+
+const isProtected = (path: string) => PROTECTED.test(posix.basename(path)) || LOOPFAB_CONFIG.test(path)
 const isTest = (path: string) => TEST_DIRECTORY.test(path) || TEST_FILE.test(posix.basename(path))
 
 const latin1 = (text: string) => Buffer.from(text, 'utf8').toString('latin1')

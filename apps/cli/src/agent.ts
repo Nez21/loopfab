@@ -6,14 +6,15 @@ import { Clock, Effect, Option } from 'effect'
 import type { Prepared } from './preflight.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest } from './request.ts'
+import type { AgentSettings } from './settings.ts'
 
-const agentVm = (request: AgentRequest, prepared: Prepared): Omit<SandboxSpec, 'mounts'> => {
+const agentVm = (request: AgentRequest, settings: AgentSettings, prepared: Prepared): Omit<SandboxSpec, 'mounts'> => {
     const host = prepared.endpoint.hostname
     const port = prepared.endpoint.port === '' ? 443 : Number(prepared.endpoint.port)
 
     return {
         label: 'agent',
-        image: request.agentImage,
+        image: settings.agentImage,
         allow: [{ host, port }],
         secret: { env: API_KEY_ENV, value: prepared.key, host },
         ...Option.match(request.dns, {
@@ -25,7 +26,12 @@ const agentVm = (request: AgentRequest, prepared: Prepared): Omit<SandboxSpec, '
     }
 }
 
-export const attemptInput = Effect.fnUntraced(function* (request: AgentRequest, prepared: Prepared, message: string) {
+export const attemptInput = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    settings: AgentSettings,
+    prepared: Prepared,
+    message: string,
+) {
     const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000)
 
     return {
@@ -34,14 +40,14 @@ export const attemptInput = Effect.fnUntraced(function* (request: AgentRequest, 
         workItem: prepared.workItem,
         identity: { ...prepared.author, timestamp: seconds },
         message,
-        agentVm: agentVm(request, prepared),
+        agentVm: agentVm(request, settings, prepared),
         bindAgent: (vm: Parameters<BuildInput['bindAgent']>[0]) =>
             makeCodexAgent(vm, {
                 baseUrl: prepared.endpoint.href,
-                model: request.model,
+                model: settings.model,
                 secretEnv: API_KEY_ENV,
-                timeoutMs: request.agentTimeoutMs,
+                timeoutMs: settings.agentTimeoutMs,
             }),
-        checkImage: Option.getOrElse(request.checkImage, () => request.agentImage),
+        checkImage: settings.checkImage,
     }
 })

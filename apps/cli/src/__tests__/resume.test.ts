@@ -121,7 +121,13 @@ describe('showStatus', () => {
             const { check: _check, maxRepairs: _maxRepairs, ...agent } = request
             yield* runIssue(request, quota)
             yield* specIssue(
-                { ...agent, checkTimeoutMs: 1000, maxRepairs: 0, maxQuestionRounds: 1, answers: Option.none() },
+                {
+                    ...agent,
+                    checkTimeoutSeconds: Option.some(1),
+                    maxRepairs: Option.some(0),
+                    maxQuestionRounds: Option.some(1),
+                    answers: Option.none(),
+                },
                 specQuota,
             )
 

@@ -184,3 +184,12 @@ When the build input names a fixed directory, the build SHALL treat every path i
 - **GIVEN** the same fixed directory
 - **WHEN** the candidate adds `openspec/changes/add-farewell/specs/extra/spec.md`
 - **THEN** the outcome is `gate-changed` for that path
+
+### Requirement: Protect the loopfab configuration
+
+The station SHALL treat every path under `.loopfab/` as a protected check input: a candidate that adds, changes or deletes one SHALL end as `gate-changed`.
+
+#### Scenario: The candidate edits the config
+
+- **WHEN** the candidate changes `.loopfab/config.yaml`
+- **THEN** the outcome is `gate-changed` naming that path and no check runs

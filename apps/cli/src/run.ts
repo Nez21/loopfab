@@ -8,6 +8,7 @@ import { Effect, Option } from 'effect'
 import { attemptInput } from './agent.ts'
 import { preflight } from './preflight.ts'
 import type { RunRequest } from './request.ts'
+import { buildSettings } from './settings.ts'
 import { STAGES } from './stage.ts'
 import type { RunResult } from './summary.ts'
 
@@ -15,12 +16,13 @@ export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, StageFail
 
 export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, build: Build) {
     const prepared = yield* preflight(request, STAGES.build).pipe(Effect.provide(makeOpenSpec()))
-    const attempt = yield* attemptInput(request, prepared, `loopfab: ${prepared.workItem.id}`)
+    const settings = yield* buildSettings(request, prepared.config)
+    const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab: ${prepared.workItem.id}`)
 
     const result: RunResult = yield* build({
         ...attempt,
-        check: request.check,
-        maxRepairs: request.maxRepairs,
+        check: settings.check,
+        maxRepairs: settings.maxRepairs,
         fixed: prepared.fixed,
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),

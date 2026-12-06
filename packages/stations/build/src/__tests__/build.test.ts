@@ -189,6 +189,35 @@ describe('candidate intake', () => {
     )
 
     it.effect.each([
+        ['add', '.loopfab/config.yaml'],
+        ['modify', '.loopfab/config.yaml'],
+        ['add', '.loopfab/workflows/fix.yaml'],
+        ['add', '.loopfab'],
+    ])('rejects a loopfab configuration %s of %s before checking', ([change, path], context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, change === 'add' ? {} : { [path]: 'version: 1\n' })
+            writeCommit(repository, path, 'version: 2\n')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+        }),
+    )
+
+    it.effect('rejects deleting the loopfab configuration before checking', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { '.loopfab/config.yaml': 'version: 1\n' })
+            repository.git('rm', '.loopfab/config.yaml')
+            repository.git('commit', '-m', 'remove config')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path: '.loopfab/config.yaml' })
+        }),
+    )
+
+    it.effect.each([
         ['modify', 'src/__tests__/sum.ts'],
         ['modify', 'test/sum.js'],
         ['modify', 'tests/fixtures/data.json'],

@@ -37,9 +37,9 @@ function specFixture(context: Parameters<typeof repositoryFixture>[0]) {
     const { check: _check, maxRepairs: _maxRepairs, ...agent } = fixture.request
     const request: SpecRequest = {
         ...agent,
-        checkTimeoutMs: 300_000,
-        maxRepairs: 2,
-        maxQuestionRounds: 3,
+        checkTimeoutSeconds: Option.some(300),
+        maxRepairs: Option.some(2),
+        maxQuestionRounds: Option.some(3),
         answers: Option.none(),
     }
 

@@ -6,4 +6,5 @@
 - A failed check gets up to `--max-repairs` repair turns in the same agent session.
 - Runs are recorded under `refs/loopfab/runs/<stage>/<id>`: rerunning `loopfab build` on the same issue continues a run paused by quota or interrupted, and `loopfab status [id]` shows recorded runs.
 - `loopfab spec <issue.md>` drafts a native OpenSpec change and publishes it on `loopfab/spec/<id>` after offline validation and independent Goldfish review. The agent's questions are asked on a terminal, or printed with exit code 5 for a rerun with `--answers <file>`. Publication does not approve, apply, or archive the change.
+- `.loopfab/config.yaml` in the repository sets the model, images, check command, timeouts and limits; flags and environment variables override it. A build candidate that touches `.loopfab/` ends as `gate-changed`.
 - `loopfab build openspec/changes/<id>` builds a merged spec change by working through its tasks; only `tasks.md` in the change folder may change.

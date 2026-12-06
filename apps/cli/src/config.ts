@@ -1,0 +1,134 @@
+import { Effect, Option, Schema, SchemaIssue } from 'effect'
+import { parseDocument } from 'yaml'
+
+import { Refused } from './errors.ts'
+import { git } from './git.ts'
+
+export const CONFIG_PATH = '.loopfab/config.yaml'
+export const MAX_CONFIG_BYTES = 64 * 1024
+
+export const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
+export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const Text = Schema.String.check(Schema.isMinLength(1))
+
+const AgentConfig = Schema.Struct({
+    model: Schema.optionalKey(Text),
+    image: Schema.optionalKey(Text),
+    timeoutSeconds: Schema.optionalKey(Seconds),
+})
+
+const BuildConfig = Schema.Struct({
+    check: Schema.optionalKey(
+        Schema.Struct({
+            command: Schema.optionalKey(Text),
+            timeoutSeconds: Schema.optionalKey(Seconds),
+            image: Schema.optionalKey(Text),
+        }),
+    ),
+    maxRepairs: Schema.optionalKey(Count),
+})
+
+const SpecConfig = Schema.Struct({
+    check: Schema.optionalKey(
+        Schema.Struct({
+            timeoutSeconds: Schema.optionalKey(Seconds),
+            image: Schema.optionalKey(Text),
+        }),
+    ),
+    maxRepairs: Schema.optionalKey(Count),
+    maxQuestionRounds: Schema.optionalKey(Count),
+})
+
+export const RepositoryConfig = Schema.Struct({
+    version: Schema.Literal(1),
+    agent: Schema.optionalKey(AgentConfig),
+    build: Schema.optionalKey(BuildConfig),
+    spec: Schema.optionalKey(SpecConfig),
+})
+
+export type RepositoryConfig = typeof RepositoryConfig.Type
+
+export const EMPTY_CONFIG: RepositoryConfig = { version: 1 }
+
+const refuse = (reason: string) => Effect.fail(new Refused({ reason: `${CONFIG_PATH}: ${reason}` }))
+
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1()
+
+const describeIssue = (issue: { readonly message: string; readonly path?: readonly unknown[] }) => {
+    const path = (issue.path ?? []).map((segment) =>
+        String(typeof segment === 'object' && segment !== null && 'key' in segment ? segment.key : segment),
+    )
+
+    return path.length === 0 ? issue.message : `${path.join('.')}: ${issue.message}`
+}
+
+const parseYaml = (text: string) => {
+    const document = parseDocument(text, { uniqueKeys: true, merge: false, schema: 'core', prettyErrors: true })
+    const [error] = document.errors
+
+    if (error !== undefined) {
+        return refuse((error.message.split('\n', 1)[0] ?? '').replace(/:$/, ''))
+    }
+
+    return Effect.try({
+        try: (): unknown => document.toJS({ maxAliasCount: 0 }),
+        catch: () => new Refused({ reason: `${CONFIG_PATH}: aliases are not allowed` }),
+    })
+}
+
+export const decodeConfig = Effect.fnUntraced(function* (text: string) {
+    const value = yield* parseYaml(text)
+
+    if (value === null) {
+        return yield* refuse('is empty')
+    }
+
+    return yield* Schema.decodeUnknownEffect(RepositoryConfig, { onExcessProperty: 'error', errors: 'all' })(
+        value,
+    ).pipe(
+        Effect.mapError(
+            (error) =>
+                new Refused({
+                    reason: `${CONFIG_PATH}: ${formatIssues(error.issue).issues.map(describeIssue).join('; ')}`,
+                }),
+        ),
+    )
+})
+
+const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]+) +(\d+|-)\t/
+
+export const loadConfig = Effect.fnUntraced(function* (repository: string, base: string) {
+    const listed = yield* git(repository, ['ls-tree', '-l', '-z', base, '--', CONFIG_PATH])
+
+    if (listed.code !== 0) {
+        return yield* refuse(`cannot read it from ${base}`)
+    }
+
+    if (listed.stdout === '') {
+        return EMPTY_CONFIG
+    }
+
+    const [, mode = '', type = '', object = '', size = ''] = ENTRY.exec(listed.stdout) ?? []
+
+    if (type !== 'blob' || !['100644', '100755'].includes(mode)) {
+        return yield* refuse('must be a regular file')
+    }
+
+    if (Number(size) > MAX_CONFIG_BYTES) {
+        return yield* refuse(`is larger than ${MAX_CONFIG_BYTES} bytes`)
+    }
+
+    const blob = yield* git(repository, ['cat-file', 'blob', object])
+
+    if (blob.code !== 0) {
+        return yield* refuse(`cannot read it from ${base}`)
+    }
+
+    return yield* decodeConfig(blob.stdout)
+})
+
+export const required = <A>(sources: readonly Option.Option<A>[], reason: string) =>
+    Option.match(Option.firstSomeOf(sources), {
+        onNone: () => Effect.fail(new Refused({ reason })),
+        onSome: (value) => Effect.succeed(value),
+    })

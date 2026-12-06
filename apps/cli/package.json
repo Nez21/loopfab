@@ -24,7 +24,8 @@
     "@loopfab/spec": "workspace:*",
     "@loopfab/spec-egm-openspec": "workspace:*",
     "@loopfab/state-gitref": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

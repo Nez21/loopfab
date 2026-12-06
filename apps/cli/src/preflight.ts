@@ -11,6 +11,8 @@ import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 import type { Redacted } from 'effect'
 
+import { loadConfig } from './config.ts'
+import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { API_KEY_ENV } from './request.ts'
@@ -27,6 +29,7 @@ export interface Prepared {
     readonly author: { readonly name: string; readonly email: string }
     readonly key: Redacted.Redacted<string>
     readonly endpoint: URL
+    readonly config: RepositoryConfig
 }
 
 const refuse = (reason: string) => Effect.fail(new Refused({ reason }))
@@ -209,6 +212,8 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         return yield* refuse('HEAD has submodules')
     }
 
+    const config = yield* loadConfig(repository, base)
+
     yield* checkChangeFolder(repository, issuePath, base, fixed)
 
     if (Option.isNone(recorded)) {
@@ -240,5 +245,6 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         author: { name, email },
         key: request.key.value,
         endpoint: endpoint.value,
+        config,
     } satisfies Prepared
 })

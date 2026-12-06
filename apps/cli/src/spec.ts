@@ -10,6 +10,7 @@ import { attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { preflight } from './preflight.ts'
 import type { SpecRequest } from './request.ts'
+import { specSettings } from './settings.ts'
 import { STAGES } from './stage.ts'
 import { formatAnswers, questionLines } from './summary.ts'
 import type { SpecResult } from './summary.ts'
@@ -18,13 +19,14 @@ export type SpecStation = (input: SpecInput) => Effect.Effect<SpecOutcome, Stage
 
 export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, station: SpecStation) {
     const prepared = yield* preflight(request, STAGES.spec).pipe(Effect.provide(makeOpenSpec()))
-    const attempt = yield* attemptInput(request, prepared, `loopfab spec: ${prepared.workItem.id}`)
+    const settings = yield* specSettings(request, prepared.config)
+    const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab spec: ${prepared.workItem.id}`)
 
     const result: SpecResult = yield* station({
         ...attempt,
-        checkTimeoutMs: request.checkTimeoutMs,
-        maxRepairs: request.maxRepairs,
-        maxQuestionRounds: request.maxQuestionRounds,
+        checkTimeoutMs: settings.checkTimeoutMs,
+        maxRepairs: settings.maxRepairs,
+        maxQuestionRounds: settings.maxQuestionRounds,
         answers: request.answers,
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),

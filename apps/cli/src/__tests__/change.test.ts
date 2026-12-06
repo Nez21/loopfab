@@ -102,7 +102,13 @@ describe('loopfab build on a spec change', () => {
             const { request } = changeFixture(context)
             const refused = yield* Effect.flip(
                 specIssue(
-                    { ...request, issue: CHANGE, checkTimeoutMs: 1000, maxQuestionRounds: 3, answers: Option.none() },
+                    {
+                        ...request,
+                        issue: CHANGE,
+                        checkTimeoutSeconds: Option.some(1),
+                        maxQuestionRounds: Option.some(3),
+                        answers: Option.none(),
+                    },
                     () => Effect.die('station must not run'),
                 ),
             )

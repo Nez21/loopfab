@@ -7,23 +7,26 @@ export interface AgentRequest {
     readonly cwd: string
     readonly issue: string
     readonly baseUrl: string
-    readonly model: string
     readonly key: Option.Option<Redacted.Redacted<string>>
-    readonly agentImage: string
+    readonly model: Option.Option<string>
+    readonly agentImage: Option.Option<string>
     readonly checkImage: Option.Option<string>
-    readonly agentTimeoutMs: number
+    readonly agentTimeoutSeconds: Option.Option<number>
     readonly dns: Option.Option<string>
     readonly dnsAllowPrivate: boolean
 }
 
 export interface RunRequest extends AgentRequest {
-    readonly check: { readonly command: string; readonly timeoutMs: number }
-    readonly maxRepairs: number
+    readonly check: {
+        readonly command: Option.Option<string>
+        readonly timeoutSeconds: Option.Option<number>
+    }
+    readonly maxRepairs: Option.Option<number>
 }
 
 export interface SpecRequest extends AgentRequest {
-    readonly checkTimeoutMs: number
-    readonly maxRepairs: number
-    readonly maxQuestionRounds: number
+    readonly checkTimeoutSeconds: Option.Option<number>
+    readonly maxRepairs: Option.Option<number>
+    readonly maxQuestionRounds: Option.Option<number>
     readonly answers: Option.Option<string>
 }

@@ -30,6 +30,9 @@ catalogs:
     vitest:
       specifier: 5.1.1
       version: 5.1.1
+    yaml:
+      specifier: 2.9.1
+      version: 2.9.1
 
 importers:
 
@@ -116,6 +119,9 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.1.5
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'

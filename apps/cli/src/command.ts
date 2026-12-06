@@ -1,14 +1,16 @@
 import { readFile } from 'node:fs/promises'
 
-import { Config, Console, Effect, Option, Schema } from 'effect'
+import { Config, Console, Effect, Option } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import type { Prompt } from 'effect/cli'
 
 import type { Ask } from './ask.ts'
+import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
+import { DEFAULTS } from './settings.ts'
 import { interviewSpec } from './spec.ts'
 import type { SpecStation } from './spec.ts'
 import { showStatus } from './status.ts'
@@ -20,9 +22,6 @@ export interface Stations {
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
 
-const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
-const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
-
 const fromEnv = (name: string, variable: string, description: string) =>
     Flag.String(name).pipe(
         Flag.withDescription(`${description} (env ${variable})`),
@@ -30,19 +29,27 @@ const fromEnv = (name: string, variable: string, description: string) =>
     )
 
 const seconds = (name: string, description: string, fallback: number) =>
-    Flag.Int(name).pipe(Flag.withSchema(Seconds), Flag.withDescription(description), Flag.withDefault(fallback))
+    Flag.Int(name).pipe(
+        Flag.withSchema(Seconds),
+        Flag.withDescription(`${description} (default ${fallback})`),
+        Flag.optional,
+    )
 
 const count = (name: string, description: string, fallback: number) =>
-    Flag.Int(name).pipe(Flag.withSchema(Count), Flag.withDescription(description), Flag.withDefault(fallback))
+    Flag.Int(name).pipe(
+        Flag.withSchema(Count),
+        Flag.withDescription(`${description} (default ${fallback})`),
+        Flag.optional,
+    )
 
 const agentFlags = {
     issue: Argument.String('issue').pipe(Argument.withDescription('Markdown issue file')),
-    agentTimeout: seconds('agent-timeout', 'Agent turn timeout in seconds', 1800),
+    agentTimeout: seconds('agent-timeout', 'Agent turn timeout in seconds', DEFAULTS.agentTimeoutSeconds),
     baseUrl: fromEnv('base-url', BASE_URL_ENV, 'Responses API base URL').pipe(
         Flag.withDefault('https://api.openai.com/v1'),
     ),
-    model: fromEnv('model', 'LOOPFAB_MODEL', 'Model name'),
-    agentImage: fromEnv('agent-image', 'LOOPFAB_AGENT_IMAGE', 'Agent image digest reference'),
+    model: fromEnv('model', 'LOOPFAB_MODEL', 'Model name').pipe(Flag.optional),
+    agentImage: fromEnv('agent-image', 'LOOPFAB_AGENT_IMAGE', 'Agent image digest reference').pipe(Flag.optional),
     checkImage: Flag.String('check-image').pipe(
         Flag.withDescription('Check image digest reference, defaults to the agent image'),
         Flag.optional,
@@ -56,10 +63,10 @@ const agentFlags = {
 
 interface AgentFlags {
     readonly issue: string
-    readonly agentTimeout: number
+    readonly agentTimeout: Option.Option<number>
     readonly baseUrl: string
-    readonly model: string
-    readonly agentImage: string
+    readonly model: Option.Option<string>
+    readonly agentImage: Option.Option<string>
     readonly checkImage: Option.Option<string>
     readonly dns: Option.Option<string>
     readonly dnsAllowPrivate: boolean
@@ -76,7 +83,7 @@ const agentRequest = Effect.fnUntraced(function* (flags: AgentFlags) {
         key,
         agentImage: flags.agentImage,
         checkImage: flags.checkImage,
-        agentTimeoutMs: flags.agentTimeout * 1000,
+        agentTimeoutSeconds: flags.agentTimeout,
         dns: flags.dns,
         dnsAllowPrivate: flags.dnsAllowPrivate,
     }
@@ -111,15 +118,18 @@ export const makeCli = (stations: Stations) => {
         'build',
         {
             ...agentFlags,
-            check: Flag.String('check').pipe(Flag.withDescription('Shell command that checks the candidate')),
-            checkTimeout: seconds('check-timeout', 'Check timeout in seconds', 600),
-            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', 2),
+            check: Flag.String('check').pipe(
+                Flag.withDescription('Shell command that checks the candidate'),
+                Flag.optional,
+            ),
+            checkTimeout: seconds('check-timeout', 'Check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
+            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', DEFAULTS.maxRepairs),
         },
         Effect.fn(function* (flags) {
             const ran = yield* runIssue(
                 {
                     ...(yield* agentRequest(flags)),
-                    check: { command: flags.check, timeoutMs: flags.checkTimeout * 1000 },
+                    check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
                     maxRepairs: flags.maxRepairs,
                 },
                 stations.build,
@@ -145,9 +155,13 @@ export const makeCli = (stations: Stations) => {
         'spec',
         {
             ...agentFlags,
-            checkTimeout: seconds('check-timeout', 'Spec check timeout in seconds', 300),
-            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed spec check', 2),
-            maxQuestionRounds: count('max-question-rounds', 'Rounds of questions the agent may ask', 3),
+            checkTimeout: seconds('check-timeout', 'Spec check timeout in seconds', DEFAULTS.specCheckTimeoutSeconds),
+            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed spec check', DEFAULTS.maxRepairs),
+            maxQuestionRounds: count(
+                'max-question-rounds',
+                'Rounds of questions the agent may ask',
+                DEFAULTS.maxQuestionRounds,
+            ),
             answers: Flag.String('answers').pipe(
                 Flag.withDescription('File with answers to the pending questions'),
                 Flag.optional,
@@ -160,7 +174,7 @@ export const makeCli = (stations: Stations) => {
             const ran = yield* interviewSpec(
                 {
                     ...request,
-                    checkTimeoutMs: flags.checkTimeout * 1000,
+                    checkTimeoutSeconds: flags.checkTimeout,
                     maxRepairs: flags.maxRepairs,
                     maxQuestionRounds: flags.maxQuestionRounds,
                     answers,

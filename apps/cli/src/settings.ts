@@ -1,0 +1,102 @@
+import { Effect, Option } from 'effect'
+
+import { CONFIG_PATH, required } from './config.ts'
+import type { RepositoryConfig } from './config.ts'
+import type { AgentRequest, RunRequest, SpecRequest } from './request.ts'
+
+export const DEFAULTS = {
+    agentTimeoutSeconds: 1800,
+    buildCheckTimeoutSeconds: 600,
+    specCheckTimeoutSeconds: 300,
+    maxRepairs: 2,
+    maxQuestionRounds: 3,
+} as const
+
+export interface AgentSettings {
+    readonly model: string
+    readonly agentImage: string
+    readonly agentTimeoutMs: number
+    readonly checkImage: string
+}
+
+interface BuildSettings {
+    readonly agent: AgentSettings
+    readonly check: { readonly command: string; readonly timeoutMs: number }
+    readonly maxRepairs: number
+}
+
+interface SpecSettings {
+    readonly agent: AgentSettings
+    readonly checkTimeoutMs: number
+    readonly maxRepairs: number
+    readonly maxQuestionRounds: number
+}
+
+const sources = (flag: string, variable: Option.Option<string>, key: string) => {
+    const all = [flag, ...Option.toArray(variable), `${key} in ${CONFIG_PATH}`]
+
+    return `${all.slice(0, -1).join(', ')} or ${all.at(-1)}`
+}
+
+const missing = (what: string, flag: string, variable: Option.Option<string>, key: string) =>
+    `set the ${what} with ${sources(flag, variable, key)}`
+
+const configured = <A>(value: A | undefined): Option.Option<A> => Option.fromUndefinedOr(value)
+
+const resolve = <A>(flag: Option.Option<A>, config: A | undefined, fallback: A): A =>
+    Option.getOrElse(
+        Option.orElse(flag, () => configured(config)),
+        () => fallback,
+    )
+
+const agentSettings = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    config: RepositoryConfig,
+    checkImage: string | undefined,
+) {
+    const model = yield* required(
+        [request.model, configured(config.agent?.model)],
+        missing('model', '--model', Option.some('LOOPFAB_MODEL'), 'agent.model'),
+    )
+    const agentImage = yield* required(
+        [request.agentImage, configured(config.agent?.image)],
+        missing('agent image', '--agent-image', Option.some('LOOPFAB_AGENT_IMAGE'), 'agent.image'),
+    )
+
+    return {
+        model,
+        agentImage,
+        agentTimeoutMs:
+            resolve(request.agentTimeoutSeconds, config.agent?.timeoutSeconds, DEFAULTS.agentTimeoutSeconds) * 1000,
+        checkImage: resolve(request.checkImage, checkImage, agentImage),
+    } satisfies AgentSettings
+})
+
+export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, config: RepositoryConfig) {
+    const check = config.build?.check
+
+    return {
+        agent: yield* agentSettings(request, config, check?.image),
+        check: {
+            command: yield* required(
+                [request.check.command, configured(check?.command)],
+                missing('check command', '--check', Option.none(), 'build.check.command'),
+            ),
+            timeoutMs:
+                resolve(request.check.timeoutSeconds, check?.timeoutSeconds, DEFAULTS.buildCheckTimeoutSeconds) * 1000,
+        },
+        maxRepairs: resolve(request.maxRepairs, config.build?.maxRepairs, DEFAULTS.maxRepairs),
+    } satisfies BuildSettings
+})
+
+export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, config: RepositoryConfig) {
+    const spec = config.spec
+
+    return {
+        agent: yield* agentSettings(request, config, spec?.check?.image),
+        checkTimeoutMs:
+            resolve(request.checkTimeoutSeconds, spec?.check?.timeoutSeconds, DEFAULTS.specCheckTimeoutSeconds) * 1000,
+        maxRepairs: resolve(request.maxRepairs, spec?.maxRepairs, DEFAULTS.maxRepairs),
+        maxQuestionRounds: resolve(request.maxQuestionRounds, spec?.maxQuestionRounds, DEFAULTS.maxQuestionRounds),
+    } satisfies SpecSettings
+})

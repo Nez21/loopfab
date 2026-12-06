@@ -51,7 +51,7 @@ describe('runIssue', () => {
                 workItem: { id: 'fix-widget', body: 'Fix the widget.\n' },
                 identity: { name: 'Fixture Author', email: 'author@example.test' },
                 checkImage: IMAGE,
-                check: request.check,
+                check: { command: 'node --test', timeoutMs: 1000 },
                 agentVm: {
                     image: IMAGE,
                     allow: [{ host: 'api.example', port: 443 }],
@@ -74,7 +74,7 @@ describe('runIssue', () => {
                 checks: [failed, exited],
             }))
 
-            const ran = yield* runIssue({ ...request, maxRepairs: 1 }, fake.build)
+            const ran = yield* runIssue({ ...request, maxRepairs: Option.some(1) }, fake.build)
 
             expect(fake.inputs[0]?.maxRepairs).toBe(1)
             expect(summary(ran.result)).toBe(`published loopfab/build/fix-widget at ${'c'.repeat(40)} after 1 repair`)
