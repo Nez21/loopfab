@@ -16,6 +16,7 @@ import type { SpecStation } from './spec.ts'
 import { showStatus } from './status.ts'
 import {
     describeSpecOutcome,
+    describeStepRun,
     exitCode,
     failureDetails,
     planningLines,
@@ -23,7 +24,10 @@ import {
     problemLines,
     questionLines,
     summary,
+    workflowExitCode,
 } from './summary.ts'
+import { runWorkflow } from './workflow-run.ts'
+import type { WorkflowResult } from './workflow-run.ts'
 
 export interface Stations {
     readonly build: Build
@@ -121,6 +125,61 @@ const readAnswers = (path: Option.Option<string>): Effect.Effect<Option.Option<s
 
 const printAll = (print: (line: string) => Effect.Effect<void>, lines: readonly string[]) =>
     Effect.forEach(lines, (line) => print(line), { discard: true })
+
+const lastStep = (result: WorkflowResult) => {
+    switch (result._tag) {
+        case 'paused': {
+            return Option.some(result.last)
+        }
+
+        case 'ended': {
+            return result.last
+        }
+
+        case 'failed': {
+            return Option.none()
+        }
+    }
+}
+
+const stepDetails = (result: WorkflowResult, command: string): string[] => {
+    const found = lastStep(result)
+
+    if (Option.isNone(found)) {
+        return []
+    }
+
+    const last = found.value
+
+    if (last.stage === 'build') {
+        return [describeStepRun(last)]
+    }
+
+    const { outcome } = last
+
+    switch (outcome._tag) {
+        case 'questions': {
+            return [
+                describeStepRun(last),
+                ...planningLines(outcome.planning),
+                ...questionLines(outcome.questions),
+                `answer: write the answers to a file and run \`${command} --answers <file>\``,
+            ]
+        }
+
+        case 'check-failed': {
+            return [describeStepRun(last), ...problemLines(outcome.problems)]
+        }
+
+        case 'review-failed': {
+            return [describeStepRun(last), ...findingLines(outcome)]
+        }
+
+        default: {
+            return [describeStepRun(last)]
+        }
+    }
+}
 
 export const makeCli = (stations: Stations) => {
     const build = Command.make(
@@ -252,6 +311,75 @@ export const makeCli = (stations: Stations) => {
         }),
     ).pipe(Command.withDescription('Draft or continue the spec for an issue file'))
 
+    const run = Command.make(
+        'run',
+        {
+            workflow: Argument.String('workflow').pipe(Argument.withDescription('Workflow name')),
+            ...agentFlags,
+            check: Flag.String('check').pipe(
+                Flag.withDescription('Shell command that checks build candidates'),
+                Flag.optional,
+            ),
+            checkTimeout: seconds('check-timeout', 'Build check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
+            answers: Flag.String('answers').pipe(
+                Flag.withDescription('File with answers to the pending questions'),
+                Flag.optional,
+            ),
+        },
+        Effect.fn(function* (flags) {
+            const request = yield* agentRequest(flags)
+            const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
+            const command = `loopfab run ${flags.workflow} ${flags.issue}`
+            const rerun = `rerun \`${command}\` to continue`
+            const ran = yield* runWorkflow(
+                {
+                    ...request,
+                    workflow: flags.workflow,
+                    check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
+                    answers,
+                },
+                { build: stations.build, spec: stations.spec },
+                stations.ask,
+            ).pipe(
+                Effect.catchTags({
+                    Refused: endRefused,
+                    StageFailure: (failure) =>
+                        printAll(Console.error, [...failureDetails('workflow', failure), rerun]).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                        ),
+                }),
+            )
+            const { result } = ran
+
+            switch (result._tag) {
+                case 'failed': {
+                    yield* printAll(Console.error, [...failureDetails(`step ${result.step}`, result.failure), rerun])
+                    break
+                }
+
+                case 'paused': {
+                    yield* printAll(Console.log, stepDetails(result, command))
+
+                    if (result.last.outcome._tag === 'quota') {
+                        yield* Console.log(`paused: ${rerun}`)
+                    }
+
+                    break
+                }
+
+                case 'ended': {
+                    yield* printAll(Console.log, [
+                        ...stepDetails(result, command),
+                        `workflow ${ran.workflow} ${result.end}${result.note === undefined ? '' : `: ${result.note}`}`,
+                    ])
+                    break
+                }
+            }
+
+            return yield* finish(ran.id, workflowExitCode(result))
+        }),
+    ).pipe(Command.withDescription('Run or continue a workflow for an issue file'))
+
     const status = Command.make(
         'status',
         { id: Argument.String('id').pipe(Argument.withDescription('Run ID'), Argument.optional) },
@@ -270,5 +398,5 @@ export const makeCli = (stations: Stations) => {
         }),
     ).pipe(Command.withDescription('Show recorded runs of every stage'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([build, spec, status]))
+    return Command.make('loopfab').pipe(Command.withSubcommands([run, build, spec, status]))
 }

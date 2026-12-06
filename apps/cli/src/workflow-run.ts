@@ -1,0 +1,520 @@
+import { resolve } from 'node:path'
+
+import { StageFailure, issueDigest } from '@loopfab/build'
+import type { BuildOutcome, FixedDirectory } from '@loopfab/build'
+import { RunState, Spec } from '@loopfab/contracts'
+import type { WorkItem } from '@loopfab/contracts'
+import type { SpecOutcome } from '@loopfab/spec'
+import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
+import { makeGitRunState } from '@loopfab/state-gitref'
+import { Console, Effect, Layer, Option, Schema } from 'effect'
+
+import { attemptInput } from './agent.ts'
+import type { Ask } from './ask.ts'
+import { loadConfig, workflowsOf } from './config.ts'
+import { Refused } from './errors.ts'
+import {
+    authorOf,
+    checkHost,
+    checkSandbox,
+    checkSubmodules,
+    cleanWorktree,
+    readIssueFile,
+    refuse,
+    refuseExistingBranch,
+    repositoryOf,
+    resolveBase,
+} from './preflight.ts'
+import type { Prepared } from './preflight.ts'
+import type { AgentRequest } from './request.ts'
+import type { Build } from './run.ts'
+import { buildSettings, specSettings } from './settings.ts'
+import type { SpecStation } from './spec.ts'
+import { branchOf } from './stage.ts'
+import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
+import { DEFAULT_MAX_STEPS, DONE, STOP, routeOf } from './workflow.ts'
+import type { Workflow, WorkflowStep } from './workflow.ts'
+
+export const WORKFLOW_NAMESPACE = 'workflow'
+const RECORD_FILE = 'workflow.json'
+const FEEDBACK_TAIL_BYTES = 8 * 1024
+
+export interface WorkflowRequest extends AgentRequest {
+    readonly workflow: string
+    readonly check: {
+        readonly command: Option.Option<string>
+        readonly timeoutSeconds: Option.Option<number>
+    }
+    readonly answers: Option.Option<string>
+}
+
+export interface WorkflowStations {
+    readonly build: Build
+    readonly spec: SpecStation
+}
+
+const StepRecord = Schema.Struct({
+    step: Schema.String,
+    stage: Schema.Literals(['spec', 'build']),
+    namespace: Schema.String,
+    outcome: Schema.optionalKey(Schema.String),
+    commit: Schema.optionalKey(Schema.String),
+})
+
+const WorkflowEnd = Schema.Literals(['done', 'stop', 'budget-exhausted'])
+
+const WorkflowRecord = Schema.Struct({
+    version: Schema.Literal(1),
+    workflow: Schema.String,
+    base: Schema.String,
+    issue: Schema.String,
+    steps: Schema.Array(StepRecord),
+    feedback: Schema.optionalKey(Schema.String),
+    end: Schema.optionalKey(WorkflowEnd),
+})
+
+export type WorkflowRecord = typeof WorkflowRecord.Type
+export type StepRecord = typeof StepRecord.Type
+export type WorkflowEnd = typeof WorkflowEnd.Type
+
+export type StepRun =
+    | { readonly step: string; readonly stage: 'build'; readonly outcome: BuildOutcome }
+    | { readonly step: string; readonly stage: 'spec'; readonly outcome: SpecOutcome }
+
+export type WorkflowResult =
+    | {
+          readonly _tag: 'ended'
+          readonly end: WorkflowEnd
+          readonly last: Option.Option<StepRun>
+          readonly note?: string
+      }
+    | { readonly _tag: 'paused'; readonly last: StepRun }
+    | { readonly _tag: 'failed'; readonly step: string; readonly failure: StageFailure }
+
+const stateFailure = (operation: string) => (error: { readonly _tag: string; readonly detail?: string | undefined }) =>
+    new StageFailure({
+        phase: 'state',
+        operation,
+        ...(error._tag === 'RunConflict' && { detail: 'the workflow record changed during the run' }),
+        ...(error.detail !== undefined && { detail: error.detail }),
+    })
+
+const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkflowRecord), { onExcessProperty: 'error' })
+
+const loadWorkflowRun = Effect.fnUntraced(function* (id: string) {
+    const state = yield* RunState
+    const stored = yield* state.load(id)
+
+    if (Option.isNone(stored)) {
+        return Option.none()
+    }
+
+    const file = stored.value.files.get(RECORD_FILE)
+    const record = yield* decodeRecord(file === undefined ? '' : new TextDecoder().decode(file)).pipe(
+        Effect.mapError(
+            () => new StageFailure({ phase: 'state', operation: 'read-workflow', detail: `run ${id} is unreadable` }),
+        ),
+    )
+
+    return Option.some({ record, status: stored.value.status, revision: stored.value.revision })
+})
+
+const latestSpecCommit = (steps: readonly StepRecord[]) =>
+    Option.fromNullishOr(steps.findLast((step) => step.stage === 'spec' && step.commit !== undefined)?.commit)
+
+const tail = (text: string) => {
+    const bytes = Buffer.from(text, 'utf8')
+
+    return bytes.length <= FEEDBACK_TAIL_BYTES ? text : bytes.subarray(-FEEDBACK_TAIL_BYTES).toString('utf8')
+}
+
+const buildFeedback = (outcome: BuildOutcome): string => {
+    const check = 'check' in outcome ? outcome.check : outcome.checks.at(-1)
+    const lines = [`The build of this change ended ${describeOutcome(outcome)}.`]
+
+    if (check !== undefined) {
+        lines.push('', 'Check stdout (tail):', tail(check.stdout), '', 'Check stderr (tail):', tail(check.stderr))
+    }
+
+    return lines.join('\n')
+}
+
+type BuildSettings = Effect.Success<ReturnType<typeof buildSettings>>
+type SpecSettings = Effect.Success<ReturnType<typeof specSettings>>
+
+interface WorkflowContext {
+    readonly request: WorkflowRequest
+    readonly prepared: Prepared
+    readonly workflow: Workflow
+    readonly name: string
+    readonly build: Option.Option<BuildSettings>
+    readonly spec: Option.Option<SpecSettings>
+}
+
+const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: WorkflowRequest) {
+    const { endpoint, key } = yield* checkHost(request)
+    const issuePath = resolve(request.cwd, request.issue)
+    const workItem: WorkItem = yield* readIssueFile(issuePath)
+    const repository = yield* repositoryOf(request.cwd)
+    const { id } = workItem
+    const recorded = yield* loadWorkflowRun(id).pipe(
+        Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)),
+        Effect.mapError(
+            (failure) => new Refused({ reason: `cannot read run ${id}: ${failure.detail ?? failure.operation}` }),
+        ),
+    )
+
+    if (Option.isSome(recorded)) {
+        const { record, status } = recorded.value
+
+        if (status === 'finished') {
+            return yield* refuse(
+                `workflow run ${id} already finished (${record.end ?? 'no outcome'}); delete it with \`git update-ref -d refs/loopfab/runs/${WORKFLOW_NAMESPACE}/${id}\` to start over`,
+            )
+        }
+
+        if (record.workflow !== request.workflow) {
+            return yield* refuse(`run ${id} was started with workflow ${record.workflow}`)
+        }
+
+        if (record.issue !== issueDigest(workItem.body)) {
+            return yield* refuse(`the issue changed since run ${id} started`)
+        }
+    }
+
+    const base = yield* resolveBase(
+        repository,
+        Option.map(recorded, (run) => run.record.base),
+        id,
+    )
+    yield* checkSubmodules(repository, base)
+    const config = yield* loadConfig(repository, base)
+    const workflows = workflowsOf(config)
+    const workflow = workflows[request.workflow]
+
+    if (workflow === undefined) {
+        return yield* refuse(
+            `unknown workflow ${request.workflow}; known: ${Object.keys(workflows)
+                .toSorted((left, right) => left.localeCompare(right))
+                .join(', ')}`,
+        )
+    }
+
+    if (Option.isNone(recorded)) {
+        yield* cleanWorktree(repository, issuePath)
+        yield* refuseExistingBranch(repository, branchOf('spec', id))
+        yield* refuseExistingBranch(repository, branchOf('build', id))
+    }
+
+    const author = yield* authorOf(repository)
+    yield* checkSandbox
+
+    const prepared: Prepared = {
+        repository,
+        base,
+        recorded: Option.none(),
+        workItem,
+        fixed: Option.none(),
+        author,
+        key,
+        endpoint,
+        config,
+    }
+
+    return { prepared, workflow, recorded }
+})
+
+const runBuildStep = Effect.fnUntraced(function* (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    steps: readonly StepRecord[],
+    namespace: string,
+) {
+    const { request, prepared } = context
+    const settings = Option.getOrThrow(context.build)
+    const spec = latestSpecCommit(steps)
+    const implementation = Option.isSome(spec)
+        ? Option.some((yield* Spec).implementation(prepared.workItem.id))
+        : Option.none()
+    const workItem = Option.match(implementation, {
+        onNone: () => prepared.workItem,
+        onSome: (found) => ({ id: prepared.workItem.id, body: found.prompt }),
+    })
+    const fixed: Option.Option<FixedDirectory> = Option.map(implementation, (found) => ({
+        directory: found.directory,
+        editable: found.editable,
+    }))
+    const attempt = yield* attemptInput(
+        request,
+        settings.agent,
+        { ...prepared, base: Option.getOrElse(spec, () => prepared.base), workItem },
+        `loopfab: ${workItem.id}`,
+    )
+
+    return yield* stations
+        .build({ ...attempt, check: settings.check, maxRepairs: settings.maxRepairs, fixed })
+        .pipe(Effect.provide(makeGitRunState(prepared.repository, namespace)))
+})
+
+const runSpecStep = Effect.fnUntraced(function* (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    record: WorkflowRecord,
+    step: WorkflowStep,
+    namespace: string,
+    answers: Option.Option<string>,
+) {
+    const { request, prepared } = context
+    const settings = Option.getOrThrow(context.spec)
+    const isRevision = step.feedback === true
+    const base = isRevision ? Option.getOrThrow(latestSpecCommit(record.steps)) : prepared.base
+    const attempt = yield* attemptInput(
+        request,
+        settings.agent,
+        { ...prepared, base },
+        `loopfab spec: ${prepared.workItem.id}`,
+    )
+
+    return yield* stations
+        .spec({
+            ...attempt,
+            checkTimeoutMs: settings.checkTimeoutMs,
+            maxRepairs: settings.maxRepairs,
+            maxQuestionRounds: settings.maxQuestionRounds,
+            answers,
+            feedback: isRevision ? Option.fromNullishOr(record.feedback) : Option.none(),
+        })
+        .pipe(Effect.provide(Layer.merge(makeGitRunState(prepared.repository, namespace), makeOpenSpec())))
+})
+
+const namespaceOf = (name: string, steps: readonly StepRecord[], step: string) =>
+    `${name}-${step}-${steps.filter((recorded) => recorded.step === step).length + 1}`
+
+type Next =
+    | { readonly _tag: 'end'; readonly end: WorkflowEnd; readonly note?: string }
+    | { readonly _tag: 'step'; readonly step: StepRecord }
+
+const ending = (end: WorkflowEnd, note?: string): Next => ({ _tag: 'end', end, ...(note !== undefined && { note }) })
+
+const nextStep = (name: string, workflow: Workflow, record: WorkflowRecord): Next => {
+    const last = record.steps.at(-1)
+    const target = last === undefined ? workflow.start : routeOf(workflow, last.step, last.outcome ?? '')
+
+    if (target === DONE || target === STOP) {
+        return ending(target === DONE ? 'done' : 'stop')
+    }
+
+    const definition = workflow.steps[target]
+
+    if (definition === undefined) {
+        return ending('stop', `no step named ${target}`)
+    }
+
+    if (record.steps.length >= (workflow.maxSteps ?? DEFAULT_MAX_STEPS)) {
+        return ending('budget-exhausted', `next step: ${target}`)
+    }
+
+    if (
+        definition.feedback === true &&
+        (record.feedback === undefined || Option.isNone(latestSpecCommit(record.steps)))
+    ) {
+        return ending('stop', `step ${target} has no published spec and build feedback`)
+    }
+
+    return {
+        _tag: 'step',
+        step: { step: target, stage: definition.stage, namespace: namespaceOf(name, record.steps, target) },
+    }
+}
+
+const completeStep = (record: WorkflowRecord, run: StepRun): WorkflowRecord => {
+    const current = record.steps.at(-1)!
+    const finished: StepRecord = {
+        ...current,
+        outcome: run.outcome._tag,
+        ...(run.outcome._tag === 'published' && { commit: run.outcome.commit }),
+    }
+
+    return {
+        ...record,
+        ...(run.stage === 'build' && run.outcome._tag !== 'published' && { feedback: buildFeedback(run.outcome) }),
+        steps: [...record.steps.slice(0, -1), finished],
+    }
+}
+
+export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
+    request: WorkflowRequest,
+    stations: WorkflowStations,
+    ask: Option.Option<Ask<R>>,
+) {
+    const { prepared, workflow, recorded } = yield* prepareWorkflow(request)
+    const stages = new Set(Object.values(workflow.steps).map((step) => step.stage))
+    const context: WorkflowContext = {
+        request,
+        prepared,
+        workflow,
+        name: request.workflow,
+        build: stages.has('build')
+            ? Option.some(yield* buildSettings({ ...request, maxRepairs: Option.none() }, prepared.config))
+            : Option.none(),
+        spec: stages.has('spec')
+            ? Option.some(
+                  yield* specSettings(
+                      {
+                          ...request,
+                          checkTimeoutSeconds: Option.none(),
+                          maxRepairs: Option.none(),
+                          maxQuestionRounds: Option.none(),
+                      },
+                      prepared.config,
+                  ),
+              )
+            : Option.none(),
+    }
+    const { id } = prepared.workItem
+    const state = makeGitRunState(prepared.repository, WORKFLOW_NAMESPACE)
+
+    let record: WorkflowRecord = Option.match(recorded, {
+        onNone: () => ({
+            version: 1,
+            workflow: request.workflow,
+            base: prepared.base,
+            issue: issueDigest(prepared.workItem.body),
+            steps: [],
+        }),
+        onSome: (run) => run.record,
+    })
+    let revision = Option.map(recorded, (run) => run.revision)
+    let answers = request.answers
+
+    const save = (status: 'running' | 'paused' | 'finished', next: WorkflowRecord) =>
+        Effect.gen(function* () {
+            const runs = yield* RunState
+            const saved = yield* runs.save(
+                id,
+                {
+                    status,
+                    checkpoint: Option.none(),
+                    files: new Map([[RECORD_FILE, new TextEncoder().encode(JSON.stringify(next, undefined, 2))]]),
+                },
+                revision,
+            )
+            revision = Option.some(saved)
+            record = next
+        }).pipe(Effect.mapError(stateFailure('save-workflow')), Effect.provide(state))
+
+    const end = (value: WorkflowEnd, last: Option.Option<StepRun>, note?: string) =>
+        save('finished', { ...record, end: value }).pipe(
+            Effect.as(ended({ _tag: 'ended', end: value, last, ...(note !== undefined && { note }) })),
+        )
+    const ended = (result: WorkflowResult) => ({ id, workflow: request.workflow, result })
+
+    if (Option.isNone(revision)) {
+        yield* save('running', record)
+    }
+
+    for (;;) {
+        const pending = record.steps.at(-1)
+        const isResumed = pending !== undefined && pending.outcome === undefined
+
+        if (!isResumed) {
+            const next = nextStep(context.name, workflow, record)
+
+            if (next._tag === 'end') {
+                return yield* end(next.end, Option.none(), next.note)
+            }
+
+            yield* save('running', { ...record, steps: [...record.steps, next.step] })
+        }
+
+        const current = record.steps.at(-1)!
+        const definition = workflow.steps[current.step]!
+        const stageAnswers = isResumed ? answers : Option.none<string>()
+        answers = Option.none()
+
+        const ran = yield* (
+            current.stage === 'build'
+                ? runBuildStep(context, stations, record.steps, current.namespace).pipe(
+                      Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
+                  )
+                : runSpecStep(context, stations, record, definition, current.namespace, stageAnswers).pipe(
+                      Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
+                  )
+        ).pipe(
+            Effect.provide(makeOpenSpec()),
+            Effect.map((success) => ({ _tag: 'ran', run: success }) as const),
+            Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
+        )
+
+        if (ran._tag === 'failed') {
+            return ended({ _tag: 'failed', step: current.step, failure: ran.failure })
+        }
+
+        const { run } = ran
+        const tag = run.outcome._tag
+
+        if (tag === 'quota') {
+            yield* save('paused', record)
+
+            return ended({ _tag: 'paused', last: run })
+        }
+
+        if (run.stage === 'spec' && run.outcome._tag === 'questions') {
+            if (Option.isSome(ask)) {
+                const { questions } = run.outcome
+                yield* Effect.forEach(
+                    [
+                        `questions from step ${current.step} of run ${id}:`,
+                        ...planningLines(run.outcome.planning),
+                        ...questionLines(questions),
+                    ],
+                    (line) => Console.log(line),
+                    { discard: true },
+                )
+                answers = Option.some(formatAnswers(questions, yield* ask.value(questions)))
+                continue
+            }
+
+            yield* save('paused', record)
+
+            return ended({ _tag: 'paused', last: run })
+        }
+
+        yield* save('running', completeStep(record, run))
+
+        const target = routeOf(workflow, current.step, tag)
+
+        if (target === DONE || target === STOP) {
+            return yield* end(target === DONE ? 'done' : 'stop', Option.some(run))
+        }
+    }
+})
+
+const describeStepRecord = (step: StepRecord) => {
+    if (step.outcome === undefined) {
+        return 'in progress'
+    }
+
+    return step.commit === undefined ? step.outcome : `${step.outcome} at ${step.commit}`
+}
+
+export const showWorkflowRun = Effect.fnUntraced(function* (id: string) {
+    const found = yield* loadWorkflowRun(id)
+
+    return Option.map(found, ({ record, status }) => ({
+        lines: [
+            `run: ${id}`,
+            'stage: workflow',
+            `workflow: ${record.workflow}`,
+            `status: ${status}`,
+            `base: ${record.base}`,
+            ...record.steps.map(
+                (step, index) =>
+                    `step ${index + 1}: ${step.step} (${step.stage}) ${describeStepRecord(step)}; history: git log refs/loopfab/runs/${step.namespace}/${id}`,
+            ),
+            ...(record.end === undefined ? [] : [`end: ${record.end}`]),
+        ],
+        steps: record.steps,
+        outcome: record.end ?? (record.steps.length === 0 ? 'starting' : `at ${record.steps.at(-1)?.step}`),
+    }))
+})

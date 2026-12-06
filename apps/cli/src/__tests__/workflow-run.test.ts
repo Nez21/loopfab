@@ -1,0 +1,407 @@
+import { describe, expect, it } from '@effect/vitest'
+import { StageFailure } from '@loopfab/build'
+import type { BuildInput, BuildOutcome } from '@loopfab/build'
+import { RunState } from '@loopfab/contracts'
+import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import type { SpecInput, SpecOutcome } from '@loopfab/spec'
+import { Effect, Option } from 'effect'
+
+import type { Ask } from '../ask.ts'
+import type { Build } from '../run.ts'
+import type { SpecStation } from '../spec.ts'
+import { showStatus } from '../status.ts'
+import { describeStepRun, workflowExitCode } from '../summary.ts'
+import { runWorkflow } from '../workflow-run.ts'
+import type { WorkflowRequest, WorkflowStations } from '../workflow-run.ts'
+
+import { repositoryFixture, write } from './fixture.ts'
+
+const sandbox = makeSandboxFake().layer
+const SPEC_COMMIT = (round: number) => String(round).repeat(40)
+const BUILD_COMMIT = 'b'.repeat(40)
+
+const mark = (id: string) =>
+    Effect.gen(function* () {
+        const state = yield* RunState
+        const stored = yield* state.load(id)
+        yield* state.save(
+            id,
+            { status: 'finished', checkpoint: Option.none(), files: new Map() },
+            Option.map(stored, (run) => run.revision),
+        )
+    }).pipe(Effect.orDie)
+
+type Reply = object | ((call: number) => object | StageFailure)
+
+function stations(spec: Reply, build: Reply, shouldMark = true) {
+    const specInputs: SpecInput[] = []
+    const buildInputs: BuildInput[] = []
+    const reply = (respond: Reply, call: number) => (typeof respond === 'function' ? respond(call) : respond)
+
+    const specStation: SpecStation = (input) =>
+        Effect.gen(function* () {
+            specInputs.push(input)
+
+            if (shouldMark) {
+                yield* mark(input.workItem.id)
+            }
+
+            const answer = reply(spec, specInputs.length)
+
+            if (answer instanceof StageFailure) {
+                return yield* answer
+            }
+
+            return {
+                id: input.workItem.id,
+                base: input.base,
+                checks: [],
+                reviews: [],
+                ...answer,
+            } as unknown as SpecOutcome
+        })
+
+    const buildStation: Build = (input) =>
+        Effect.gen(function* () {
+            buildInputs.push(input)
+
+            if (shouldMark) {
+                yield* mark(input.workItem.id)
+            }
+
+            const answer = reply(build, buildInputs.length)
+
+            if (answer instanceof StageFailure) {
+                return yield* answer
+            }
+
+            return { id: input.workItem.id, base: input.base, checks: [], ...answer } as unknown as BuildOutcome
+        })
+
+    return { stations: { spec: specStation, build: buildStation }, specInputs, buildInputs }
+}
+
+const specPublished = (round: number) => ({
+    _tag: 'published',
+    branch: 'loopfab/spec/fix-widget',
+    commit: SPEC_COMMIT(round),
+})
+const buildPublished = {
+    _tag: 'published',
+    branch: 'loopfab/build/fix-widget',
+    commit: BUILD_COMMIT,
+    check: { _tag: 'exited', exitCode: 0, stdout: '', stderr: '' },
+}
+const checkFailed = {
+    _tag: 'check-failed',
+    check: { _tag: 'exited', exitCode: 1, stdout: 'not ok 1 - farewell', stderr: 'AssertionError' },
+}
+const question = { question: 'Which widget?', options: ['left', 'right'] }
+
+function workflowFixture(context: Parameters<typeof repositoryFixture>[0], workflow = 'feature') {
+    const fixture = repositoryFixture(context)
+    const { maxRepairs: _maxRepairs, ...agent } = fixture.request
+    const request: WorkflowRequest = { ...agent, workflow, answers: Option.none() }
+    const references = () =>
+        fixture
+            .git('for-each-ref', '--format=%(refname)', 'refs/loopfab/runs')
+            .split('\n')
+            .filter((line) => line !== '')
+    const record = () => JSON.parse(fixture.git('show', 'refs/loopfab/runs/workflow/fix-widget:files/workflow.json'))
+
+    return { ...fixture, request, references, record }
+}
+
+const none = Option.none<Ask>()
+
+const runAll = (request: WorkflowRequest, given: WorkflowStations, ask: Option.Option<Ask> = none) =>
+    runWorkflow(request, given, ask).pipe(Effect.map((ran) => ran.result))
+
+describe('runWorkflow', () => {
+    it.effect('runs the feature workflow from spec to build on the spec commit', (context) =>
+        Effect.gen(function* () {
+            const { request, base, references, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'build' }) })
+            expect(fake.specInputs[0]).toMatchObject({
+                base,
+                feedback: Option.none(),
+                message: 'loopfab spec: fix-widget',
+            })
+            expect(fake.buildInputs[0]).toMatchObject({
+                base: SPEC_COMMIT(1),
+                fixed: Option.some({ directory: 'openspec/changes/fix-widget', editable: ['tasks.md'] }),
+                check: { command: 'node --test', timeoutMs: 1000 },
+            })
+            expect(fake.buildInputs[0]?.workItem.body).toContain('openspec/changes/fix-widget')
+            expect(references()).toEqual([
+                'refs/loopfab/runs/feature-build-1/fix-widget',
+                'refs/loopfab/runs/feature-spec-1/fix-widget',
+                'refs/loopfab/runs/workflow/fix-widget',
+            ])
+            expect(record()).toMatchObject({
+                workflow: 'feature',
+                base,
+                end: 'done',
+                steps: [
+                    {
+                        step: 'spec',
+                        stage: 'spec',
+                        namespace: 'feature-spec-1',
+                        outcome: 'published',
+                        commit: SPEC_COMMIT(1),
+                    },
+                    {
+                        step: 'build',
+                        stage: 'build',
+                        namespace: 'feature-build-1',
+                        outcome: 'published',
+                        commit: BUILD_COMMIT,
+                    },
+                ],
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('revises the spec with the failed build and builds the revision', (context) =>
+        Effect.gen(function* () {
+            const { request, references } = workflowFixture(context)
+            const fake = stations(
+                (call) => specPublished(call),
+                (call) => (call === 1 ? checkFailed : buildPublished),
+            )
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.specInputs).toHaveLength(2)
+            expect(fake.specInputs[1]?.base).toBe(SPEC_COMMIT(1))
+            const feedback = Option.getOrThrow(fake.specInputs[1]!.feedback)
+            expect(feedback).toContain('check-failed: check exited 1')
+            expect(feedback).toContain('not ok 1 - farewell')
+            expect(feedback).toContain('AssertionError')
+            expect(fake.buildInputs[1]?.base).toBe(SPEC_COMMIT(2))
+            expect(references()).toContain('refs/loopfab/runs/feature-revise-1/fix-widget')
+            expect(references()).toContain('refs/loopfab/runs/feature-build-2/fix-widget')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('ends budget-exhausted when the revise loop uses every step', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = workflowFixture(context)
+            const fake = stations((call) => specPublished(call), checkFailed)
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'budget-exhausted', note: 'next step: revise' })
+            expect(fake.specInputs.length + fake.buildInputs.length).toBe(6)
+            expect(record().end).toBe('budget-exhausted')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops on an outcome without a route', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations({ _tag: 'review-failed', reason: 'repairs-exhausted' }, buildPublished)
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'stop', last: Option.some({ step: 'spec' }) })
+            expect(fake.buildInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('pauses on quota and continues the same step on rerun', (context) =>
+        Effect.gen(function* () {
+            const { request, git, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), (call) => (call === 1 ? { _tag: 'quota' } : buildPublished))
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'paused' })
+            expect(git('log', '-1', '--format=%s', 'refs/loopfab/runs/workflow/fix-widget')).toContain('paused')
+            git('commit', '--allow-empty', '-m', 'moved on')
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.specInputs).toHaveLength(1)
+            expect(fake.buildInputs.map((input) => input.base)).toEqual([SPEC_COMMIT(1), SPEC_COMMIT(1)])
+            expect(record().steps).toHaveLength(2)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('pauses on questions and passes answers to the same step', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(
+                (call) =>
+                    call === 1 ? { _tag: 'questions', questions: [question], planning: undefined } : specPublished(1),
+                buildPublished,
+            )
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'paused',
+                last: { stage: 'spec', outcome: { _tag: 'questions' } },
+            })
+            const result = yield* runAll({ ...request, answers: Option.some('left') }, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.specInputs.map((input) => input.answers)).toEqual([Option.none(), Option.some('left')])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('asks in the terminal and continues in the same command', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(
+                (call) =>
+                    call === 1 ? { _tag: 'questions', questions: [question], planning: undefined } : specPublished(1),
+                buildPublished,
+            )
+            const result = yield* runAll(request, fake.stations, Option.some(answerRight))
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(Option.getOrThrow(fake.specInputs[1]!.answers)).toContain('right')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('retries a failed step on rerun', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = workflowFixture(context)
+            const failure = new StageFailure({ phase: 'check', operation: 'create-check-vm' })
+            const fake = stations(specPublished(1), (call) => (call === 1 ? failure : buildPublished))
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'failed',
+                step: 'build',
+                failure: { operation: 'create-check-vm' },
+            })
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(record().steps.map((step: { namespace: string }) => step.namespace)).toEqual([
+                'feature-spec-1',
+                'feature-build-1',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('builds the issue on HEAD in the fix workflow', (context) =>
+        Effect.gen(function* () {
+            const { request, base } = workflowFixture(context, 'fix')
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.buildInputs[0]).toMatchObject({
+                base,
+                fixed: Option.none(),
+                workItem: { id: 'fix-widget', body: 'Fix the widget.\n' },
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops a feedback step that has no build feedback', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, git } = workflowFixture(context, 'polish')
+            write(
+                repository,
+                '.loopfab/config.yaml',
+                'version: 1\nworkflows:\n  polish:\n    start: revise\n    steps:\n      revise: { stage: spec, feedback: true }\n',
+            )
+            git('add', '.loopfab')
+            git('commit', '-m', 'config')
+            const fake = stations(specPublished(1), buildPublished)
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({
+                _tag: 'ended',
+                end: 'stop',
+                note: 'step revise has no published spec and build feedback',
+            })
+            expect(fake.specInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+const answerRight: Ask = () => Effect.succeed(['right'])
+
+const refusalOf = (request: WorkflowRequest, fake: ReturnType<typeof stations>) =>
+    runWorkflow(request, fake.stations, none).pipe(
+        Effect.flip,
+        Effect.map((error) => (error._tag === 'Refused' ? error.reason : error._tag)),
+    )
+
+const outcome = (tag: string) => ({ _tag: tag }) as unknown as SpecOutcome
+
+describe('runWorkflow refusals', () => {
+    it.effect('refuses a finished workflow, another workflow and a changed issue', (context) =>
+        Effect.gen(function* () {
+            const { request, repository } = workflowFixture(context)
+            const fake = stations(specPublished(1), (call) => (call === 1 ? { _tag: 'quota' } : buildPublished))
+            yield* runAll(request, fake.stations, none)
+
+            expect(yield* refusalOf({ ...request, workflow: 'fix' }, fake)).toBe(
+                'run fix-widget was started with workflow feature',
+            )
+            write(repository, 'issues/fix-widget.md', 'Fix the other widget.\n')
+            expect(yield* refusalOf(request, fake)).toBe('the issue changed since run fix-widget started')
+            write(repository, 'issues/fix-widget.md', 'Fix the widget.\n')
+            yield* runAll(request, fake.stations, none)
+            expect(yield* refusalOf(request, fake)).toContain('workflow run fix-widget already finished (done)')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses an unknown workflow and an existing stage branch', (context) =>
+        Effect.gen(function* () {
+            const { request, git } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* refusalOf({ ...request, workflow: 'deploy' }, fake)).toBe(
+                'unknown workflow deploy; known: feature, fix',
+            )
+            git('branch', 'loopfab/spec/fix-widget')
+            expect(yield* refusalOf(request, fake)).toBe('branch loopfab/spec/fix-widget already exists')
+            expect(fake.specInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+describe('workflow status and exit codes', () => {
+    it.effect('lists and shows a paused workflow run', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, base } = workflowFixture(context)
+            const fake = stations(specPublished(1), { _tag: 'quota' }, false)
+            yield* runAll(request, fake.stations)
+
+            expect(yield* showStatus(repository, Option.none())).toEqual(['workflow\tfix-widget\tpaused\tat build'])
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
+                'run: fix-widget',
+                'stage: workflow',
+                'workflow: feature',
+                'status: paused',
+                `base: ${base}`,
+                `step 1: spec (spec) published at ${SPEC_COMMIT(1)}; history: git log refs/loopfab/runs/feature-spec-1/fix-widget`,
+                'step 2: build (build) in progress; history: git log refs/loopfab/runs/feature-build-1/fix-widget',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it('maps workflow results to exit codes', () => {
+        const spec = { step: 'spec', stage: 'spec' } as const
+        const failure = new StageFailure({ phase: 'check', operation: 'run-check' })
+
+        expect(workflowExitCode({ _tag: 'ended', end: 'done', last: Option.none() })).toBe(0)
+        expect(workflowExitCode({ _tag: 'ended', end: 'stop', last: Option.none() })).toBe(4)
+        expect(workflowExitCode({ _tag: 'ended', end: 'budget-exhausted', last: Option.none() })).toBe(4)
+        expect(workflowExitCode({ _tag: 'paused', last: { ...spec, outcome: outcome('quota') } })).toBe(3)
+        expect(workflowExitCode({ _tag: 'paused', last: { ...spec, outcome: outcome('questions') } })).toBe(5)
+        expect(workflowExitCode({ _tag: 'failed', step: 'spec', failure })).toBe(1)
+    })
+
+    it('names the step and stage of an outcome', () => {
+        const outcome = { _tag: 'gate-changed', path: 'package.json', id: 'a', base: 'b', checks: [] } as BuildOutcome
+
+        expect(describeStepRun({ step: 'build', stage: 'build', outcome })).toBe(
+            'step build (build): gate-changed: package.json',
+        )
+    })
+})

@@ -32,13 +32,21 @@ export interface Prepared {
     readonly config: RepositoryConfig
 }
 
-const refuse = (reason: string) => Effect.fail(new Refused({ reason }))
+export const refuse = (reason: string) => Effect.fail(new Refused({ reason }))
 
 const readIssue = (path: string) =>
     Effect.tryPromise({
         try: () => readFile(path, 'utf8'),
         catch: () => new Refused({ reason: `cannot read issue file ${path}` }),
     })
+
+export const readIssueFile = Effect.fnUntraced(function* (path: string) {
+    const markdown = yield* readIssue(path)
+
+    return yield* decodeWorkItem(basename(path), markdown).pipe(
+        Effect.mapError((error) => new Refused({ reason: `issue file: ${error.reason}` })),
+    )
+})
 
 const readSource = Effect.fnUntraced(function* (path: string, stage: Stage) {
     const info = yield* Effect.tryPromise({
@@ -47,12 +55,7 @@ const readSource = Effect.fnUntraced(function* (path: string, stage: Stage) {
     })
 
     if (!info.isDirectory()) {
-        const markdown = yield* readIssue(path)
-        const workItem = yield* decodeWorkItem(basename(path), markdown).pipe(
-            Effect.mapError((error) => new Refused({ reason: `issue file: ${error.reason}` })),
-        )
-
-        return { workItem, fixed: Option.none<FixedDirectory>() }
+        return { workItem: yield* readIssueFile(path), fixed: Option.none<FixedDirectory>() }
     }
 
     if (stage.name !== 'build') {
@@ -119,7 +122,7 @@ const changedPaths = (status: string): string[] => {
     return paths
 }
 
-const cleanWorktree = Effect.fnUntraced(function* (repository: string, issuePath: string) {
+export const cleanWorktree = Effect.fnUntraced(function* (repository: string, issuePath: string) {
     const status = yield* git(repository, [
         'status',
         '--porcelain=v1',
@@ -148,7 +151,7 @@ const endpointUrl = (value: string) => {
     return url?.protocol === 'https:' && !url.username && !url.password ? Option.some(url) : Option.none()
 }
 
-export const preflight = Effect.fn('cli.preflight')(function* (request: AgentRequest, stage: Stage) {
+export const checkHost = Effect.fnUntraced(function* (request: AgentRequest) {
     const endpoint = endpointUrl(request.baseUrl)
 
     if (Option.isNone(endpoint)) {
@@ -167,10 +170,62 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         return yield* refuse('--dns-allow-private needs --dns')
     }
 
+    return { endpoint: endpoint.value, key: request.key.value }
+})
+
+export const repositoryOf = (cwd: string) =>
+    output(cwd, ['rev-parse', '--show-toplevel'], 'not inside a Git repository')
+
+export const resolveBase = (repository: string, recorded: Option.Option<string>, id: string) =>
+    Option.match(recorded, {
+        onNone: () =>
+            output(repository, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], 'HEAD is not a commit'),
+        onSome: (base) =>
+            output(
+                repository,
+                ['rev-parse', '--verify', '--end-of-options', base + '^{commit}'],
+                `the base ${base} of run ${id} is missing`,
+            ),
+    })
+
+export const checkSubmodules = Effect.fnUntraced(function* (repository: string, base: string) {
+    const tree = yield* output(repository, ['ls-tree', '-r', '-z', base], 'cannot list the HEAD tree')
+
+    if (tree.split('\0').some((entry) => entry.startsWith('160000 '))) {
+        return yield* refuse('HEAD has submodules')
+    }
+})
+
+export const refuseExistingBranch = Effect.fnUntraced(function* (repository: string, branch: string) {
+    const found = yield* git(repository, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+
+    if (found.code === 0) {
+        return yield* refuse(`branch ${branch} already exists`)
+    }
+})
+
+export const authorOf = Effect.fnUntraced(function* (repository: string) {
+    const name = yield* output(repository, ['config', 'user.name'], 'set git user.name and user.email')
+    const email = yield* output(repository, ['config', 'user.email'], 'set git user.name and user.email')
+
+    if (name === '' || email === '') {
+        return yield* refuse('set git user.name and user.email')
+    }
+
+    return { name, email }
+})
+
+export const checkSandbox = Effect.gen(function* () {
+    const sandbox = yield* Sandbox
+    yield* sandbox.preflight.pipe(Effect.mapError((error) => new Refused({ reason: `host: ${error.reason}` })))
+})
+
+export const preflight = Effect.fn('cli.preflight')(function* (request: AgentRequest, stage: Stage) {
+    const { endpoint, key } = yield* checkHost(request)
     const issuePath = resolve(request.cwd, request.issue)
     const { workItem, fixed } = yield* readSource(issuePath, stage)
 
-    const repository = yield* output(request.cwd, ['rev-parse', '--show-toplevel'], 'not inside a Git repository')
+    const repository = yield* repositoryOf(request.cwd)
     const id = workItem.id
     const recorded = yield* stage.load(id).pipe(
         Effect.provide(makeGitRunState(repository, stage.name)),
@@ -195,23 +250,12 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         }
     }
 
-    const base = yield* Option.match(recorded, {
-        onNone: () =>
-            output(repository, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], 'HEAD is not a commit'),
-        onSome: (run) =>
-            output(
-                repository,
-                ['rev-parse', '--verify', '--end-of-options', run.base + '^{commit}'],
-                `the base ${run.base} of run ${id} is missing`,
-            ),
-    })
-
-    const tree = yield* output(repository, ['ls-tree', '-r', '-z', base], 'cannot list the HEAD tree')
-
-    if (tree.split('\0').some((entry) => entry.startsWith('160000 '))) {
-        return yield* refuse('HEAD has submodules')
-    }
-
+    const base = yield* resolveBase(
+        repository,
+        Option.map(recorded, (run) => run.base),
+        id,
+    )
+    yield* checkSubmodules(repository, base)
     const config = yield* loadConfig(repository, base)
 
     yield* checkChangeFolder(repository, issuePath, base, fixed)
@@ -220,31 +264,9 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         yield* cleanWorktree(repository, issuePath)
     }
 
-    const branch = yield* git(repository, ['show-ref', '--verify', '--quiet', `refs/heads/${branchOf(stage.name, id)}`])
+    yield* refuseExistingBranch(repository, branchOf(stage.name, id))
+    const author = yield* authorOf(repository)
+    yield* checkSandbox
 
-    if (branch.code === 0) {
-        return yield* refuse(`branch ${branchOf(stage.name, id)} already exists`)
-    }
-
-    const name = yield* output(repository, ['config', 'user.name'], 'set git user.name and user.email')
-    const email = yield* output(repository, ['config', 'user.email'], 'set git user.name and user.email')
-
-    if (name === '' || email === '') {
-        return yield* refuse('set git user.name and user.email')
-    }
-
-    const sandbox = yield* Sandbox
-    yield* sandbox.preflight.pipe(Effect.mapError((error) => new Refused({ reason: `host: ${error.reason}` })))
-
-    return {
-        repository,
-        base,
-        recorded,
-        workItem,
-        fixed,
-        author: { name, email },
-        key: request.key.value,
-        endpoint: endpoint.value,
-        config,
-    } satisfies Prepared
+    return { repository, base, recorded, workItem, fixed, author, key, endpoint, config } satisfies Prepared
 })

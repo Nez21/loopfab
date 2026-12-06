@@ -239,11 +239,11 @@ describe('settings', () => {
 
     it.effect('refuses an invalid config before the build starts', (context) =>
         Effect.gen(function* () {
-            const { request } = configured(context, 'version: 1\nworkflows: {}\n')
+            const { request } = configured(context, 'version: 1\nroutes: {}\n')
             const fake = buildFake(published)
             const refused = yield* Effect.flip(runIssue(request, fake.build))
 
-            expect(refused.reason).toContain('workflows')
+            expect(refused.reason).toContain('routes')
             expect(fake.inputs).toHaveLength(0)
         }).pipe(Effect.provide(sandbox)),
     )

@@ -197,3 +197,33 @@ describe.skipIf(!isEnabled)('loopfab spec against real microVMs', () => {
         )
     }, 3_600_000)
 })
+
+describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
+    it('runs the feature workflow from issue to built change', (context) => {
+        requireApi()
+        const { repository, git } = specFixture(context)
+        const answers = join(temporaryDirectory(context), 'answers.txt')
+        write('/', answers, 'No further constraints. Choose the simplest option and record it as an assumption.\n')
+        const check = `node -e "import('./greet.mjs').then(({ farewell }) => { if (farewell('Ada') !== 'Goodbye, Ada!') process.exit(1) })"`
+        const args = ['run', 'feature', 'add-farewell.md', '--check', check, ...dnsFlags()]
+        let result = loopfab(repository, args)
+
+        for (let round = 0; round < 3 && result.status === 5; round += 1) {
+            result = loopfab(repository, [...args, '--answers', answers])
+        }
+
+        expect(result.stderr).toBe('')
+        expect(result.stdout).toMatch(/^step build \(build\): published loopfab\/build\/add-farewell at [0-9a-f]{40}/m)
+        expect(result.stdout).toMatch(/^workflow feature done$/m)
+        expect(result.status).toBe(0)
+        expect(git('merge-base', '--is-ancestor', 'loopfab/spec/add-farewell', 'loopfab/build/add-farewell')).toBe('')
+        const touched = git('diff', '--name-only', 'loopfab/spec/add-farewell', 'loopfab/build/add-farewell').split(
+            '\n',
+        )
+        expect(touched).toContain('greet.mjs')
+
+        const status = loopfab(repository, ['status', 'add-farewell'])
+        expect(status.status).toBe(0)
+        expect(status.stdout).toContain('workflow: feature')
+    }, 3_600_000)
+})

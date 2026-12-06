@@ -2,6 +2,8 @@ import type { BuildOutcome, StageFailure } from '@loopfab/build'
 import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
 
+import type { StepRun, WorkflowResult } from './workflow-run.ts'
+
 export type RunResult =
     | { readonly _tag: 'finished'; readonly outcome: BuildOutcome }
     | { readonly _tag: 'failed'; readonly failure: StageFailure }
@@ -163,3 +165,22 @@ export const formatAnswers = (questions: readonly SpecQuestion[], replies: reado
     questions
         .map((question, index) => `${index + 1}. ${question.question}\nAnswer: ${replies[index] ?? ''}`)
         .join('\n\n')
+
+export const describeStepRun = (run: StepRun): string =>
+    `step ${run.step} (${run.stage}): ${run.stage === 'build' ? describeOutcome(run.outcome) : describeSpecOutcome(run.outcome)}`
+
+export const workflowExitCode = (result: WorkflowResult): number => {
+    switch (result._tag) {
+        case 'failed': {
+            return 1
+        }
+
+        case 'paused': {
+            return result.last.outcome._tag === 'questions' ? 5 : 3
+        }
+
+        case 'ended': {
+            return result.end === 'done' ? 0 : 4
+        }
+    }
+}

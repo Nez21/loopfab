@@ -3,6 +3,8 @@ import { parseDocument } from 'yaml'
 
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { BUILT_IN_WORKFLOWS, Workflows, workflowProblems } from './workflow.ts'
+import type { Workflow } from './workflow.ts'
 
 export const CONFIG_PATH = '.loopfab/config.yaml'
 export const MAX_CONFIG_BYTES = 64 * 1024
@@ -44,6 +46,7 @@ export const RepositoryConfig = Schema.Struct({
     agent: Schema.optionalKey(AgentConfig),
     build: Schema.optionalKey(BuildConfig),
     spec: Schema.optionalKey(SpecConfig),
+    workflows: Schema.optionalKey(Workflows),
 })
 
 export type RepositoryConfig = typeof RepositoryConfig.Type
@@ -83,7 +86,7 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
         return yield* refuse('is empty')
     }
 
-    return yield* Schema.decodeUnknownEffect(RepositoryConfig, { onExcessProperty: 'error', errors: 'all' })(
+    const config = yield* Schema.decodeUnknownEffect(RepositoryConfig, { onExcessProperty: 'error', errors: 'all' })(
         value,
     ).pipe(
         Effect.mapError(
@@ -93,6 +96,18 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
                 }),
         ),
     )
+    const problems = workflowProblems(config.workflows ?? {})
+
+    if (problems.length > 0) {
+        return yield* refuse(problems.join('; '))
+    }
+
+    return config
+})
+
+export const workflowsOf = (config: RepositoryConfig): Readonly<Record<string, Workflow>> => ({
+    ...BUILT_IN_WORKFLOWS,
+    ...config.workflows,
 })
 
 const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]+) +(\d+|-)\t/

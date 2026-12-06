@@ -5,6 +5,7 @@ import { Effect, Option, Schema } from 'effect'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { STAGES } from './stage.ts'
+import { WORKFLOW_NAMESPACE, showWorkflowRun } from './workflow-run.ts'
 
 export class UnknownRun extends Schema.TaggedError<UnknownRun>()('UnknownRun', {
     id: Schema.String,
@@ -37,6 +38,25 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         }
     }
 
+    const workflow = yield* showWorkflowRun(id).pipe(
+        Effect.mapError(unreadable),
+        Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)),
+    )
+
+    if (Option.isSome(workflow)) {
+        sections.push(workflow.value.lines)
+
+        for (const step of workflow.value.steps) {
+            const shown = yield* STAGES[step.stage]
+                .show(id)
+                .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, step.namespace)))
+
+            if (Option.isSome(shown)) {
+                sections.push([`step ${step.step} (${step.namespace}):`, ...shown.value])
+            }
+        }
+    }
+
     if (sections.length === 0) {
         return yield* new UnknownRun({ id })
     }
@@ -62,6 +82,17 @@ const listRuns = Effect.fnUntraced(function* (repository: string) {
             }
         }).pipe(Effect.provide(makeGitRunState(repository, stage.name)))
     }
+
+    yield* Effect.gen(function* () {
+        const state = yield* RunState
+        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+
+        for (const summary of runs) {
+            const run = yield* showWorkflowRun(summary.id).pipe(Effect.mapError(unreadable))
+            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: (shown) => shown.outcome })
+            lines.push(`${WORKFLOW_NAMESPACE}\t${summary.id}\t${summary.status}\t${outcome}`)
+        }
+    }).pipe(Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)))
 
     return lines.length === 0 ? ['no runs recorded'] : lines
 })
