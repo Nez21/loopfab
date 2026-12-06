@@ -57,7 +57,7 @@ describe('build capture', () => {
             expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
             expect(vm.events.at(-1)?._tag).toBe('Released')
             expect(existsSync(source)).toBe(false)
-            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
             expect(readFileSync(join(repository.repository, 'base.txt'), 'utf8')).toBe('dirty host\n')
         }),
     )
@@ -87,7 +87,7 @@ describe('build capture', () => {
 
             expect(outcome).toMatchObject({ _tag: 'no-changes', base: repository.base, id: 'fixture' })
             expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
-            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
         }),
     )
 
@@ -110,7 +110,7 @@ describe('build capture', () => {
             expect(exit._tag === 'Failure' && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
             expect(vm.events.at(-1)?._tag).toBe('Released')
             expect(existsSync(source)).toBe(false)
-            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
         }),
     )
 })
@@ -140,7 +140,7 @@ describe('candidate intake', () => {
 
                 expect(outcome._tag).toBe('invalid-candidate')
                 expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
-                expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+                expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
             }),
     )
 
@@ -233,6 +233,71 @@ describe('candidate intake', () => {
             }),
     )
 
+    const CHANGE = 'openspec/changes/add-farewell'
+    const fixedChange = Option.some({ directory: CHANGE, editable: ['tasks.md'] })
+    const changeFiles = { [`${CHANGE}/proposal.md`]: 'why\n', [`${CHANGE}/tasks.md`]: '- [ ] 1.1 do\n' }
+
+    it.effect.each([
+        ['modify', `${CHANGE}/proposal.md`],
+        ['delete', `${CHANGE}/proposal.md`],
+        ['add', `${CHANGE}/specs/extra/spec.md`],
+        ['add', `${CHANGE}/specs/tasks.md`],
+    ])('rejects a %s of %s inside the fixed directory', ([change, path], context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, changeFiles)
+
+            if (change === 'delete') {
+                repository.git('rm', path)
+                repository.git('commit', '-m', 'remove spec file')
+            } else {
+                writeCommit(repository, path, 'rewritten\n')
+            }
+
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild({ ...repository.input, fixed: fixedChange }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+        }),
+    )
+
+    it.effect('publishes a candidate that ticks the editable tasks file', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, changeFiles)
+            writeFileSync(join(repository.repository, `${CHANGE}/tasks.md`), '- [x] 1.1 do\n')
+            repository.git('add', '--', `${CHANGE}/tasks.md`)
+            writeCommit(repository, 'src/farewell.ts', 'export const bye = 1\n')
+            const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+            const outcome = yield* runBuild({ ...repository.input, fixed: fixedChange }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('published')
+            expect(repository.git('diff', '--name-only', repository.base, 'loopfab/build/fixture')).toBe(
+                `${CHANGE}/tasks.md\nsrc/farewell.ts`,
+            )
+        }),
+    )
+
+    it.effect.each([
+        { directory: '/abs', editable: ['tasks.md'] },
+        { directory: 'a/../b', editable: ['tasks.md'] },
+        { directory: 'a/', editable: ['tasks.md'] },
+        { directory: '.', editable: [] },
+        { directory: 'a', editable: ['b/tasks.md'] },
+        { directory: 'a', editable: ['..'] },
+    ])('rejects the fixed directory %j', (fixed, context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            writeCommit(repository, 'candidate.txt', 'candidate\n')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const error = yield* Effect.flip(
+                runBuild({ ...repository.input, fixed: Option.some(fixed) }).pipe(Effect.provide(vm.layer)),
+            )
+
+            expect(error).toMatchObject({ phase: 'input', operation: 'validate-fixed' })
+            expect(vm.events).toEqual([])
+        }),
+    )
+
     it.effect('returns no changes when base ignores remove the only addition', (context) =>
         Effect.gen(function* () {
             const repository = fixture(context, { '.gitignore': '/ignored.txt\n' })
@@ -301,7 +366,7 @@ describe('check and publication', () => {
                 return
             }
 
-            expect(outcome.branch).toBe('loopfab/fixture')
+            expect(outcome.branch).toBe('loopfab/build/fixture')
             expect(repository.git('rev-parse', outcome.branch)).toBe(outcome.commit)
             expect(repository.git('show', '-s', '--format=%P%n%an%n%ae%n%at%n%s', outcome.commit)).toBe(
                 `${repository.base}\nLoopfab\nloopfab@example.test\n1800000000\nHost publication`,
@@ -332,7 +397,7 @@ describe('check and publication', () => {
             const vm = sandboxFixture(repository.base, repository.bundle(), (command) =>
                 Effect.gen(function* () {
                     if (kind === 'conflict') {
-                        repository.git('branch', 'loopfab/fixture', repository.base)
+                        repository.git('branch', 'loopfab/build/fixture', repository.base)
 
                         return passed
                     }
@@ -354,10 +419,12 @@ describe('check and publication', () => {
 
             expect(outcome._tag).toBe(kind === 'conflict' ? 'branch-conflict' : 'check-failed')
             expect(outcome).toMatchObject({ check: { _tag: kind === 'timeout' ? 'timed-out' : 'exited' } })
-            expect(repository.git('branch', '--list', 'loopfab/*')).toBe(kind === 'conflict' ? 'loopfab/fixture' : '')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe(
+                kind === 'conflict' ? 'loopfab/build/fixture' : '',
+            )
 
             if (kind === 'conflict') {
-                expect(repository.git('rev-parse', 'loopfab/fixture')).toBe(repository.base)
+                expect(repository.git('rev-parse', 'loopfab/build/fixture')).toBe(repository.base)
             }
         }),
     )
@@ -377,7 +444,7 @@ describe('check and publication', () => {
 
             expect(exit._tag === 'Failure' && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
             expect(vm.events.at(-1)?._tag).toBe('Released')
-            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
         }),
     )
 })
@@ -448,7 +515,7 @@ describe('build repair', () => {
             expect(outcome._tag).toBe('check-failed')
             expect(outcome.checks).toHaveLength(maxRepairs + 1)
             expect(prompts).toHaveLength(maxRepairs + 1)
-            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
         }),
     )
 
@@ -557,7 +624,7 @@ describe('run record', () => {
                 session: false,
             })
             expect(run.checks[0]?.stdout).toBe('checked\n')
-            expect(run.outcome).toEqual(Option.some(expect.objectContaining({ branch: 'loopfab/fixture' })))
+            expect(run.outcome).toEqual(Option.some(expect.objectContaining({ branch: 'loopfab/build/fixture' })))
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 

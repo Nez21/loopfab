@@ -8,7 +8,7 @@ import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Sandbox } from '@loopfab/sandbox'
 import type { Command, CommandTimeout, ExecResult } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Layer, Stream } from 'effect'
+import { Effect, Layer, Option, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
 import type { BuildInput } from '../index.ts'
@@ -53,6 +53,7 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
         checkImage: IMAGE,
         check: { command: 'node --test', timeoutMs: 1000 },
         maxRepairs: 0,
+        fixed: Option.none(),
     }
 
     const bundle = (reference = CANDIDATE_REF, commit = git('rev-parse', 'HEAD')) => {

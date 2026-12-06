@@ -82,6 +82,21 @@ describe('OpenSpec drafts', () => {
     )
 })
 
+describe('OpenSpec implementation', () => {
+    it.effect('implements the change through its tasks without touching the rest of the folder', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+            const implementation = spec.implementation('add-farewell')
+
+            expect(implementation.directory).toBe('openspec/changes/add-farewell')
+            expect(implementation.editable).toEqual(['tasks.md'])
+            expect(implementation.prompt).toContain('openspec instructions apply --change add-farewell')
+            expect(implementation.prompt).toContain('openspec/changes/add-farewell/tasks.md')
+            expect(implementation.prompt).toContain('do not archive the change')
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+})
+
 describe('OpenSpec check output', () => {
     it.effect('passes a valid and complete change', () =>
         Effect.gen(function* () {

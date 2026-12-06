@@ -1,12 +1,10 @@
-import { loadRun } from '@loopfab/build'
-import type { CheckResult, RecordedRun } from '@loopfab/build'
 import { RunState } from '@loopfab/contracts'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
-import { describeOutcome } from './summary.ts'
+import { STAGES } from './stage.ts'
 
 export class UnknownRun extends Schema.TaggedError<UnknownRun>()('UnknownRun', {
     id: Schema.String,
@@ -24,56 +22,55 @@ const repositoryOf = (cwd: string) =>
 const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
     new Refused({ reason: `cannot read runs: ${failure.detail ?? failure.operation}` })
 
-const outcomeOf = (run: RecordedRun) =>
-    Option.match(run.outcome, { onNone: () => 'in progress', onSome: describeOutcome })
+const stages = Object.values(STAGES)
 
-const describeCheck = (check: CheckResult) =>
-    check._tag === 'exited' ? `exited ${check.exitCode}` : `timed out after ${check.timeoutMs} ms`
+const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
+    const sections: string[][] = []
 
-const details = (run: RecordedRun): string[] => {
-    const reference = `refs/loopfab/runs/${run.id}`
+    for (const stage of stages) {
+        const shown = yield* stage
+            .show(id)
+            .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, stage.name)))
 
-    return [
-        `run: ${run.id}`,
-        `status: ${run.status}`,
-        `base: ${run.base}`,
-        `checkpoint: ${Option.getOrElse(run.checkpoint, () => 'none')}`,
-        `outcome: ${outcomeOf(run)}`,
-        ...run.checks.map((check, index) => `check ${index + 1}: ${describeCheck(check)}`),
-        `history: git log ${reference}`,
-        ...(run.checks.length === 0 ? [] : [`check output: git show ${reference}:files/checks/<n>.stdout`]),
-    ]
-}
+        if (Option.isSome(shown)) {
+            sections.push(shown.value)
+        }
+    }
+
+    if (sections.length === 0) {
+        return yield* new UnknownRun({ id })
+    }
+
+    return sections.flatMap((lines, index) => (index === 0 ? lines : ['', ...lines]))
+})
+
+const listRuns = Effect.fnUntraced(function* (repository: string) {
+    const lines: string[] = []
+
+    for (const stage of stages) {
+        yield* Effect.gen(function* () {
+            const state = yield* RunState
+            const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+
+            for (const summary of runs) {
+                const run = yield* stage.load(summary.id).pipe(Effect.mapError(unreadable))
+                const outcome = Option.match(run, {
+                    onNone: () => 'unreadable',
+                    onSome: (recorded) => Option.getOrElse(recorded.outcome, () => 'in progress'),
+                })
+                lines.push(`${stage.name}\t${summary.id}\t${summary.status}\t${outcome}`)
+            }
+        }).pipe(Effect.provide(makeGitRunState(repository, stage.name)))
+    }
+
+    return lines.length === 0 ? ['no runs recorded'] : lines
+})
 
 export const showStatus = Effect.fn('cli.status')(function* (cwd: string, id: Option.Option<string>) {
     const repository = yield* repositoryOf(cwd)
 
-    return yield* Effect.gen(function* () {
-        if (Option.isSome(id)) {
-            const run = yield* loadRun(id.value).pipe(Effect.mapError(unreadable))
-
-            if (Option.isNone(run)) {
-                return yield* new UnknownRun({ id: id.value })
-            }
-
-            return details(run.value)
-        }
-
-        const state = yield* RunState
-        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
-
-        if (runs.length === 0) {
-            return ['no runs recorded']
-        }
-
-        const lines: string[] = []
-
-        for (const summary of runs) {
-            const run = yield* loadRun(summary.id).pipe(Effect.mapError(unreadable))
-            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: outcomeOf })
-            lines.push(`${summary.id}\t${summary.status}\t${outcome}`)
-        }
-
-        return lines
-    }).pipe(Effect.provide(makeGitRunState(repository)))
+    return yield* Option.match(id, {
+        onNone: () => listRuns(repository),
+        onSome: (value) => showRun(repository, value),
+    })
 })

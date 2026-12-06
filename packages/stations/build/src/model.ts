@@ -1,11 +1,18 @@
 import type { AttemptInput, CheckResult } from '@loopfab/attempt'
 import type { AgentErrorReason, WorkItem } from '@loopfab/contracts'
+import type { Option } from 'effect'
 
 export interface BuildInput extends AttemptInput {
     readonly workItem: WorkItem
     readonly checkImage: string
     readonly check: { readonly command: string; readonly timeoutMs: number }
     readonly maxRepairs: number
+    readonly fixed: Option.Option<FixedDirectory>
+}
+
+export interface FixedDirectory {
+    readonly directory: string
+    readonly editable: readonly string[]
 }
 
 type BuildDisposition =

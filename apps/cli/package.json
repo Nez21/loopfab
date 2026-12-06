@@ -21,6 +21,8 @@
     "@loopfab/build": "workspace:*",
     "@loopfab/contracts": "workspace:*",
     "@loopfab/sandbox": "workspace:*",
+    "@loopfab/spec": "workspace:*",
+    "@loopfab/spec-egm-openspec": "workspace:*",
     "@loopfab/state-gitref": "workspace:*",
     "effect": "catalog:"
   },

@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { repositoryFixture, write } from './fixture.ts'
+import { repositoryFixture, temporaryDirectory, write } from './fixture.ts'
 
 const MAIN = fileURLToPath(new URL('../main.ts', import.meta.url))
 const isEnabled = process.env['LOOPFAB_CLI_SMOKE'] === '1'
@@ -13,7 +15,7 @@ const loopfab = (cwd: string, args: readonly string[], env: Readonly<Record<stri
         cwd,
         encoding: 'utf8',
         env: { ...process.env, ...env },
-        timeout: 600_000,
+        timeout: 1_200_000,
     })
 
 const dnsFlags = () => {
@@ -59,20 +61,22 @@ test('answer', () => strictEqual(readFileSync('answer.txt', 'utf8').trim(), 'cor
     return repository
 }
 
-describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
+describe.skipIf(!isEnabled)('loopfab build against real microVMs', () => {
     it('publishes one checked commit through the configured Responses API', (context) => {
         requireApi()
         const { repository, git } = fixture(context)
-        const result = loopfab(repository, ['run', 'answer.md', '--check', 'node --test', ...dnsFlags()])
+        const result = loopfab(repository, ['build', 'answer.md', '--check', 'node --test', ...dnsFlags()])
 
         expect(result.stderr).toBe('')
         expect(result.status).toBe(0)
-        expect(result.stdout).toMatch(/^published loopfab\/answer at [0-9a-f]{40}\nshow: loopfab status answer\n$/)
-        expect(git('show', 'loopfab/answer:answer.txt').trim()).toBe('correct')
-        expect(git('rev-parse', 'loopfab/answer^')).toBe(git('rev-parse', 'HEAD'))
-        expect(git('rev-list', '--count', 'HEAD..loopfab/answer')).toBe('1')
+        expect(result.stdout).toMatch(
+            /^published loopfab\/build\/answer at [0-9a-f]{40}\nshow: loopfab status answer\n$/,
+        )
+        expect(git('show', 'loopfab/build/answer:answer.txt').trim()).toBe('correct')
+        expect(git('rev-parse', 'loopfab/build/answer^')).toBe(git('rev-parse', 'HEAD'))
+        expect(git('rev-list', '--count', 'HEAD..loopfab/build/answer')).toBe('1')
 
-        const progress = JSON.parse(git('show', 'refs/loopfab/runs/answer:files/progress.json'))
+        const progress = JSON.parse(git('show', 'refs/loopfab/runs/build/answer:files/progress.json'))
         expect(progress.outcome._tag).toBe('published')
         expect(loopfab(repository, ['status', 'answer']).stdout).toContain('status: finished\n')
     }, 600_000)
@@ -86,12 +90,12 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
             'Create `answer.txt` containing one lowercase word of your choice. If a check fails, follow its output.\n',
         )
         const check = `node -e "const word = require('node:fs').readFileSync('answer.txt', 'utf8').trim(); if (word !== 'mango') { console.error('answer.txt must contain exactly the word mango'); process.exit(1) }"`
-        const result = loopfab(repository, ['run', 'answer.md', '--check', check, ...dnsFlags()])
+        const result = loopfab(repository, ['build', 'answer.md', '--check', check, ...dnsFlags()])
 
         expect(result.stderr).toBe('')
         expect(result.status).toBe(0)
-        expect(result.stdout).toMatch(/^published loopfab\/answer at [0-9a-f]{40} after [12] repairs?\n/)
-        expect(git('show', 'loopfab/answer:answer.txt').trim()).toBe('mango')
+        expect(result.stdout).toMatch(/^published loopfab\/build\/answer at [0-9a-f]{40} after [12] repairs?\n/)
+        expect(git('show', 'loopfab/build/answer:answer.txt').trim()).toBe('mango')
     }, 900_000)
 
     it('continues a quota-paused run', (context) => {
@@ -99,20 +103,20 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         const { repository, git } = fixture(context)
         const paused = loopfab(
             repository,
-            ['run', 'answer.md', '--check', 'node --test', ...QUOTA_URL, ...dnsFlags()],
+            ['build', 'answer.md', '--check', 'node --test', ...QUOTA_URL, ...dnsFlags()],
             QUOTA_API,
         )
 
         expect(paused.status).toBe(3)
-        expect(paused.stdout).toContain('paused: rerun `loopfab run answer.md` to continue\n')
-        expect(loopfab(repository, ['status']).stdout).toBe('answer\tpaused\tquota\n')
+        expect(paused.stdout).toContain('paused: rerun `loopfab build answer.md` to continue\n')
+        expect(loopfab(repository, ['status']).stdout).toBe('build\tanswer\tpaused\tquota\n')
 
-        const resumed = loopfab(repository, ['run', 'answer.md', '--check', 'node --test', ...dnsFlags()])
+        const resumed = loopfab(repository, ['build', 'answer.md', '--check', 'node --test', ...dnsFlags()])
 
         expect(resumed.stderr).toBe('')
         expect(resumed.status).toBe(0)
-        expect(git('show', 'loopfab/answer:answer.txt').trim()).toBe('correct')
-        expect(loopfab(repository, ['run', 'answer.md', '--check', 'node --test']).status).toBe(2)
+        expect(git('show', 'loopfab/build/answer:answer.txt').trim()).toBe('correct')
+        expect(loopfab(repository, ['build', 'answer.md', '--check', 'node --test']).status).toBe(2)
     }, 600_000)
 
     it('ends as quota when the API answers 429', (context) => {
@@ -125,12 +129,71 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         const { repository, git } = fixture(context)
         const result = loopfab(
             repository,
-            ['run', 'answer.md', '--check', 'node --test', ...QUOTA_URL, ...dnsFlags()],
+            ['build', 'answer.md', '--check', 'node --test', ...QUOTA_URL, ...dnsFlags()],
             QUOTA_API,
         )
 
         expect(result.status).toBe(3)
         expect(result.stdout).toMatch(/^quota\n/)
-        expect(git('branch', '--list', 'loopfab/answer')).toBe('')
+        expect(git('branch', '--list', 'loopfab/build/answer')).toBe('')
     }, 600_000)
+})
+
+const specFixture = (context: Parameters<typeof repositoryFixture>[0]) => {
+    const repository = repositoryFixture(context)
+    write(repository.repository, 'openspec/config.yaml', 'schema: spec-driven\n')
+    write(repository.repository, 'openspec/specs/.gitkeep', '')
+    write(repository.repository, 'openspec/changes/archive/.gitkeep', '')
+    write(repository.repository, 'greet.mjs', 'export const greet = (name) => `Hello, ${name}!`\n')
+    repository.git('add', '.')
+    repository.git('commit', '-m', 'openspec project')
+    write(
+        repository.repository,
+        'add-farewell.md',
+        'Add a `farewell(name)` function next to `greet` in `greet.mjs` that returns `Goodbye, <name>!`. ' +
+            'It takes one string and has no other behaviour.\n',
+    )
+
+    return repository
+}
+
+describe.skipIf(!isEnabled)('loopfab spec against real microVMs', () => {
+    it('drafts, publishes and then builds an OpenSpec change', (context) => {
+        requireApi()
+        const { repository, git } = specFixture(context)
+        const answers = join(temporaryDirectory(context), 'answers.txt')
+        write('/', answers, 'No further constraints. Choose the simplest option and record it as an assumption.\n')
+        let result = loopfab(repository, ['spec', 'add-farewell.md', ...dnsFlags()])
+
+        for (let round = 0; round < 3 && result.status === 5; round += 1) {
+            result = loopfab(repository, ['spec', 'add-farewell.md', '--answers', answers, ...dnsFlags()])
+        }
+
+        expect(result.stderr).toBe('')
+        expect(result.stdout).toMatch(/^published loopfab\/spec\/add-farewell at [0-9a-f]{40}/m)
+        expect(result.status).toBe(0)
+        expect(git('rev-parse', 'loopfab/spec/add-farewell^')).toBe(git('rev-parse', 'HEAD'))
+        const changed = git('diff', '--name-only', 'HEAD', 'loopfab/spec/add-farewell').split('\n')
+        expect(changed.every((path) => path.startsWith('openspec/changes/add-farewell/'))).toBe(true)
+        expect(changed).toContain('openspec/changes/add-farewell/proposal.md')
+
+        const status = loopfab(repository, ['status', 'add-farewell'])
+        expect(status.status).toBe(0)
+        expect(status.stdout).toContain('stage: spec')
+        expect(status.stdout).toMatch(/^review behavior: /m)
+
+        rmSync(join(repository, 'add-farewell.md'))
+        git('merge', '--ff-only', '--quiet', 'loopfab/spec/add-farewell')
+        const check = `node -e "import('./greet.mjs').then(({ farewell }) => { if (farewell('Ada') !== 'Goodbye, Ada!') process.exit(1) })"`
+        const built = loopfab(repository, ['build', 'openspec/changes/add-farewell', '--check', check, ...dnsFlags()])
+
+        expect(built.stderr).toBe('')
+        expect(built.stdout).toMatch(/^published loopfab\/build\/add-farewell at [0-9a-f]{40}/m)
+        expect(built.status).toBe(0)
+        const touched = git('diff', '--name-only', 'HEAD', 'loopfab/build/add-farewell').split('\n')
+        expect(touched).toContain('greet.mjs')
+        expect(touched.filter((path) => path.startsWith('openspec/')).every((path) => path.endsWith('/tasks.md'))).toBe(
+            true,
+        )
+    }, 3_600_000)
 })

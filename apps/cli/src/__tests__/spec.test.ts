@@ -1,0 +1,173 @@
+import { describe, expect, it } from '@effect/vitest'
+import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import type { SpecInput, SpecOutcome } from '@loopfab/spec'
+import { Effect, Option } from 'effect'
+
+import type { Ask } from '../ask.ts'
+import type { SpecRequest } from '../request.ts'
+import { interviewSpec } from '../spec.ts'
+import type { SpecStation } from '../spec.ts'
+import { describeSpecOutcome, exitCode } from '../summary.ts'
+
+import { repositoryFixture } from './fixture.ts'
+
+const sandbox = makeSandboxFake().layer
+
+const question = { question: 'Which widget?', options: ['left', 'right'] }
+
+const outcomeOf = (input: SpecInput, disposition: object): SpecOutcome =>
+    ({ id: input.workItem.id, base: input.base, checks: [], reviews: [], ...disposition }) as unknown as SpecOutcome
+
+const published = { _tag: 'published', branch: 'loopfab/spec/fix-widget', commit: 'c'.repeat(40) }
+
+function stationFake(respond: (input: SpecInput, call: number) => object) {
+    const inputs: SpecInput[] = []
+
+    const station: SpecStation = (input) => {
+        inputs.push(input)
+
+        return Effect.succeed(outcomeOf(input, respond(input, inputs.length)))
+    }
+
+    return { station, inputs }
+}
+
+function specFixture(context: Parameters<typeof repositoryFixture>[0]) {
+    const fixture = repositoryFixture(context)
+    const { check: _check, maxRepairs: _maxRepairs, ...agent } = fixture.request
+    const request: SpecRequest = {
+        ...agent,
+        checkTimeoutMs: 300_000,
+        maxRepairs: 2,
+        maxQuestionRounds: 3,
+        answers: Option.none(),
+    }
+
+    return { ...fixture, request }
+}
+
+describe('interviewSpec', () => {
+    it.effect('drafts a spec from HEAD and reports the published branch', (context) =>
+        Effect.gen(function* () {
+            const { request, base } = specFixture(context)
+            const { station, inputs } = stationFake(() => published)
+
+            const ran = yield* interviewSpec(request, station, Option.none<Ask>())
+
+            expect(ran).toMatchObject({ id: 'fix-widget', resumed: false })
+            expect(ran.result._tag === 'finished' && describeSpecOutcome(ran.result.outcome)).toBe(
+                `published loopfab/spec/fix-widget at ${'c'.repeat(40)}`,
+            )
+            expect(exitCode(ran.result)).toBe(0)
+            expect(inputs).toHaveLength(1)
+            expect(inputs[0]).toMatchObject({
+                base,
+                message: 'loopfab spec: fix-widget',
+                checkTimeoutMs: 300_000,
+                maxRepairs: 2,
+                maxQuestionRounds: 3,
+                answers: Option.none(),
+                workItem: { id: 'fix-widget' },
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('returns pending questions with exit code 5 when nobody can answer', (context) =>
+        Effect.gen(function* () {
+            const { request } = specFixture(context)
+            const { station, inputs } = stationFake(() => ({ _tag: 'questions', questions: [question] }))
+
+            const ran = yield* interviewSpec(request, station, Option.none<Ask>())
+
+            expect(exitCode(ran.result)).toBe(5)
+            expect(ran.result._tag === 'finished' && describeSpecOutcome(ran.result.outcome)).toBe(
+                'questions: 1 pending',
+            )
+            expect(inputs).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('passes answers from a file to the station', (context) =>
+        Effect.gen(function* () {
+            const { request } = specFixture(context)
+            const { station, inputs } = stationFake(() => published)
+
+            yield* interviewSpec({ ...request, answers: Option.some('1. left') }, station, Option.none<Ask>())
+
+            expect(inputs[0]?.answers).toEqual(Option.some('1. left'))
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('asks in the terminal and continues with the answers', (context) =>
+        Effect.gen(function* () {
+            const { request } = specFixture(context)
+            const { station, inputs } = stationFake((input) =>
+                Option.isNone(input.answers) ? { _tag: 'questions', questions: [question] } : published,
+            )
+            const asked: unknown[] = []
+
+            const ask: Ask = (questions) => {
+                asked.push(questions)
+
+                return Effect.succeed(['left'])
+            }
+
+            const ran = yield* interviewSpec(request, station, Option.some(ask))
+
+            expect(exitCode(ran.result)).toBe(0)
+            expect(asked).toEqual([[question]])
+            expect(inputs.map((input) => input.answers)).toEqual([
+                Option.none(),
+                Option.some('1. Which widget?\nAnswer: left'),
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses when the spec branch already exists', (context) =>
+        Effect.gen(function* () {
+            const { request, git } = specFixture(context)
+            git('branch', 'loopfab/spec/fix-widget')
+            const { station, inputs } = stationFake(() => published)
+
+            const error = yield* Effect.flip(interviewSpec(request, station, Option.none<Ask>()))
+
+            expect(error).toMatchObject({ _tag: 'Refused', reason: 'branch loopfab/spec/fix-widget already exists' })
+            expect(inputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+describe('describeSpecOutcome', () => {
+    it('names the problems of a failed check and the repairs made', () => {
+        const outcome = {
+            _tag: 'check-failed',
+            id: 'x',
+            base: 'b',
+            problems: [{ message: 'a' }, { message: 'b' }],
+            reviews: [],
+            checks: [
+                {
+                    _tag: 'exited',
+                    exitCode: 1,
+                    stdout: '',
+                    stderr: '',
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    problems: [],
+                },
+                {
+                    _tag: 'exited',
+                    exitCode: 1,
+                    stdout: '',
+                    stderr: '',
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    problems: [],
+                },
+            ],
+        } as const satisfies SpecOutcome
+
+        expect(describeSpecOutcome(outcome)).toBe('check-failed: 2 problems after 1 repair')
+        expect(exitCode({ _tag: 'finished', outcome })).toBe(4)
+    })
+})

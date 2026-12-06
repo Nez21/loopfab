@@ -27,6 +27,7 @@ const spec = Layer.succeed(Spec, {
     problems: (_item, output) =>
         Effect.succeed(output.stdout.trim() === 'ok' ? [] : [{ message: output.stdout.trim() }]),
     repairPrompt: (_item, problems) => listProblems(problems),
+    implementation: (id) => ({ directory: `specs/${id}`, prompt: `Implement specs/${id}`, editable: ['tasks.md'] }),
 })
 
 it.live.skipIf(process.env['LOOPFAB_SPEC_STATION_SMOKE'] !== '1')(

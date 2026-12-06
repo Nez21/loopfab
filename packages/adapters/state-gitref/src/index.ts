@@ -8,8 +8,6 @@ import { Effect, Layer, Option, Schema } from 'effect'
 
 import { git, runGit, stateError } from './git.ts'
 
-const RUNS = 'refs/loopfab/runs/'
-const CHECKPOINTS = 'refs/loopfab/checkpoints/'
 const RECORD = 'run.json'
 const FILES = 'files/'
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -23,6 +21,11 @@ const decodeRecord = Schema.decodeUnknownOption(
     ),
     { onExcessProperty: 'error' },
 )
+
+interface Namespace {
+    readonly runs: string
+    readonly checkpoints: string
+}
 
 const lines = (output: Buffer): string[] =>
     output
@@ -62,25 +65,25 @@ const readObjects = Effect.fnUntraced(function* (
     return objects
 })
 
-const resolveRun = Effect.fnUntraced(function* (repository: string, id: string) {
+const resolveRun = Effect.fnUntraced(function* (repository: string, namespace: Namespace, id: string) {
     const result = yield* runGit(repository, 'resolve-run', id, [
         'rev-parse',
         '--verify',
         '--quiet',
         '--end-of-options',
-        RUNS + id + '^{commit}',
+        namespace.runs + id + '^{commit}',
     ])
 
     return result.code === 0 ? Option.some(result.stdout.toString('utf8').trim()) : Option.none<string>()
 })
 
-const load = (repository: string) =>
+const load = (repository: string, namespace: Namespace) =>
     Effect.fnUntraced(function* (id: string) {
         if (!isWorkItemId(id)) {
             return yield* stateError('validate', id, 'invalid run id')
         }
 
-        const revision = yield* resolveRun(repository, id)
+        const revision = yield* resolveRun(repository, namespace, id)
 
         if (Option.isNone(revision)) {
             return Option.none<StoredRun>()
@@ -166,7 +169,7 @@ const writeTree = Effect.fnUntraced(function* (repository: string, id: string, s
 })
 
 const save =
-    (repository: string) =>
+    (repository: string, namespace: Namespace) =>
     (
         id: string,
         snapshot: RunSnapshot,
@@ -214,12 +217,12 @@ const save =
                 const transaction = [
                     'start',
                     Option.match(expected, {
-                        onNone: () => `create ${RUNS}${id} ${commit}`,
-                        onSome: (old) => `update ${RUNS}${id} ${commit} ${old}`,
+                        onNone: () => `create ${namespace.runs}${id} ${commit}`,
+                        onSome: (old) => `update ${namespace.runs}${id} ${commit} ${old}`,
                     }),
                     checkpoint === undefined
-                        ? `delete ${CHECKPOINTS}${id}`
-                        : `update ${CHECKPOINTS}${id} ${checkpoint}`,
+                        ? `delete ${namespace.checkpoints}${id}`
+                        : `update ${namespace.checkpoints}${id} ${checkpoint}`,
                     'prepare',
                     'commit',
                     '',
@@ -232,7 +235,7 @@ const save =
                     return commit
                 }
 
-                const current = yield* resolveRun(repository, id)
+                const current = yield* resolveRun(repository, namespace, id)
 
                 return yield* Option.getOrUndefined(current) === Option.getOrUndefined(expected)
                     ? stateError('update-refs', id, updated.stderr.toString('utf8'))
@@ -240,13 +243,13 @@ const save =
             }),
         )
 
-const list = (repository: string) =>
+const list = (repository: string, namespace: Namespace) =>
     Effect.gen(function* () {
         const references = lines(
             yield* git(repository, 'list-runs', undefined, [
                 'for-each-ref',
-                '--format=%(refname:lstrip=3) %(objectname)',
-                RUNS,
+                '--format=%(refname:lstrip=4) %(objectname)',
+                namespace.runs,
             ]),
         ).map((line) => {
             const [id = '', revision = ''] = line.split(' ', 2)
@@ -274,5 +277,22 @@ const list = (repository: string) =>
         return runs
     })
 
-export const makeGitRunState = (repository: string): Layer.Layer<RunState> =>
-    Layer.succeed(RunState, { load: load(repository), save: save(repository), list: list(repository) })
+const invalidStage = (stage: string) => stateError('validate-stage', undefined, `invalid stage ${stage}`)
+
+export const makeGitRunState = (repository: string, stage: string): Layer.Layer<RunState> => {
+    if (!isWorkItemId(stage)) {
+        return Layer.succeed(RunState, {
+            load: () => Effect.fail(invalidStage(stage)),
+            save: () => Effect.fail(invalidStage(stage)),
+            list: Effect.fail(invalidStage(stage)),
+        })
+    }
+
+    const namespace = { runs: `refs/loopfab/runs/${stage}/`, checkpoints: `refs/loopfab/checkpoints/${stage}/` }
+
+    return Layer.succeed(RunState, {
+        load: load(repository, namespace),
+        save: save(repository, namespace),
+        list: list(repository, namespace),
+    })
+}

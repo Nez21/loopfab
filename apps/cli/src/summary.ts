@@ -1,10 +1,19 @@
-import type { StageFailure, BuildOutcome } from '@loopfab/build'
+import type { BuildOutcome, StageFailure } from '@loopfab/build'
+import type { SpecOutcome } from '@loopfab/spec'
 
 export type RunResult =
     | { readonly _tag: 'finished'; readonly outcome: BuildOutcome }
     | { readonly _tag: 'failed'; readonly failure: StageFailure }
 
-export const exitCode = (result: RunResult): number => {
+export type SpecResult =
+    | { readonly _tag: 'finished'; readonly outcome: SpecOutcome }
+    | { readonly _tag: 'failed'; readonly failure: StageFailure }
+
+export type SpecQuestion = Extract<SpecOutcome, { readonly _tag: 'questions' }>['questions'][number]
+
+type SpecProblem = Extract<SpecOutcome, { readonly _tag: 'check-failed' }>['problems'][number]
+
+export const exitCode = (result: RunResult | SpecResult): number => {
     if (result._tag === 'failed') {
         return 1
     }
@@ -18,11 +27,21 @@ export const exitCode = (result: RunResult): number => {
             return 3
         }
 
+        case 'questions': {
+            return 5
+        }
+
         default: {
             return 4
         }
     }
 }
+
+export const failureDetails = (stage: string, failure: StageFailure): string[] => [
+    `${stage} failed during ${failure.phase} (${failure.operation})`,
+    ...(failure.exitCode === undefined ? [] : [`exit code: ${failure.exitCode}`]),
+    ...(failure.detail === undefined ? [] : [failure.detail]),
+]
 
 export const summary = (result: RunResult): string => {
     if (result._tag === 'failed') {
@@ -34,17 +53,13 @@ export const summary = (result: RunResult): string => {
     return describeOutcome(result.outcome)
 }
 
-export const failureDetails = (failure: StageFailure): string[] => [
-    `build failed during ${failure.phase} (${failure.operation})`,
-    ...(failure.exitCode === undefined ? [] : [`exit code: ${failure.exitCode}`]),
-    ...(failure.detail === undefined ? [] : [failure.detail]),
-]
+const repairSuffix = (repairs: number) =>
+    repairs > 0 ? ` after ${repairs} ${repairs === 1 ? 'repair' : 'repairs'}` : ''
 
 export const describeOutcome = (outcome: BuildOutcome): string => {
     const repairs = 'check' in outcome ? outcome.checks.length - 1 : outcome.checks.length
-    const suffix = repairs > 0 ? ` after ${repairs} ${repairs === 1 ? 'repair' : 'repairs'}` : ''
 
-    return `${disposition(outcome)}${suffix}`
+    return `${disposition(outcome)}${repairSuffix(repairs)}`
 }
 
 const disposition = (outcome: BuildOutcome) => {
@@ -77,3 +92,45 @@ const disposition = (outcome: BuildOutcome) => {
         }
     }
 }
+
+export const describeSpecOutcome = (outcome: SpecOutcome): string =>
+    `${specDisposition(outcome)}${repairSuffix(Math.max(0, outcome.checks.length - 1))}`
+
+const specDisposition = (outcome: SpecOutcome) => {
+    switch (outcome._tag) {
+        case 'published': {
+            return `published ${outcome.branch} at ${outcome.commit}`
+        }
+
+        case 'agent-error': {
+            return `agent-error: ${outcome.reason}`
+        }
+
+        case 'questions': {
+            return `questions: ${outcome.questions.length} pending`
+        }
+
+        case 'check-failed': {
+            return `check-failed: ${outcome.problems.length} ${outcome.problems.length === 1 ? 'problem' : 'problems'}`
+        }
+
+        default: {
+            return outcome._tag
+        }
+    }
+}
+
+export const questionLines = (questions: readonly SpecQuestion[]): string[] =>
+    questions.flatMap((question, index) => [
+        `${index + 1}. ${question.question}`,
+        ...(question.context === undefined ? [] : [`   context: ${question.context}`]),
+        ...(question.options === undefined ? [] : [`   options: ${question.options.join(' | ')}`]),
+    ])
+
+export const problemLines = (problems: readonly SpecProblem[]): string[] =>
+    problems.map(({ path, message }) => `- ${path === undefined ? '' : `${path}: `}${message}`)
+
+export const formatAnswers = (questions: readonly SpecQuestion[], replies: readonly string[]): string =>
+    questions
+        .map((question, index) => `${index + 1}. ${question.question}\nAnswer: ${replies[index] ?? ''}`)
+        .join('\n\n')

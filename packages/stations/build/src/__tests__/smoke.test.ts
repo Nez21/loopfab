@@ -77,14 +77,14 @@ test('checks the agent candidate in a fresh workspace', () => {
 
                 if (correct) {
                     expect(result._tag).toBe('published')
-                    expect(repository.git('show', 'loopfab/pass:answer.txt')).toBe('correct')
-                    expect(repository.git('ls-tree', '-r', '--name-only', 'loopfab/pass')).not.toContain(
+                    expect(repository.git('show', 'loopfab/build/pass:answer.txt')).toBe('correct')
+                    expect(repository.git('ls-tree', '-r', '--name-only', 'loopfab/build/pass')).not.toContain(
                         'check-only.txt',
                     )
-                    expect(repository.git('rev-list', '--count', `${repository.base}..loopfab/pass`)).toBe('1')
+                    expect(repository.git('rev-list', '--count', `${repository.base}..loopfab/build/pass`)).toBe('1')
                 } else {
                     expect(result).toMatchObject({ _tag: 'check-failed', check: { _tag: 'exited', exitCode: 1 } })
-                    expect(repository.git('branch', '--list', 'loopfab/fail')).toBe('')
+                    expect(repository.git('branch', '--list', 'loopfab/build/fail')).toBe('')
                 }
             }
 
@@ -132,7 +132,7 @@ test('checks the agent candidate in a fresh workspace', () => {
             expect(paused).toMatchObject({ _tag: 'quota', checks: [{ _tag: 'exited', exitCode: 1 }] })
             const resumed = yield* runBuild(resumable)
             expect(resumed).toMatchObject({ _tag: 'published', checks: [{ exitCode: 1 }, { exitCode: 0 }] })
-            expect(repository.git('show', 'loopfab/resume:answer.txt')).toBe('correct')
+            expect(repository.git('show', 'loopfab/build/resume:answer.txt')).toBe('correct')
 
             const remaining = execFileSync(runtime.runtime.msbPath, ['list', '--quiet'], { encoding: 'utf8' })
                 .trim()

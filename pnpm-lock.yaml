@@ -104,6 +104,12 @@ importers:
       '@loopfab/sandbox':
         specifier: workspace:*
         version: link:../../packages/sandbox
+      '@loopfab/spec':
+        specifier: workspace:*
+        version: link:../../packages/stations/spec
+      '@loopfab/spec-egm-openspec':
+        specifier: workspace:*
+        version: link:../../packages/adapters/spec-egm-openspec
       '@loopfab/state-gitref':
         specifier: workspace:*
         version: link:../../packages/adapters/state-gitref

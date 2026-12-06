@@ -72,7 +72,7 @@ describe('git ref run state', () => {
             })
             expect(yield* state.list).toEqual([{ id: 'fix-widget', status: 'running', revision }])
             expect(Option.isNone(yield* state.load('other'))).toBe(true)
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect('keeps every save in first-parent history', (context) => {
@@ -83,14 +83,14 @@ describe('git ref run state', () => {
             const first = yield* state.save('fix-widget', snapshot('running'), Option.none())
             const second = yield* state.save('fix-widget', snapshot('paused'), Option.some(first))
             const third = yield* state.save('fix-widget', snapshot('finished'), Option.some(second))
-            expect(git(path, 'rev-list', '--first-parent', 'refs/loopfab/runs/fix-widget').split('\n')).toEqual([
+            expect(git(path, 'rev-list', '--first-parent', 'refs/loopfab/runs/build/fix-widget').split('\n')).toEqual([
                 third,
                 second,
                 first,
             ])
             expect(git(path, 'log', '-1', '--format=%s %an', third)).toBe('loopfab run fix-widget: finished loopfab')
             expect(git(path, 'ls-tree', '--name-only', third)).toBe('run.json')
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect('sets and deletes the checkpoint ref with the run ref', (context) => {
@@ -101,14 +101,14 @@ describe('git ref run state', () => {
             const state = yield* RunState
             const first = yield* state.save('fix-widget', snapshot('paused', {}, checkpoint), Option.none())
             expect(references(path)).toBe(
-                `refs/loopfab/checkpoints/fix-widget ${checkpoint}\nrefs/loopfab/runs/fix-widget ${first}`,
+                `refs/loopfab/checkpoints/build/fix-widget ${checkpoint}\nrefs/loopfab/runs/build/fix-widget ${first}`,
             )
             const loaded = yield* state.load('fix-widget')
             expect.assert(Option.isSome(loaded))
             expect(loaded.value.checkpoint).toEqual(Option.some(checkpoint))
             const second = yield* state.save('fix-widget', snapshot('finished'), Option.some(first))
-            expect(references(path)).toBe(`refs/loopfab/runs/fix-widget ${second}`)
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+            expect(references(path)).toBe(`refs/loopfab/runs/build/fix-widget ${second}`)
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect('rejects stale and duplicate saves without moving references', (context) => {
@@ -123,8 +123,8 @@ describe('git ref run state', () => {
             expect.assert(Result.isFailure(stale) && Result.isFailure(duplicate))
             expect(stale.failure).toMatchObject({ _tag: 'run-conflict', id: 'fix-widget' })
             expect(duplicate.failure).toMatchObject({ _tag: 'run-conflict', id: 'fix-widget' })
-            expect(references(path)).toBe(`refs/loopfab/runs/fix-widget ${second}`)
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+            expect(references(path)).toBe(`refs/loopfab/runs/build/fix-widget ${second}`)
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect.each([
@@ -142,7 +142,7 @@ describe('git ref run state', () => {
             expect.assert(Result.isFailure(result))
             expect(result.failure._tag).toBe('run-state-error')
             expect(references(path)).toBe('')
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect('rejects a checkpoint that is not a commit', (context) => {
@@ -154,7 +154,7 @@ describe('git ref run state', () => {
             const result = yield* Effect.result(state.save('fix-widget', snapshot('running', {}, tree), Option.none()))
             expect.assert(Result.isFailure(result))
             expect(result.failure).toMatchObject({ _tag: 'run-state-error', operation: 'verify-checkpoint' })
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect('does not run repository hooks', (context) => {
@@ -172,14 +172,14 @@ describe('git ref run state', () => {
             const state = yield* RunState
             yield* state.save('fix-widget', snapshot('running', { a: 'b' }), Option.none())
             expect(existsSync(join(path, 'hooked'))).toBe(false)
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
     it.effect('refuses to load a run tree it did not write', (context) => {
         const path = repository(context)
         const tree = git(path, 'rev-parse', 'HEAD^{tree}')
         const commit = git(path, 'commit-tree', tree, '-m', 'foreign')
-        git(path, 'update-ref', 'refs/loopfab/runs/fix-widget', commit)
+        git(path, 'update-ref', 'refs/loopfab/runs/build/fix-widget', commit)
 
         return Effect.gen(function* () {
             const state = yield* RunState
@@ -188,6 +188,38 @@ describe('git ref run state', () => {
             expect.assert(Result.isFailure(loaded) && Result.isFailure(listed))
             expect(loaded.failure).toMatchObject({ _tag: 'run-state-error', operation: 'read-tree' })
             expect(listed.failure._tag).toBe('run-state-error')
-        }).pipe(Effect.provide(makeGitReferenceState(path)))
+        }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
+    })
+
+    it.effect('keeps each stage apart', (context) => {
+        const path = repository(context)
+
+        return Effect.gen(function* () {
+            const spec = yield* RunState.pipe(Effect.provide(makeGitReferenceState(path, 'spec')))
+            const build = yield* RunState.pipe(Effect.provide(makeGitReferenceState(path, 'build')))
+            const revision = yield* spec.save('fix-widget', snapshot('paused'), Option.none())
+
+            expect(Option.isNone(yield* build.load('fix-widget'))).toBe(true)
+            expect(yield* build.list).toEqual([])
+            expect(yield* spec.list).toEqual([{ id: 'fix-widget', status: 'paused', revision }])
+            expect(references(path)).toBe(`refs/loopfab/runs/spec/fix-widget ${revision}`)
+        })
+    })
+
+    it.effect.each(['../x', 'Build', ''])('rejects the stage %j before touching refs', (stage, context) => {
+        const path = repository(context)
+
+        return Effect.gen(function* () {
+            const state = yield* RunState
+            const saved = yield* Effect.flip(state.save('fix-widget', snapshot('running'), Option.none()))
+            const loaded = yield* Effect.flip(state.load('fix-widget'))
+            const listed = yield* Effect.flip(state.list)
+
+            for (const error of [saved, loaded, listed]) {
+                expect(error).toMatchObject({ _tag: 'run-state-error', operation: 'validate-stage' })
+            }
+
+            expect(references(path)).toBe('')
+        }).pipe(Effect.provide(makeGitReferenceState(path, stage)))
     })
 })

@@ -1,12 +1,24 @@
-import { Config, Console, Effect, Schema } from 'effect'
-import { Argument, Command, Flag } from 'effect/cli'
+import { readFile } from 'node:fs/promises'
 
-import { RunEnded } from './errors.ts'
+import { Config, Console, Effect, Option, Schema } from 'effect'
+import { Argument, Command, Flag } from 'effect/cli'
+import type { Prompt } from 'effect/cli'
+
+import type { Ask } from './ask.ts'
+import { Refused, RunEnded } from './errors.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
+import { interviewSpec } from './spec.ts'
+import type { SpecStation } from './spec.ts'
 import { showStatus } from './status.ts'
-import { exitCode, failureDetails, summary } from './summary.ts'
+import { describeSpecOutcome, exitCode, failureDetails, problemLines, questionLines, summary } from './summary.ts'
+
+export interface Stations {
+    readonly build: Build
+    readonly spec: SpecStation
+    readonly ask: Option.Option<Ask<Prompt.Environment>>
+}
 
 const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -17,74 +29,106 @@ const fromEnv = (name: string, variable: string, description: string) =>
         Flag.withFallbackConfig(Config.String(variable)),
     )
 
-export const makeCli = (build: Build) => {
-    const run = Command.make(
-        'run',
+const seconds = (name: string, description: string, fallback: number) =>
+    Flag.Int(name).pipe(Flag.withSchema(Seconds), Flag.withDescription(description), Flag.withDefault(fallback))
+
+const count = (name: string, description: string, fallback: number) =>
+    Flag.Int(name).pipe(Flag.withSchema(Count), Flag.withDescription(description), Flag.withDefault(fallback))
+
+const agentFlags = {
+    issue: Argument.String('issue').pipe(Argument.withDescription('Markdown issue file')),
+    agentTimeout: seconds('agent-timeout', 'Agent turn timeout in seconds', 1800),
+    baseUrl: fromEnv('base-url', BASE_URL_ENV, 'Responses API base URL').pipe(
+        Flag.withDefault('https://api.openai.com/v1'),
+    ),
+    model: fromEnv('model', 'LOOPFAB_MODEL', 'Model name'),
+    agentImage: fromEnv('agent-image', 'LOOPFAB_AGENT_IMAGE', 'Agent image digest reference'),
+    checkImage: Flag.String('check-image').pipe(
+        Flag.withDescription('Check image digest reference, defaults to the agent image'),
+        Flag.optional,
+    ),
+    dns: Flag.String('dns').pipe(Flag.withDescription('Guest DNS resolver IP address'), Flag.optional),
+    dnsAllowPrivate: Flag.Boolean('dns-allow-private').pipe(
+        Flag.withDescription('Accept private addresses from the --dns resolver'),
+        Flag.withDefault(false),
+    ),
+}
+
+interface AgentFlags {
+    readonly issue: string
+    readonly agentTimeout: number
+    readonly baseUrl: string
+    readonly model: string
+    readonly agentImage: string
+    readonly checkImage: Option.Option<string>
+    readonly dns: Option.Option<string>
+    readonly dnsAllowPrivate: boolean
+}
+
+const agentRequest = Effect.fnUntraced(function* (flags: AgentFlags) {
+    const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
+
+    return {
+        cwd: process.cwd(),
+        issue: flags.issue,
+        baseUrl: flags.baseUrl,
+        model: flags.model,
+        key,
+        agentImage: flags.agentImage,
+        checkImage: flags.checkImage,
+        agentTimeoutMs: flags.agentTimeout * 1000,
+        dns: flags.dns,
+        dnsAllowPrivate: flags.dnsAllowPrivate,
+    }
+})
+
+const endRefused = (refused: Refused) =>
+    Console.error(`refused: ${refused.reason}`).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))))
+
+const finish = Effect.fnUntraced(function* (id: string, code: number) {
+    yield* Console.log(`show: loopfab status ${id}`)
+
+    if (code !== 0) {
+        return yield* new RunEnded({ code })
+    }
+})
+
+const readAnswers = (path: Option.Option<string>): Effect.Effect<Option.Option<string>, Refused> =>
+    Option.match(path, {
+        onNone: () => Effect.succeed(Option.none<string>()),
+        onSome: (file) =>
+            Effect.tryPromise({
+                try: () => readFile(file, 'utf8'),
+                catch: () => new Refused({ reason: `cannot read answers file ${file}` }),
+            }).pipe(Effect.map(Option.some)),
+    })
+
+const printAll = (print: (line: string) => Effect.Effect<void>, lines: readonly string[]) =>
+    Effect.forEach(lines, (line) => print(line), { discard: true })
+
+export const makeCli = (stations: Stations) => {
+    const build = Command.make(
+        'build',
         {
-            issue: Argument.String('issue').pipe(Argument.withDescription('Markdown issue file')),
+            ...agentFlags,
             check: Flag.String('check').pipe(Flag.withDescription('Shell command that checks the candidate')),
-            checkTimeout: Flag.Int('check-timeout').pipe(
-                Flag.withSchema(Seconds),
-                Flag.withDescription('Check timeout in seconds'),
-                Flag.withDefault(600),
-            ),
-            agentTimeout: Flag.Int('agent-timeout').pipe(
-                Flag.withSchema(Seconds),
-                Flag.withDescription('Agent turn timeout in seconds'),
-                Flag.withDefault(1800),
-            ),
-            maxRepairs: Flag.Int('max-repairs').pipe(
-                Flag.withSchema(Count),
-                Flag.withDescription('Repair turns allowed after a failed check'),
-                Flag.withDefault(2),
-            ),
-            baseUrl: fromEnv('base-url', BASE_URL_ENV, 'Responses API base URL').pipe(
-                Flag.withDefault('https://api.openai.com/v1'),
-            ),
-            model: fromEnv('model', 'LOOPFAB_MODEL', 'Model name'),
-            agentImage: fromEnv('agent-image', 'LOOPFAB_AGENT_IMAGE', 'Agent image digest reference'),
-            checkImage: Flag.String('check-image').pipe(
-                Flag.withDescription('Check image digest reference, defaults to the agent image'),
-                Flag.optional,
-            ),
-            dns: Flag.String('dns').pipe(Flag.withDescription('Guest DNS resolver IP address'), Flag.optional),
-            dnsAllowPrivate: Flag.Boolean('dns-allow-private').pipe(
-                Flag.withDescription('Accept private addresses from the --dns resolver'),
-                Flag.withDefault(false),
-            ),
+            checkTimeout: seconds('check-timeout', 'Check timeout in seconds', 600),
+            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', 2),
         },
         Effect.fn(function* (flags) {
-            const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
             const ran = yield* runIssue(
                 {
-                    cwd: process.cwd(),
-                    issue: flags.issue,
+                    ...(yield* agentRequest(flags)),
                     check: { command: flags.check, timeoutMs: flags.checkTimeout * 1000 },
-                    baseUrl: flags.baseUrl,
-                    model: flags.model,
-                    key,
-                    agentImage: flags.agentImage,
-                    checkImage: flags.checkImage,
-                    agentTimeoutMs: flags.agentTimeout * 1000,
                     maxRepairs: flags.maxRepairs,
-                    dns: flags.dns,
-                    dnsAllowPrivate: flags.dnsAllowPrivate,
                 },
-                build,
-            ).pipe(
-                Effect.catchTag('Refused', (refused) =>
-                    Console.error(`refused: ${refused.reason}`).pipe(Effect.andThen(new RunEnded({ code: 2 }))),
-                ),
-            )
+                stations.build,
+            ).pipe(Effect.catchTag('Refused', endRefused))
 
-            const rerun = `rerun \`loopfab run ${flags.issue}\` to continue`
+            const rerun = `rerun \`loopfab build ${flags.issue}\` to continue`
 
             if (ran.result._tag === 'failed') {
-                for (const line of failureDetails(ran.result.failure)) {
-                    yield* Console.error(line)
-                }
-
-                yield* Console.error(rerun)
+                yield* printAll(Console.error, [...failureDetails('build', ran.result.failure), rerun])
             } else {
                 yield* Console.log(summary(ran.result))
 
@@ -93,15 +137,78 @@ export const makeCli = (build: Build) => {
                 }
             }
 
-            yield* Console.log(`show: loopfab status ${ran.id}`)
-
-            const code = exitCode(ran.result)
-
-            if (code !== 0) {
-                return yield* new RunEnded({ code })
-            }
+            return yield* finish(ran.id, exitCode(ran.result))
         }),
     ).pipe(Command.withDescription('Run or continue the build for an issue file'))
+
+    const spec = Command.make(
+        'spec',
+        {
+            ...agentFlags,
+            checkTimeout: seconds('check-timeout', 'Spec check timeout in seconds', 300),
+            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed spec check', 2),
+            maxQuestionRounds: count('max-question-rounds', 'Rounds of questions the agent may ask', 3),
+            answers: Flag.String('answers').pipe(
+                Flag.withDescription('File with answers to the pending questions'),
+                Flag.optional,
+            ),
+        },
+        Effect.fn(function* (flags) {
+            const request = yield* agentRequest(flags)
+            const command = `loopfab spec ${flags.issue}`
+            const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
+            const ran = yield* interviewSpec(
+                {
+                    ...request,
+                    checkTimeoutMs: flags.checkTimeout * 1000,
+                    maxRepairs: flags.maxRepairs,
+                    maxQuestionRounds: flags.maxQuestionRounds,
+                    answers,
+                },
+                stations.spec,
+                stations.ask,
+            ).pipe(Effect.catchTag('Refused', endRefused))
+            const { result } = ran
+
+            if (result._tag === 'failed') {
+                yield* printAll(Console.error, [
+                    ...failureDetails('spec', result.failure),
+                    `rerun \`${command}\` to continue`,
+                ])
+
+                return yield* finish(ran.id, exitCode(result))
+            }
+
+            const { outcome } = result
+            yield* Console.log(describeSpecOutcome(outcome))
+
+            switch (outcome._tag) {
+                case 'questions': {
+                    yield* printAll(Console.log, [
+                        ...questionLines(outcome.questions),
+                        `answer: write the answers to a file and run \`${command} --answers <file>\``,
+                    ])
+                    break
+                }
+
+                case 'check-failed': {
+                    yield* printAll(Console.log, problemLines(outcome.problems))
+                    break
+                }
+
+                case 'quota': {
+                    yield* Console.log(`paused: rerun \`${command}\` to continue`)
+                    break
+                }
+
+                default: {
+                    break
+                }
+            }
+
+            return yield* finish(ran.id, exitCode(result))
+        }),
+    ).pipe(Command.withDescription('Draft or continue the spec for an issue file'))
 
     const status = Command.make(
         'status',
@@ -109,20 +216,17 @@ export const makeCli = (build: Build) => {
         Effect.fn(function* ({ id }) {
             const lines = yield* showStatus(process.cwd(), id).pipe(
                 Effect.catchTags({
-                    Refused: (refused) =>
-                        Console.error(`refused: ${refused.reason}`).pipe(Effect.andThen(new RunEnded({ code: 2 }))),
+                    Refused: endRefused,
                     UnknownRun: (unknown) =>
                         Console.error(`no run recorded for ${unknown.id}`).pipe(
-                            Effect.andThen(new RunEnded({ code: 1 })),
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
                         ),
                 }),
             )
 
-            for (const line of lines) {
-                yield* Console.log(line)
-            }
+            yield* printAll(Console.log, lines)
         }),
-    ).pipe(Command.withDescription('Show recorded runs'))
+    ).pipe(Command.withDescription('Show recorded runs of every stage'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run, status]))
+    return Command.make('loopfab').pipe(Command.withSubcommands([build, spec, status]))
 }

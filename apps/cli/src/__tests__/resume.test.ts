@@ -4,15 +4,23 @@ import { AgentError, Quota } from '@loopfab/contracts'
 import type { Agent } from '@loopfab/contracts'
 import { makeAgentFake } from '@loopfab/contracts/testing'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import { runSpec } from '@loopfab/spec'
 import { Effect, Option } from 'effect'
 
 import type { Build } from '../run.ts'
 import { runIssue } from '../run.ts'
+import { specIssue } from '../spec.ts'
+import type { SpecStation } from '../spec.ts'
 import { showStatus } from '../status.ts'
 
 import { buildFake, repositoryFixture, temporaryDirectory, write } from './fixture.ts'
 
-const sandbox = makeSandboxFake({ scripts: [{ argv: ['git'], reply: {} }] }).layer
+const sandbox = makeSandboxFake({
+    scripts: [
+        { argv: ['git'], reply: {} },
+        { argv: ['rm'], reply: {} },
+    ],
+}).layer
 
 const station =
     (turn: Agent['Service']['run']): Build =>
@@ -21,6 +29,9 @@ const station =
 
 const quota = station(() => Effect.fail(new Quota()))
 const crash = station(() => Effect.fail(new AgentError({ reason: 'runtime' })))
+const specQuota: SpecStation = (input) =>
+    runSpec({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) })
+
 const noChanges = buildFake((input) => ({ _tag: 'no-changes', id: input.workItem.id, base: input.base, checks: [] }))
 
 describe('recorded runs', () => {
@@ -50,7 +61,7 @@ describe('recorded runs', () => {
             const error = yield* Effect.flip(runIssue(request, noChanges.build))
 
             expect(error.reason).toContain('run fix-widget already finished (agent-error: runtime)')
-            expect(error.reason).toContain('git update-ref -d refs/loopfab/runs/fix-widget')
+            expect(error.reason).toContain('git update-ref -d refs/loopfab/runs/build/fix-widget')
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -81,8 +92,8 @@ describe('showStatus', () => {
             yield* runIssue({ ...request, issue: 'issues/other.md' }, crash)
 
             expect(yield* showStatus(repository, Option.none())).toEqual([
-                'fix-widget\tpaused\tquota',
-                'other\tfinished\tagent-error: runtime',
+                'build\tfix-widget\tpaused\tquota',
+                'build\tother\tfinished\tagent-error: runtime',
             ])
         }).pipe(Effect.provide(sandbox)),
     )
@@ -94,11 +105,46 @@ describe('showStatus', () => {
 
             expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
                 'run: fix-widget',
+                'stage: build',
                 'status: paused',
                 `base: ${base}`,
                 'checkpoint: none',
                 'outcome: quota',
-                'history: git log refs/loopfab/runs/fix-widget',
+                'history: git log refs/loopfab/runs/build/fix-widget',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('lists and shows the runs of every stage', (context) =>
+        Effect.gen(function* () {
+            const { repository, request, base } = repositoryFixture(context)
+            const { check: _check, maxRepairs: _maxRepairs, ...agent } = request
+            yield* runIssue(request, quota)
+            yield* specIssue(
+                { ...agent, checkTimeoutMs: 1000, maxRepairs: 0, maxQuestionRounds: 1, answers: Option.none() },
+                specQuota,
+            )
+
+            expect(yield* showStatus(repository, Option.none())).toEqual([
+                'build\tfix-widget\tpaused\tquota',
+                'spec\tfix-widget\tpaused\tquota',
+            ])
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
+                'run: fix-widget',
+                'stage: build',
+                'status: paused',
+                `base: ${base}`,
+                'checkpoint: none',
+                'outcome: quota',
+                'history: git log refs/loopfab/runs/build/fix-widget',
+                '',
+                'run: fix-widget',
+                'stage: spec',
+                'status: paused',
+                `base: ${base}`,
+                'checkpoint: none',
+                'outcome: quota',
+                'history: git log refs/loopfab/runs/spec/fix-widget',
             ])
         }).pipe(Effect.provide(sandbox)),
     )

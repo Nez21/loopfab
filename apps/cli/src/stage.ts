@@ -1,0 +1,104 @@
+import { loadRun as loadBuildRun } from '@loopfab/build'
+import type { RecordedRun as BuildRun, CheckResult, StageFailure } from '@loopfab/build'
+import type { RunState, RunStatus } from '@loopfab/contracts'
+import { loadRun as loadSpecRun } from '@loopfab/spec'
+import type { RecordedRun as SpecRun } from '@loopfab/spec'
+import { Effect, Option } from 'effect'
+
+import { describeOutcome, describeSpecOutcome, questionLines } from './summary.ts'
+
+export type StageName = 'build' | 'spec'
+
+export interface Recorded {
+    readonly status: RunStatus
+    readonly base: string
+    readonly issue: string
+    readonly outcome: Option.Option<string>
+}
+
+export interface Stage {
+    readonly name: StageName
+    readonly load: (id: string) => Effect.Effect<Option.Option<Recorded>, StageFailure, RunState>
+    readonly show: (id: string) => Effect.Effect<Option.Option<string[]>, StageFailure, RunState>
+}
+
+export const branchOf = (stage: StageName, id: string) => `loopfab/${stage}/${id}`
+
+export const runReferenceOf = (stage: StageName, id: string) => `refs/loopfab/runs/${stage}/${id}`
+
+const describeCheck = (check: CheckResult) =>
+    check._tag === 'exited' ? `exited ${check.exitCode}` : `timed out after ${check.timeoutMs} ms`
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+const header = (stage: StageName, run: BuildRun | SpecRun, outcome: Option.Option<string>) => [
+    `run: ${run.id}`,
+    `stage: ${stage}`,
+    `status: ${run.status}`,
+    `base: ${run.base}`,
+    `checkpoint: ${Option.getOrElse(run.checkpoint, () => 'none')}`,
+    `outcome: ${Option.getOrElse(outcome, () => 'in progress')}`,
+]
+
+const footer = (stage: StageName, run: BuildRun | SpecRun) => {
+    const reference = runReferenceOf(stage, run.id)
+
+    return [
+        `history: git log ${reference}`,
+        ...(run.checks.length === 0 ? [] : [`check output: git show ${reference}:files/checks/<n>.stdout`]),
+    ]
+}
+
+const buildOutcome = (run: BuildRun) => Option.map(run.outcome, describeOutcome)
+
+const specOutcome = (run: SpecRun) => Option.map(run.outcome, describeSpecOutcome)
+
+const recorded = (run: BuildRun | SpecRun, outcome: Option.Option<string>): Recorded => ({
+    status: run.status,
+    base: run.base,
+    issue: run.issue,
+    outcome,
+})
+
+const buildStage: Stage = {
+    name: 'build',
+    load: (id) => loadBuildRun(id).pipe(Effect.map(Option.map((run) => recorded(run, buildOutcome(run))))),
+    show: (id) =>
+        loadBuildRun(id).pipe(
+            Effect.map(
+                Option.map((run) => [
+                    ...header('build', run, buildOutcome(run)),
+                    ...run.checks.map((check, index) => `check ${index + 1}: ${describeCheck(check)}`),
+                    ...footer('build', run),
+                ]),
+            ),
+        ),
+}
+
+const specStage: Stage = {
+    name: 'spec',
+    load: (id) => loadSpecRun(id).pipe(Effect.map(Option.map((run) => recorded(run, specOutcome(run))))),
+    show: (id) =>
+        loadSpecRun(id).pipe(
+            Effect.map(
+                Option.map((run) => [
+                    ...header('spec', run, specOutcome(run)),
+                    ...run.checks.map(
+                        (check, index) =>
+                            `check ${index + 1}: ${describeCheck(check)}, ${plural(check.problems.length, 'problem')}`,
+                    ),
+                    ...run.reviews.map(
+                        ({ reviewer, result }) =>
+                            `review ${reviewer}: ${result._tag === 'complete' ? plural(result.findings.length, 'finding') : 'incomplete'}`,
+                    ),
+                    ...Option.match(run.interview.pending, {
+                        onNone: () => [],
+                        onSome: (questions) => ['pending questions:', ...questionLines(questions)],
+                    }),
+                    ...footer('spec', run),
+                ]),
+            ),
+        ),
+}
+
+export const STAGES = { build: buildStage, spec: specStage } as const

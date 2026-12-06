@@ -17,7 +17,7 @@ import type { Session } from '@loopfab/attempt'
 import { WorkItem } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
-import { validateCandidate } from './intake.ts'
+import { isValidFixed, validateCandidate } from './intake.ts'
 import { loadRun, makeJournal } from './journal.ts'
 import type { RunProgress } from './journal.ts'
 import type { BuildInput, BuildOutcome } from './model.ts'
@@ -27,7 +27,7 @@ export { issueDigest, StageFailure } from '@loopfab/attempt'
 export type { CheckResult } from '@loopfab/attempt'
 export { loadRun } from './journal.ts'
 export type { RecordedRun } from './journal.ts'
-export type { BuildInput, BuildOutcome } from './model.ts'
+export type { BuildInput, BuildOutcome, FixedDirectory } from './model.ts'
 
 export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
     const workItem = yield* Schema.decodeUnknownEffect(WorkItem)(request.workItem, { onExcessProperty: 'error' }).pipe(
@@ -45,6 +45,10 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
 
     if (!Number.isSafeInteger(input.maxRepairs) || input.maxRepairs < 0) {
         return yield* new StageFailure({ phase: 'input', operation: 'validate-repairs' })
+    }
+
+    if (Option.isSome(input.fixed) && !isValidFixed(input.fixed.value)) {
+        return yield* new StageFailure({ phase: 'input', operation: 'validate-fixed' })
     }
 
     const repository = resolve(input.repository)
@@ -114,6 +118,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     input.base,
                     capture.bundle.hostPath,
                     capture.bundle.commit,
+                    input.fixed,
                 )
 
                 if (candidate._tag !== 'validated') {
@@ -140,7 +145,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                         repository,
                         source,
                         candidate.tree,
-                        `loopfab/${workItem.id}`,
+                        `loopfab/build/${workItem.id}`,
                     )
 
                     return { ...published, check }

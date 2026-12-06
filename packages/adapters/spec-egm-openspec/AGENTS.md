@@ -4,6 +4,7 @@ Implements the `Spec` contract for OpenSpec. Depends on `@loopfab/contracts` and
 
 - A work item `<id>` drafts the change `openspec/changes/<id>/`.
 - Planner and reviewer prompts wrap upstream OpenSpec and EGM files supplied by the guest image under `/opt/loopfab`. OpenSpec artifacts remain the only planning deliverable.
+- `implementation(id)` points the build at `openspec/changes/<id>` with a prompt to work through `openspec instructions apply`; only `tasks.md` stays editable.
 - The check prints `openspec validate --strict --json`, a record-separator line, then `openspec status --json`. A draft passes when validation reports it valid with no issues and status lists no planned artifact without a file.
 - Decode only the OpenSpec fields the adapter reads. The image pins the CLI version; update the recorded outputs in the tests when it changes.
 - Tests use recorded OpenSpec output and need no CLI.

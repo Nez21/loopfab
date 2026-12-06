@@ -76,12 +76,12 @@ The station SHALL run the caller's trusted check command against the validated, 
 
 ### Requirement: Publish one local host-authored commit
 
-Only after the check exits zero SHALL the station create `loopfab/<id>` at one host-authored commit using the checked tree and the fixed base as its only parent. Branch creation SHALL be atomic and SHALL NOT overwrite an existing branch. The station SHALL NOT modify the host checkout, index, or other branches, or push refs.
+Only after the check exits zero SHALL the station create `loopfab/build/<id>` at one host-authored commit using the checked tree and the fixed base as its only parent. Branch creation SHALL be atomic and SHALL NOT overwrite an existing branch. The station SHALL NOT modify the host checkout, index, or other branches, or push refs.
 
 #### Scenario: The check passes and the target branch is absent
 
 - **WHEN** the station publishes the checked candidate
-- **THEN** the new branch points to a host-authored child of the base and the outcome identifies the branch and commit
+- **THEN** `loopfab/build/<id>` points to a host-authored child of the base and the outcome identifies the branch and commit
 
 #### Scenario: A concurrent writer creates the target branch
 
@@ -162,3 +162,25 @@ When a `paused` or `running` record exists, the station SHALL use its base, rebu
 - **GIVEN** a run paused during a repair
 - **WHEN** the build runs again
 - **THEN** the new agent VM holds the checkpoint's changes, the session is restored, the repair prompt is sent and the earlier check is kept
+
+### Requirement: Keep a fixed folder unchanged
+
+When the build input names a fixed directory, the build SHALL treat every path inside it, apart from the listed editable file names directly in it, as a protected check input: a candidate that adds, changes or deletes such a path SHALL end as `gate-changed` naming the path.
+
+#### Scenario: The candidate edits the spec
+
+- **GIVEN** the fixed directory `openspec/changes/add-farewell` with editable `tasks.md`
+- **WHEN** the candidate changes `openspec/changes/add-farewell/proposal.md`
+- **THEN** the outcome is `gate-changed` for that path
+
+#### Scenario: The candidate ticks tasks
+
+- **GIVEN** the same fixed directory
+- **WHEN** the candidate changes only `openspec/changes/add-farewell/tasks.md` and source files
+- **THEN** the build checks the candidate as usual
+
+#### Scenario: The candidate adds a file to the spec
+
+- **GIVEN** the same fixed directory
+- **WHEN** the candidate adds `openspec/changes/add-farewell/specs/extra/spec.md`
+- **THEN** the outcome is `gate-changed` for that path

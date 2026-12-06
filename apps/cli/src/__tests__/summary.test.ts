@@ -21,14 +21,14 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
             outcome: {
                 ...context,
                 _tag: 'published',
-                branch: 'loopfab/fix-widget',
+                branch: 'loopfab/build/fix-widget',
                 commit: 'c1',
                 check: { ...exited, exitCode: 0 },
                 checks: [{ ...exited, exitCode: 0 }],
             },
         },
         0,
-        'published loopfab/fix-widget at c1',
+        'published loopfab/build/fix-widget at c1',
     ],
     [
         {

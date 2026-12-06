@@ -5,6 +5,7 @@ Runs a local build from a fixed Git commit: one agent session, then up to `maxRe
 - Keep guest output in scratch Git storage until validated. Never run candidate code on the host or use the caller's index or worktree for capture.
 - Keep one agent VM and binding for the whole run; give every attempt its own scratch source and a fresh offline check VM. Publish only the recorded checked tree using an expected-absent branch update.
 - Record each run through the `RunState` port: `progress.json`, check output and, before a repair, the candidate commit as checkpoint plus the agent session. A recorded run resumes from that checkpoint and session with its pending prompt; it never starts from a different base or issue.
+- `fixed` names a folder the candidate may not change except for its listed editable files; a spec change being built uses it.
 - Run `pnpm nx test @loopfab/build` for station tests with host Git and VM doubles.
 
 ## Real microVM smoke

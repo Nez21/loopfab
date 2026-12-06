@@ -37,6 +37,11 @@ describe('Spec fake', () => {
                 SpecError,
             )
             expect(spec.repairPrompt(item, [{ message: 'bad' }])).toContain('- bad')
+            expect(spec.implementation('fix-widget')).toEqual({
+                directory: 'specs/fix-widget',
+                prompt: 'Implement specs/fix-widget',
+                editable: ['tasks.md'],
+            })
         }).pipe(
             Effect.provide(
                 makeSpecFake((_, stdout) =>

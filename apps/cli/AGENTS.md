@@ -1,13 +1,15 @@
 # @loopfab/cli
 
-The `loopfab` command. It is the only package that picks concrete Layers: `SandboxLive`, the Codex agent and Node services. It may depend on every library, station and adapter.
+The `loopfab` command. It is the only package that picks concrete Layers: `SandboxLive`, the Codex agent, the git-ref run state, the OpenSpec adapter and Node services. It may depend on every library, station and adapter.
 
-- `loopfab run <issue.md> --check <cmd>` refuses with exit 2 before any VM starts when the host or repository can't support a run. Otherwise it runs one build from `HEAD`, with up to `--max-repairs` (default 2) repair turns. A new run needs a clean worktree apart from the issue file.
-- Runs are recorded through `@loopfab/state-gitref` under `refs/loopfab/runs/<id>`. Running the same issue again continues a paused or interrupted run from its recorded base; a finished run or a changed issue is refused.
-- `loopfab status [id]` lists recorded runs or shows one; an unknown id exits 1.
+- `loopfab build <issue.md> --check <cmd>` refuses with exit 2 before any VM starts when the host or repository can't support a run. Otherwise it runs one build from `HEAD`, with up to `--max-repairs` (default 2) repair turns, and publishes `loopfab/build/<id>`. A new run needs a clean worktree apart from the issue file.
+- `loopfab build openspec/changes/<id>` builds a spec change committed at `HEAD`: the adapter supplies the prompt and the editable files (`tasks.md`), and the build reports `gate-changed` if the candidate changes anything else in that folder.
+- `loopfab spec <issue.md>` drafts an OpenSpec change through `@loopfab/spec-egm-openspec` and publishes `loopfab/spec/<id>`. `build` and `spec` share the agent flags and preflight. On a terminal the agent's questions are asked in place and the run continues; otherwise they are printed with exit 5 and answered by rerunning with `--answers <file>`.
+- Runs are recorded through `@loopfab/state-gitref` under `refs/loopfab/runs/<stage>/<id>`. Running the same issue again continues a paused or interrupted run of that stage from its recorded base; a finished run or a changed issue is refused.
+- `loopfab status [id]` lists recorded runs of every stage or shows one; an unknown id exits 1.
 - The model endpoint is any Responses API: `--base-url` or `OPENAI_BASE_URL` (default `https://api.openai.com/v1`). The key is read only from `OPENAI_API_KEY` and reaches the guest under the same name as a placeholder bound to the base URL's host.
-- Exit codes: 0 published, 1 failure, 2 refused, 3 quota, 4 any other outcome.
-- Unit tests use the sandbox fake and an injected build: `pnpm nx test @loopfab/cli`.
+- Exit codes: 0 published, 1 failure, 2 refused, 3 quota, 4 any other outcome, 5 questions waiting for answers.
+- Unit tests use the sandbox fake and injected stations: `pnpm nx test @loopfab/cli`.
 
 ## Real end-to-end smoke
 
@@ -18,4 +20,4 @@ LOOPFAB_CLI_SMOKE=1 OPENAI_API_KEY="$key" LOOPFAB_MODEL="$model" LOOPFAB_AGENT_I
     pnpm nx test @loopfab/cli --skip-nx-cache -- src/__tests__/smoke.test.ts
 ```
 
-Set `OPENAI_BASE_URL` for a non-default endpoint. A resolver that only private DNS can answer needs `LOOPFAB_CLI_SMOKE_DNS=<ip>` and `LOOPFAB_CLI_SMOKE_DNS_ALLOW_PRIVATE=1`. The smoke publishes a real branch, forces a real repair, pauses a run on a 429 from `httpbin.org` and continues it with the real API, and checks that a 429 alone ends as quota.
+Set `OPENAI_BASE_URL` for a non-default endpoint. A resolver that only private DNS can answer needs `LOOPFAB_CLI_SMOKE_DNS=<ip>` and `LOOPFAB_CLI_SMOKE_DNS_ALLOW_PRIVATE=1`. The smoke publishes a real branch, forces a real repair, pauses a run on a 429 from `httpbin.org` and continues it with the real API, and checks that a 429 alone ends as quota. It also drafts a real OpenSpec change with Goldfish review, merges it, and builds it.

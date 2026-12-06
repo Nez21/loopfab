@@ -2,12 +2,16 @@
 import { NodeRuntime, NodeServices } from '@effect/platform-node'
 import { runBuild } from '@loopfab/build'
 import { SandboxLive } from '@loopfab/sandbox'
-import { Effect, Layer } from 'effect'
+import { runSpec } from '@loopfab/spec'
+import { Effect, Layer, Option } from 'effect'
 import { Command } from 'effect/cli'
 
+import { askInTerminal } from './ask.ts'
 import { makeCli } from './command.ts'
 
-makeCli(runBuild).pipe(
+const interactive = process.stdin.isTTY && process.stdout.isTTY
+
+makeCli({ build: runBuild, spec: runSpec, ask: interactive ? Option.some(askInTerminal) : Option.none() }).pipe(
     Command.run({ version: '0.0.0' }),
     Effect.provide(Layer.mergeAll(NodeServices.layer, SandboxLive)),
     NodeRuntime.runMain,

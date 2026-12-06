@@ -1,7 +1,9 @@
 import { join, posix } from 'node:path'
 
 import { fetchCandidate, git, ignoredAdditions, inspectTree } from '@loopfab/attempt'
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
+
+import type { FixedDirectory } from './model.ts'
 
 const PROTECTED =
     /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pnpm-workspace\.yaml|\.npmrc|nx\.json|tsconfig.*\.json|\.oxlintrc\.json|.*\.config\..*)$/s
@@ -11,13 +13,36 @@ const TEST_FILE = /^(?:test[_-].+|.+(?:[._-]test|\.spec|_spec)\..+)$/s
 const isProtected = (path: string) => PROTECTED.test(posix.basename(path))
 const isTest = (path: string) => TEST_DIRECTORY.test(path) || TEST_FILE.test(posix.basename(path))
 
+const latin1 = (text: string) => Buffer.from(text, 'utf8').toString('latin1')
+
+const isFixedIn = (fixed: Option.Option<FixedDirectory>) =>
+    Option.match(fixed, {
+        onNone: () => () => false,
+        onSome: ({ directory, editable }) => {
+            const root = latin1(directory)
+            const allowed = new Set(editable.map((name) => `${root}/${latin1(name)}`))
+
+            return (path: string) => path.startsWith(`${root}/`) && !allowed.has(path)
+        },
+    })
+
+export const isValidFixed = ({ directory, editable }: FixedDirectory) =>
+    posix.normalize(directory) === directory &&
+    !posix.isAbsolute(directory) &&
+    !directory.split('/').includes('..') &&
+    directory !== '.' &&
+    !directory.endsWith('/') &&
+    editable.every((name) => name !== '' && name !== '.' && name !== '..' && !name.includes('/'))
+
 export const validateCandidate = Effect.fnUntraced(function* (
     directory: string,
     source: string,
     base: string,
     bundle: string,
     commit: string,
+    fixed: Option.Option<FixedDirectory>,
 ) {
+    const isFixed = isFixedIn(fixed)
     const invalid = { _tag: 'invalid-candidate' } as const
 
     if (!(yield* fetchCandidate(source, base, bundle, commit))) {
@@ -41,7 +66,7 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (isProtected(path) || isTest(path)) {
+        if (isProtected(path) || isTest(path) || isFixed(path)) {
             return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
         }
 
@@ -53,7 +78,7 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (isProtected(path)) {
+        if (isProtected(path) || isFixed(path)) {
             return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
         }
 

@@ -139,6 +139,13 @@ ${listProblems(found)}
 
 Fix these problems inside \`${directoryOf(item)}/\`, then run \`openspec validate ${item.id} --strict\` and \`openspec status --change ${item.id}\` again. Do not implement the change.`
 
+const implementationPrompt = (id: string) =>
+    `Implement the OpenSpec change \`${id}\` in \`openspec/changes/${id}/\`.
+
+Read its proposal, design, spec deltas and tasks, and run \`openspec instructions apply --change ${id}\` for the apply guidance. Work through the tasks in order and tick each one in \`openspec/changes/${id}/tasks.md\` when it is done.
+
+Do not change any other file in the change folder, and do not archive the change.`
+
 export const makeOpenSpec = (): Layer.Layer<Spec> =>
     Layer.succeed(Spec, {
         draft: (item) => ({ directory: directoryOf(item), prompt: draftPrompt(item), reviewers: reviewers(item) }),
@@ -146,4 +153,9 @@ export const makeOpenSpec = (): Layer.Layer<Spec> =>
             `openspec validate '${item.id}' --strict --json --no-interactive --no-color; printf '\\n\\036\\n'; openspec status --change '${item.id}' --json --no-color`,
         problems,
         repairPrompt,
+        implementation: (id) => ({
+            directory: `openspec/changes/${id}`,
+            prompt: implementationPrompt(id),
+            editable: ['tasks.md'],
+        }),
     })

@@ -14,6 +14,12 @@ export interface SpecDraft {
     readonly reviewers?: readonly SpecReviewer[]
 }
 
+export interface SpecImplementation {
+    readonly directory: string
+    readonly prompt: string
+    readonly editable: readonly string[]
+}
+
 export interface CheckOutput {
     readonly exitCode: number
     readonly stdout: string
@@ -36,6 +42,7 @@ export class Spec extends Context.Service<
         readonly check: (item: WorkItem) => string
         readonly problems: (item: WorkItem, output: CheckOutput) => Effect.Effect<readonly SpecProblem[], SpecError>
         readonly repairPrompt: (item: WorkItem, problems: readonly SpecProblem[]) => string
+        readonly implementation: (id: string) => SpecImplementation
     }
 >()('@loopfab/contracts/Spec') {}
 

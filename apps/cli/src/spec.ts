@@ -1,0 +1,59 @@
+import type { StageFailure } from '@loopfab/build'
+import type { RunState, Spec } from '@loopfab/contracts'
+import type { Sandbox } from '@loopfab/sandbox'
+import type { SpecInput, SpecOutcome } from '@loopfab/spec'
+import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
+import { makeGitRunState } from '@loopfab/state-gitref'
+import { Console, Effect, Layer, Option } from 'effect'
+
+import { attemptInput } from './agent.ts'
+import type { Ask } from './ask.ts'
+import { preflight } from './preflight.ts'
+import type { SpecRequest } from './request.ts'
+import { STAGES } from './stage.ts'
+import { formatAnswers, questionLines } from './summary.ts'
+import type { SpecResult } from './summary.ts'
+
+export type SpecStation = (input: SpecInput) => Effect.Effect<SpecOutcome, StageFailure, Sandbox | RunState | Spec>
+
+export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, station: SpecStation) {
+    const prepared = yield* preflight(request, STAGES.spec).pipe(Effect.provide(makeOpenSpec()))
+    const attempt = yield* attemptInput(request, prepared, `loopfab spec: ${prepared.workItem.id}`)
+
+    const result: SpecResult = yield* station({
+        ...attempt,
+        checkTimeoutMs: request.checkTimeoutMs,
+        maxRepairs: request.maxRepairs,
+        maxQuestionRounds: request.maxQuestionRounds,
+        answers: request.answers,
+    }).pipe(
+        Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
+        Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
+        Effect.provide(Layer.merge(makeGitRunState(prepared.repository, 'spec'), makeOpenSpec())),
+    )
+
+    return { id: prepared.workItem.id, resumed: Option.isSome(prepared.recorded), result }
+})
+
+export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
+    request: SpecRequest,
+    station: SpecStation,
+    ask: Option.Option<Ask<R>>,
+) {
+    let answers = request.answers
+
+    for (;;) {
+        const ran = yield* specIssue({ ...request, answers }, station)
+        const { result } = ran
+
+        if (result._tag === 'failed' || result.outcome._tag !== 'questions' || Option.isNone(ask)) {
+            return ran
+        }
+
+        const { questions } = result.outcome
+        yield* Effect.forEach([`questions from run ${ran.id}:`, ...questionLines(questions)], Console.log, {
+            discard: true,
+        })
+        answers = Option.some(formatAnswers(questions, yield* ask.value(questions)))
+    }
+})

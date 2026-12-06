@@ -27,7 +27,7 @@ const published = (id: string, base: string) =>
         _tag: 'published',
         id,
         base,
-        branch: `loopfab/${id}`,
+        branch: `loopfab/build/${id}`,
         commit: 'c'.repeat(40),
         check: exited,
         checks: [exited],
@@ -77,7 +77,7 @@ describe('runIssue', () => {
             const ran = yield* runIssue({ ...request, maxRepairs: 1 }, fake.build)
 
             expect(fake.inputs[0]?.maxRepairs).toBe(1)
-            expect(summary(ran.result)).toBe(`published loopfab/fix-widget at ${'c'.repeat(40)} after 1 repair`)
+            expect(summary(ran.result)).toBe(`published loopfab/build/fix-widget at ${'c'.repeat(40)} after 1 repair`)
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -177,7 +177,7 @@ const refusals: readonly (readonly [string, Setup, string])[] = [
     ['private answers without a resolver', () => ({ dnsAllowPrivate: true }), '--dns'],
     ['a missing issue file', () => ({ issue: 'missing.md' }), 'cannot read'],
     ['an empty issue', ({ repository }) => write(repository, 'issues/fix-widget.md', ''), 'empty-body'],
-    ['an existing branch', ({ git }) => void git('branch', 'loopfab/fix-widget'), 'already exists'],
+    ['an existing branch', ({ git }) => void git('branch', 'loopfab/build/fix-widget'), 'already exists'],
     [
         'a submodule',
         ({ git, base }) => {
