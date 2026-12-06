@@ -1,6 +1,6 @@
 import { Effect, Schema } from 'effect'
 
-const WorkItemId = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))
+export const WorkItemId = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))
 const WorkItemBody = Schema.String.check(Schema.isPattern(/\S/))
 
 export const WorkItem = Schema.ObjectKeyword.check(Schema.isPropertyNames(Schema.Literals(['id', 'body']))).pipe(

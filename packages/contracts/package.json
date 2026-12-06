@@ -2,7 +2,7 @@
   "name": "@loopfab/contracts",
   "version": "0.0.0",
   "private": true,
-  "description": "Work item and agent turn contracts for Loopfab",
+  "description": "Work item, agent turn and run state contracts for Loopfab",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {

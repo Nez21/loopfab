@@ -1,5 +1,57 @@
-import { Layer } from 'effect'
+import { Effect, Layer, Option, Schema } from 'effect'
 
 import { Agent } from './agent.ts'
+import { RunConflict, RunState, RunStateError, isRunFilePath } from './run-state.ts'
+import type { StoredRun } from './run-state.ts'
+import { WorkItemId } from './work-item.ts'
 
 export const makeAgentFake = (run: Agent['Service']['run']): Layer.Layer<Agent> => Layer.succeed(Agent, { run })
+
+const isWorkItemId = Schema.is(WorkItemId)
+
+const copyFiles = (files: ReadonlyMap<string, Uint8Array>): ReadonlyMap<string, Uint8Array> =>
+    new Map([...files].map(([path, data]) => [path, Uint8Array.from(data)]))
+
+export const makeRunStateFake = (): Layer.Layer<RunState> =>
+    Layer.sync(RunState, () => {
+        const runs = new Map<string, StoredRun>()
+        let revisions = 0
+
+        return {
+            load: (id) =>
+                Effect.sync(() => {
+                    const run = runs.get(id)
+
+                    return run === undefined ? Option.none() : Option.some({ ...run, files: copyFiles(run.files) })
+                }),
+            save: (id, snapshot, expected) =>
+                Effect.suspend((): Effect.Effect<string, RunConflict | RunStateError> => {
+                    if (!isWorkItemId(id) || snapshot.files.keys().some((path) => !isRunFilePath(path))) {
+                        return Effect.fail(new RunStateError({ operation: 'validate', id }))
+                    }
+
+                    if (runs.get(id)?.revision !== Option.getOrUndefined(expected)) {
+                        return Effect.fail(new RunConflict({ id }))
+                    }
+
+                    revisions++
+                    const revision = `fake-${revisions}`
+                    runs.set(id, {
+                        id,
+                        revision,
+                        status: snapshot.status,
+                        checkpoint: snapshot.checkpoint,
+                        files: copyFiles(snapshot.files),
+                    })
+
+                    return Effect.succeed(revision)
+                }),
+            list: Effect.sync(() =>
+                runs
+                    .values()
+                    .map(({ id, status, revision }) => ({ id, status, revision }))
+                    .toArray()
+                    .toSorted((left, right) => left.id.localeCompare(right.id)),
+            ),
+        }
+    })
