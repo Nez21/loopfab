@@ -4,7 +4,7 @@ Implements the `Agent` contract with the Codex CLI in a caller-owned microVM. De
 
 - Use `Vm` for all guest interaction. Do not run a host Codex process, create a VM, or take the real gateway credential as an adapter option.
 - Codex stdout is untrusted protocol input. Never log the prompt, the transcript, or raw causes. Preserve interruption.
-- The binding records the `thread.started` id and resumes it with `codex exec resume` on later turns. Sessions live in the VM's `CODEX_HOME`, so they end with the VM.
+- The binding records the `thread.started` id and resumes it with `codex exec resume` on later turns. Sessions live in the VM's `CODEX_HOME`; `save` copies out the thread's single `sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl` file (64 MiB cap) and `restore` writes it back through stdin in a fresh VM. The rollout layout is Codex-internal, so re-run the smoke test when bumping the pinned Codex version.
 - Ordinary tests use recorded events and guest command doubles. Real turns belong in the opt-in microVM smoke test.
 
 ## Gateway smoke test

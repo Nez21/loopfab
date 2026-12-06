@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
 import { Agent } from '@loopfab/contracts'
 import { Sandbox, SandboxLive, cloneWorkspace } from '@loopfab/sandbox'
-import { Effect, Redacted } from 'effect'
+import type { Vm } from '@loopfab/sandbox'
+import { Effect, Option, Redacted } from 'effect'
 
 import { makeCodexAgent } from '../index.ts'
 
@@ -40,7 +41,7 @@ const git = (cwd: string, ...args: string[]) =>
     }).trim()
 
 it.live.skipIf(!isEnabled)(
-    'runs Codex through the gateway without trusting project config or exposing the credential',
+    'runs Codex through the gateway without trusting project config or exposing the credential, and resumes it in a new VM',
     (context) =>
         Effect.gen(function* () {
             const image = setting('LOOPFAB_CODEX_SMOKE_IMAGE')
@@ -85,22 +86,29 @@ it.live.skipIf(!isEnabled)(
             const sandbox = yield* Sandbox
             const { runtime } = yield* sandbox.preflight
 
-            const name = yield* Effect.scoped(
-                Effect.gen(function* () {
-                    const vm = yield* sandbox.create({
-                        label: 'codex-smoke',
-                        image,
-                        mounts: [{ host: source, guest: '/source' }],
-                        allow: [{ host: gateway.hostname, port: gateway.port ? Number(gateway.port) : 443 }],
-                        secret: { env: SECRET_ENV, value: secret, host: gateway.hostname },
-                        ...(dns && { dns: { nameservers: [dns], rebindProtection: !shouldAllowPrivate } }),
-                    })
-                    yield* cloneWorkspace(vm, base)
-                    const before = yield* vm.exec({ cmd: 'printenv', args: [SECRET_ENV] })
-                    expect(before.exitCode === 0 && before.stdout.trim() === PLACEHOLDER).toBe(true)
+            const names: string[] = []
+            const agentVm = Effect.fnUntraced(function* (label: string) {
+                const vm = yield* sandbox.create({
+                    label,
+                    image,
+                    mounts: [{ host: source, guest: '/source' }],
+                    allow: [{ host: gateway.hostname, port: gateway.port ? Number(gateway.port) : 443 }],
+                    secret: { env: SECRET_ENV, value: secret, host: gateway.hostname },
+                    ...(dns && { dns: { nameservers: [dns], rebindProtection: !shouldAllowPrivate } }),
+                })
+                names.push(vm.name)
+                yield* cloneWorkspace(vm, base)
+                const before = yield* vm.exec({ cmd: 'printenv', args: [SECRET_ENV] })
+                expect(before.exitCode === 0 && before.stdout.trim() === PLACEHOLDER).toBe(true)
 
-                    const layer = makeCodexAgent(vm, { baseUrl, model, secretEnv: SECRET_ENV, timeoutMs: 120_000 })
-                    yield* Agent.use((agent) =>
+                return vm
+            })
+            const bind = (vm: Vm) => makeCodexAgent(vm, { baseUrl, model, secretEnv: SECRET_ENV, timeoutMs: 120_000 })
+
+            const saved = yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const vm = yield* agentVm('codex-smoke')
+                    const session = yield* Agent.use((agent) =>
                         Effect.gen(function* () {
                             yield* agent.run(
                                 'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Do not change any other files.',
@@ -108,8 +116,10 @@ it.live.skipIf(!isEnabled)(
                             yield* agent.run(
                                 'Append the line you wrote in your previous turn to /work/hello.txt once more. Do not change any other files.',
                             )
+
+                            return yield* agent.save
                         }),
-                    ).pipe(Effect.provide(layer))
+                    ).pipe(Effect.provide(bind(vm)))
 
                     const file = yield* vm.exec({ cmd: 'cat', args: ['/work/hello.txt'] })
                     expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\nloopfab-codex-smoke\n').toBe(
@@ -121,12 +131,31 @@ it.live.skipIf(!isEnabled)(
                     })
                     expect(marker.exitCode).toBe(0)
 
-                    return vm.name
+                    return session
+                }),
+            )
+            expect.assert(Option.isSome(saved))
+
+            yield* Effect.scoped(
+                Effect.gen(function* () {
+                    const vm = yield* agentVm('codex-smoke-resume')
+                    yield* Agent.use((agent) =>
+                        Effect.gen(function* () {
+                            yield* agent.restore(saved.value)
+                            yield* agent.run(
+                                'Create /work/recall.txt containing exactly the line you wrote to hello.txt in your earlier turns, with a trailing newline. Do not change any other files.',
+                            )
+                        }),
+                    ).pipe(Effect.provide(bind(vm)))
+
+                    const file = yield* vm.exec({ cmd: 'cat', args: ['/work/recall.txt'] })
+                    expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\n').toBe(true)
                 }),
             )
 
             const remaining = execFileSync(runtime.msbPath, ['list', '--quiet'], { encoding: 'utf8' })
-            expect(remaining.split(/\r?\n/)).not.toContain(name)
+            expect(remaining.split(/\r?\n/)).not.toContain(names[0])
+            expect(remaining.split(/\r?\n/)).not.toContain(names[1])
         }).pipe(Effect.provide(SandboxLive)),
-    180_000,
+    300_000,
 )

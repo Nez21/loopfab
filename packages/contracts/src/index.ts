@@ -1,4 +1,5 @@
 export { Agent, AgentError, AgentErrorReason, Quota } from './agent.ts'
+export type { AgentSession } from './agent.ts'
 export {
     RunConflict,
     RunState,

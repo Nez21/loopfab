@@ -4,6 +4,7 @@ import type { Command, Vm } from '@loopfab/sandbox'
 import { Effect, Layer, Option, Ref } from 'effect'
 
 import { readOutcome } from './outcome.ts'
+import { saveSession, sessionThread, writeSession } from './session.ts'
 
 export interface CodexOptions {
     readonly baseUrl: string
@@ -63,6 +64,24 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
             const session = yield* Ref.make(Option.none<string>())
 
             return {
+                save: Ref.get(session).pipe(
+                    Effect.flatMap(
+                        Option.match({
+                            onNone: () => Effect.succeedNone,
+                            onSome: (thread) => saveSession(vm, thread),
+                        }),
+                    ),
+                ),
+                restore: (saved) =>
+                    Effect.gen(function* () {
+                        if (Option.isSome(yield* Ref.get(session))) {
+                            return yield* new AgentError({ reason: 'configuration' })
+                        }
+
+                        const [thread, path, data] = yield* sessionThread(saved)
+                        yield* writeSession(vm, path, data)
+                        yield* Ref.set(session, Option.some(thread))
+                    }),
                 run: (prompt) => {
                     if (command === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
                         return Effect.fail(new AgentError({ reason: 'configuration' }))

@@ -5,7 +5,15 @@ import { RunConflict, RunState, RunStateError, isRunFilePath } from './run-state
 import type { StoredRun } from './run-state.ts'
 import { WorkItemId } from './work-item.ts'
 
-export const makeAgentFake = (run: Agent['Service']['run']): Layer.Layer<Agent> => Layer.succeed(Agent, { run })
+export const makeAgentFake = (
+    run: Agent['Service']['run'],
+    session: Partial<Pick<Agent['Service'], 'save' | 'restore'>> = {},
+): Layer.Layer<Agent> =>
+    Layer.succeed(Agent, {
+        run,
+        save: session.save ?? Effect.succeed(Option.none()),
+        restore: session.restore ?? (() => Effect.void),
+    })
 
 const isWorkItemId = Schema.is(WorkItemId)
 

@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Cause, Deferred, Effect, Exit, Fiber, Result, Schema } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Result, Schema } from 'effect'
 
 import { Agent, AgentError, Quota } from '../index.ts'
+import type { AgentSession } from '../index.ts'
 import { makeAgentFake } from '../testing.ts'
 
 const request = (prompt: string) =>
@@ -69,6 +70,31 @@ describe('Agent', () => {
             expect(hasStopped).toBe(true)
             expect.assert(Exit.isFailure(exit))
             expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        }),
+    )
+
+    it.effect('passes sessions through the fake without exposing a default conversation', () =>
+        Effect.gen(function* () {
+            const restored: AgentSession[] = []
+            const session: AgentSession = { files: new Map([['state.json', new Uint8Array([1, 2])]]) }
+            const plain = yield* Agent.pipe(Effect.provide(makeAgentFake(() => Effect.void)))
+            expect(Option.isNone(yield* plain.save)).toBe(true)
+            yield* plain.restore(session)
+
+            const scripted = yield* Agent.pipe(
+                Effect.provide(
+                    makeAgentFake(() => Effect.void, {
+                        save: Effect.succeed(Option.some(session)),
+                        restore: (value) =>
+                            Effect.sync(() => {
+                                restored.push(value)
+                            }),
+                    }),
+                ),
+            )
+            yield* scripted.restore(session)
+            expect(restored).toEqual([session])
+            expect(yield* scripted.save).toEqual(Option.some(session))
         }),
     )
 })
