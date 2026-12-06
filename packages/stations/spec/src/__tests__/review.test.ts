@@ -54,13 +54,12 @@ describe('Goldfish review', () => {
         ['malformed report', { report: '{"findings":[],"extra":true}' }],
     ] as const)('does not publish on %s', ([, turn], context) =>
         Effect.gen(function* () {
-            const run = specFixture(context, [{ files: draft }], { review: { reviewers, turns: [turn, clean] } })
+            const run = specFixture(context, [{ files: draft }], { review: { reviewers, turns: [turn, turn, clean] } })
             const outcome = yield* runSpec(run.input).pipe(Effect.provide(run.layer))
             expect(outcome._tag).toBe('review-failed')
             expect(run.git('branch', '--list', 'loopfab/spec/fixture')).toBe('')
             expect((yield* record).reviews).toMatchObject([
                 { reviewer: 'behavior', result: { _tag: 'incomplete', reason: 'report' } },
-                { reviewer: 'task-readiness', result: { _tag: 'complete' } },
             ])
         }).pipe(Effect.provide(makeRunStateFake())),
     )
@@ -68,12 +67,16 @@ describe('Goldfish review', () => {
     it.effect('ends with the reviewer agent error', (context) =>
         Effect.gen(function* () {
             const run = specFixture(context, [{ files: draft }], {
-                review: { reviewers, turns: [clean, { fail: 'agent' }] },
+                review: { reviewers, turns: [clean, { fail: 'agent' }, { fail: 'agent' }] },
             })
             const outcome = yield* runSpec(run.input).pipe(Effect.provide(run.layer))
             expect(outcome).toMatchObject({ _tag: 'agent-error', reason: 'exit', exitCode: 1 })
             expect(run.git('branch', '--list', 'loopfab/spec/fixture')).toBe('')
             expect((yield* record).status).toBe('finished')
+            expect((yield* record).reviews[1]).toMatchObject({
+                reviewer: 'task-readiness',
+                result: { _tag: 'incomplete', reason: 'agent' },
+            })
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 

@@ -180,7 +180,7 @@ describe.skipIf(!isEnabled)('loopfab spec against real microVMs', () => {
         const status = loopfab(repository, ['status', 'add-farewell'])
         expect(status.status).toBe(0)
         expect(status.stdout).toContain('stage: spec')
-        expect(status.stdout).toMatch(/^review behavior: /m)
+        expect(status.stdout).toContain('final review: not requested')
 
         rmSync(join(repository, 'add-farewell.md'))
         git('merge', '--ff-only', '--quiet', 'loopfab/spec/add-farewell')

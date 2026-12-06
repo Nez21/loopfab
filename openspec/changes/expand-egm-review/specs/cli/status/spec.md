@@ -1,0 +1,34 @@
+## MODIFIED Requirements
+
+### Requirement: Show recorded runs
+
+`loopfab status` SHALL list each recorded run of every stage with its stage, ID, status and outcome summary. `loopfab status <id>` SHALL show every stage's run with that ID: its status, base, checkpoint, checks and outcome, the Git commands that show its history and check output, and for a spec run its planning progress, pending questions, and any final review results. An ID with no run in any stage SHALL exit 1.
+
+#### Scenario: List runs
+
+- **GIVEN** a paused build run `a` and a finished spec run `b`
+- **WHEN** the user runs `loopfab status`
+- **THEN** both runs are listed with their stages and statuses
+
+#### Scenario: Pending questions
+
+- **GIVEN** a spec run `a` paused with questions
+- **WHEN** the user runs `loopfab status a`
+- **THEN** the questions are shown
+
+#### Scenario: Brainstorm awaiting alignment
+
+- **GIVEN** a spec run paused after Goldfish contributed to the brief
+- **WHEN** the user runs `loopfab status a` for that run
+- **THEN** it shows the brief or its recorded location and the pending question without suggesting that the draft passed validation
+
+#### Scenario: Optional final review progress
+
+- **GIVEN** a spec run paused during final review
+- **WHEN** the user runs `loopfab status a` for that run
+- **THEN** it shows the candidate and completed and pending stages, distinct from reports on older candidates
+
+#### Scenario: Unknown run
+
+- **WHEN** the user runs `loopfab status missing`
+- **THEN** the command exits 1 and says no run is recorded

@@ -12,4 +12,11 @@ export {
 } from './run-state.ts'
 export { decodeWorkItem, WorkItem, WorkItemDecodeError, WorkItemId } from './work-item.ts'
 export { PROBLEM_LIMIT, PROBLEM_MESSAGE_LIMIT, Spec, SpecError, listProblems } from './spec.ts'
-export type { CheckOutput, SpecDraft, SpecImplementation, SpecProblem } from './spec.ts'
+export type {
+    CheckOutput,
+    SpecDraft,
+    SpecImplementation,
+    SpecProblem,
+    SpecReviewAssignment,
+    SpecReviewStage,
+} from './spec.ts'

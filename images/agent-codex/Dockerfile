@@ -26,6 +26,8 @@ RUN set -eu; \
         "elephant-goldfish-model-$revision/skills/egm-brainstorm" \
         "elephant-goldfish-model-$revision/skills/egm-draft" \
         "elephant-goldfish-model-$revision/skills/egm-resolve" \
+        "elephant-goldfish-model-$revision/skills/egm-review" \
+        "elephant-goldfish-model-$revision/skills/egm-review-loop" \
         "elephant-goldfish-model-$revision/agents" \
         "elephant-goldfish-model-$revision/resources" \
         "elephant-goldfish-model-$revision/docs/codex.md" \

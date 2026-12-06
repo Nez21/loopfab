@@ -5,7 +5,7 @@ import { loadRun as loadSpecRun } from '@loopfab/spec'
 import type { RecordedRun as SpecRun } from '@loopfab/spec'
 import { Effect, Option } from 'effect'
 
-import { describeOutcome, describeSpecOutcome, questionLines } from './summary.ts'
+import { describeOutcome, describeSpecOutcome, planningLines, questionLines } from './summary.ts'
 
 export type StageName = 'build' | 'spec'
 
@@ -14,6 +14,7 @@ export interface Recorded {
     readonly base: string
     readonly issue: string
     readonly outcome: Option.Option<string>
+    readonly finalReview?: boolean
 }
 
 export interface Stage {
@@ -53,6 +54,66 @@ const buildOutcome = (run: BuildRun) => Option.map(run.outcome, describeOutcome)
 
 const specOutcome = (run: SpecRun) => Option.map(run.outcome, describeSpecOutcome)
 
+const reviewLines = (run: SpecRun): string[] => {
+    const lines = [`final review: ${run.finalReview ? 'requested' : 'not requested'}`]
+
+    const { reviewCandidate, reviewStages, reviews } = run
+
+    if (reviewCandidate === undefined && reviews.length === 0) {
+        return lines
+    }
+
+    const candidates = new Map<string, Map<string, SpecRun['reviews'][number]['result']>>()
+
+    for (const { tree, reviewer, result } of reviews) {
+        const reports = candidates.get(tree) ?? new Map()
+        reports.set(reviewer, result)
+        candidates.set(tree, reports)
+    }
+
+    if (reviewCandidate !== undefined && !candidates.has(reviewCandidate)) {
+        candidates.set(reviewCandidate, new Map())
+    }
+
+    lines.push(`review candidate: ${reviewCandidate ?? 'none'}`)
+
+    for (const [tree, reports] of candidates) {
+        const isCurrent = tree === reviewCandidate
+        const unattempted = isCurrent ? 'pending' : 'not attempted'
+        lines.push(`review candidate ${tree} (${isCurrent ? 'current' : 'previous'}):`)
+
+        for (const { name, assignments } of reviewStages) {
+            const completed = assignments.filter((id) => reports.get(id)?._tag === 'complete').length
+            lines.push(`  ${name}: ${completed}/${assignments.length} complete`)
+
+            for (const id of assignments) {
+                const result = reports.get(id)
+
+                if (result?._tag === 'complete') {
+                    lines.push(`    ${id}: complete (${plural(result.findings.length, 'finding')})`)
+
+                    if (result.proposed !== undefined) {
+                        lines.push(`      Proposed: ${result.proposed}`)
+                    }
+
+                    if (result.existingSystem !== undefined) {
+                        lines.push(`      Existing system: ${result.existingSystem}`)
+                    }
+
+                    if (result.falseCompromise !== undefined) {
+                        lines.push(`      False compromise: ${result.falseCompromise}`)
+                    }
+                } else {
+                    const status = result === undefined ? unattempted : 'incomplete'
+                    lines.push(`    ${id}: ${status}`)
+                }
+            }
+        }
+    }
+
+    return lines
+}
+
 const recorded = (run: BuildRun | SpecRun, outcome: Option.Option<string>): Recorded => ({
     status: run.status,
     base: run.base,
@@ -77,7 +138,10 @@ const buildStage: Stage = {
 
 const specStage: Stage = {
     name: 'spec',
-    load: (id) => loadSpecRun(id).pipe(Effect.map(Option.map((run) => recorded(run, specOutcome(run))))),
+    load: (id) =>
+        loadSpecRun(id).pipe(
+            Effect.map(Option.map((run) => ({ ...recorded(run, specOutcome(run)), finalReview: run.finalReview }))),
+        ),
     show: (id) =>
         loadSpecRun(id).pipe(
             Effect.map(
@@ -87,10 +151,8 @@ const specStage: Stage = {
                         (check, index) =>
                             `check ${index + 1}: ${describeCheck(check)}, ${plural(check.problems.length, 'problem')}`,
                     ),
-                    ...run.reviews.map(
-                        ({ reviewer, result }) =>
-                            `review ${reviewer}: ${result._tag === 'complete' ? plural(result.findings.length, 'finding') : 'incomplete'}`,
-                    ),
+                    ...planningLines(run.planning),
+                    ...reviewLines(run),
                     ...Option.match(run.interview.pending, {
                         onNone: () => [],
                         onSome: (questions) => ['pending questions:', ...questionLines(questions)],

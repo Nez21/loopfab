@@ -277,6 +277,9 @@ describe('settings', () => {
                         base: input.base,
                         checks: [],
                         reviews: [],
+                        finalReview: input.finalReview ?? false,
+                        reviewCandidate: undefined,
+                        reviewStages: [],
                     } as const
                 })
             const { check: _check, maxRepairs: _maxRepairs, ...agent } = request

@@ -42,11 +42,20 @@ describe.skipIf(!isEnabled)('OpenSpec and EGM in an offline microVM', () => {
                     return yield* spec.problems(item, result)
                 })
 
-                const draft = spec.draft(item)
-                const paths = [draft.prompt, ...(draft.reviewers ?? []).map(({ prompt }) => prompt)].flatMap(
-                    (prompt) => prompt.match(/\/opt\/loopfab\/[\w./-]+\.md\b/g) ?? [],
+                const drafts = [spec.draft(item), spec.revise(item, 'Revise it.')]
+                const prompts = drafts.flatMap(({ prompt, brainstorm, review }) => [
+                    prompt,
+                    brainstorm?.prompt,
+                    ...(brainstorm?.reviewers.map(({ prompt }) => prompt) ?? []),
+                    review?.prompt,
+                    ...(review?.stages.flatMap(({ assignments }) => assignments.map(({ prompt }) => prompt)) ?? []),
+                ])
+                const paths = new Set(
+                    prompts.flatMap((prompt) => prompt?.match(/\/opt\/loopfab\/[\w./-]+\.md\b/g) ?? []),
                 )
-                const assets = yield* shell(paths.map((path) => `test -s ${path} && test ! -w ${path}`).join(' && '))
+                const assets = yield* shell(
+                    [...paths].map((path) => `test -r ${path} && test -s ${path} && test ! -w ${path}`).join(' && '),
+                )
                 expect(assets.exitCode, assets.stderr).toBe(0)
 
                 const setup = yield* shell(
@@ -66,6 +75,12 @@ describe.skipIf(!isEnabled)('OpenSpec and EGM in an offline microVM', () => {
                 )
                 expect(filled.exitCode).toBe(0)
                 expect(yield* problems).toEqual([])
+
+                const leaked = yield* shell(`printf 'private\n' > ${change}/brief.md`)
+                expect(leaked.exitCode).toBe(0)
+                expect(yield* problems).toEqual([
+                    { path: `${change}/brief.md`, message: 'not an artifact declared by the OpenSpec schema' },
+                ])
             }).pipe(Effect.scoped, Effect.provide(Layer.merge(makeOpenSpec(), SandboxLive))),
         180_000,
     )

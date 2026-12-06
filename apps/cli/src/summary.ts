@@ -120,6 +120,14 @@ const specDisposition = (outcome: SpecOutcome) => {
     }
 }
 
+export const planningLines = (planning: SpecOutcome['planning']): string[] =>
+    planning === undefined
+        ? []
+        : [
+              `planning phase: ${planning.phase}`,
+              ...(planning.brief === undefined ? [] : [`planning brief:\n${planning.brief}`]),
+          ]
+
 export const questionLines = (questions: readonly SpecQuestion[]): string[] =>
     questions.flatMap((question, index) => [
         `${index + 1}. ${question.question}`,

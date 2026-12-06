@@ -10,6 +10,7 @@ export interface SpecInput extends AttemptInput, InterviewInput {
     readonly checkTimeoutMs: number
     readonly maxRepairs: number
     readonly feedback: Option.Option<string>
+    readonly finalReview?: boolean
 }
 
 export type SpecCheck = CheckResult & { readonly problems: readonly SpecProblem[] }
@@ -21,6 +22,7 @@ type SpecDisposition =
     | { readonly _tag: 'check-failed'; readonly problems: readonly SpecProblem[] }
     | { readonly _tag: 'review-failed' }
     | { readonly _tag: 'branch-conflict' }
+    | { readonly _tag: 'planning-failed' }
     | { readonly _tag: 'published'; readonly branch: string; readonly commit: string }
 
 export type SpecOutcome = SpecDisposition & {
@@ -28,4 +30,18 @@ export type SpecOutcome = SpecDisposition & {
     readonly base: string
     readonly checks: readonly SpecCheck[]
     readonly reviews: readonly Review[]
+    readonly finalReview: boolean
+    readonly planning?: PlanningProgress
+    readonly reviewCandidate: string | undefined
+    readonly reviewStages: readonly ReviewStageProgress[]
+}
+
+export interface ReviewStageProgress {
+    readonly name: string
+    readonly assignments: readonly string[]
+}
+
+export interface PlanningProgress {
+    readonly phase: 'exploring' | 'drafting' | 'readiness' | 'reviewing' | 'alignment' | 'aligned'
+    readonly brief?: string
 }

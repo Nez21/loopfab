@@ -3,15 +3,32 @@ import type { Effect } from 'effect'
 
 import type { WorkItem } from './work-item.ts'
 
-interface SpecReviewer {
+export interface SpecReviewAssignment {
     readonly id: string
-    readonly prompt: string
+    readonly prompt?: string
+    readonly workspace?: 'repository' | 'draft'
+    readonly priorReports?: readonly string[]
+    readonly report?: 'comprehension' | 'false-compromise'
+}
+
+export interface SpecReviewStage {
+    readonly name: string
+    readonly assignments: readonly SpecReviewAssignment[]
 }
 
 export interface SpecDraft {
     readonly directory: string
     readonly prompt: string
-    readonly reviewers?: readonly SpecReviewer[]
+    readonly brainstorm?: {
+        readonly prompt: string
+        readonly reviewers: readonly { readonly id: string; readonly prompt: string }[]
+    }
+    readonly review?: {
+        readonly prompt: string
+        readonly implementationFile: string
+        readonly implementationHeading: string
+        readonly stages: readonly SpecReviewStage[]
+    }
 }
 
 export interface SpecImplementation {

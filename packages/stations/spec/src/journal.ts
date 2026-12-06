@@ -12,7 +12,7 @@ import { AgentErrorReason } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
-import type { SpecCheck, SpecOutcome } from './model.ts'
+import type { PlanningProgress, ReviewStageProgress, SpecCheck, SpecOutcome } from './model.ts'
 import { Review } from './review.ts'
 
 const PROGRESS = 'progress.json'
@@ -28,6 +28,7 @@ const Ended = Schema.Union([
             'questions',
             'check-failed',
             'review-failed',
+            'planning-failed',
             'branch-conflict',
         ]),
     }),
@@ -40,6 +41,12 @@ const Ended = Schema.Union([
 ])
 type Ended = typeof Ended.Type
 
+const ReviewStage = Schema.Struct({ name: Schema.NonEmptyString, assignments: Schema.Array(Schema.NonEmptyString) })
+const Planning = Schema.Struct({
+    phase: Schema.Literals(['exploring', 'drafting', 'readiness', 'reviewing', 'alignment', 'aligned']),
+    brief: Schema.optionalKey(Schema.String),
+})
+
 const Progress = Schema.Struct({
     version: Schema.Literal(1),
     base: Schema.String,
@@ -48,6 +55,14 @@ const Progress = Schema.Struct({
     checks: Schema.Array(CheckSummary),
     problems: Schema.Array(Schema.Array(Problem)),
     reviews: Schema.optionalKey(Schema.Array(Review)),
+    workflow: Schema.optionalKey(Schema.Literal('upstream-egm')),
+    finalReview: Schema.optionalKey(Schema.Boolean),
+    planning: Schema.optionalKey(Planning),
+    hypothesis: Schema.optionalKey(Schema.String),
+    brainstormReports: Schema.optionalKey(Schema.Array(Review)),
+    reviewMode: Schema.optionalKey(Schema.Literals(['default', 'full'])),
+    reviewCandidate: Schema.optionalKey(Schema.String),
+    reviewStages: Schema.optionalKey(Schema.Array(ReviewStage)),
     pending: Schema.NullOr(Schema.String),
     reviewing: Schema.Boolean,
     outcome: Schema.NullOr(Ended),
@@ -59,6 +74,13 @@ export interface RunProgress {
     readonly feedback: Option.Option<string>
     readonly checks: readonly SpecCheck[]
     readonly reviews: readonly Review[]
+    readonly workflow: 'upstream-egm' | undefined
+    readonly finalReview: boolean
+    readonly planning?: PlanningProgress
+    readonly hypothesis?: string
+    readonly brainstormReports?: readonly Review[]
+    readonly reviewCandidate: string | undefined
+    readonly reviewStages: readonly ReviewStageProgress[]
     readonly pending: Option.Option<string>
     readonly reviewing: boolean
     readonly interview: Interview
@@ -96,9 +118,13 @@ const ending = (outcome: SpecOutcome): Ended => {
 const restore = (
     id: string,
     ended: Ended,
-    progress: Pick<RunProgress, 'base' | 'checks' | 'interview' | 'reviews'>,
+    progress: Pick<
+        RunProgress,
+        'base' | 'checks' | 'interview' | 'reviews' | 'finalReview' | 'planning' | 'reviewCandidate' | 'reviewStages'
+    >,
 ): Option.Option<SpecOutcome> => {
-    const context = { id, base: progress.base, checks: progress.checks, reviews: progress.reviews }
+    const { base, checks, reviews, finalReview, planning, reviewCandidate, reviewStages } = progress
+    const context = { id, base, checks, reviews, finalReview, planning, reviewCandidate, reviewStages }
 
     if (ended._tag === 'questions') {
         return Option.map(progress.interview.pending, (questions) => ({
@@ -141,6 +167,18 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
         feedback: Option.fromUndefinedOr(progress.feedback),
         checks: results.map((check, index): SpecCheck => ({ ...check, problems: progress.problems[index] ?? [] })),
         reviews: progress.reviews ?? [],
+        workflow: progress.workflow,
+        finalReview: progress.finalReview ?? progress.reviewMode === 'full',
+        planning: progress.planning,
+        hypothesis: progress.hypothesis,
+        brainstormReports: progress.brainstormReports,
+        reviewCandidate:
+            progress.workflow === undefined && progress.reviewMode === undefined
+                ? progress.reviews?.at(-1)?.tree
+                : progress.reviewCandidate,
+        reviewStages:
+            progress.reviewStages ??
+            (progress.reviews?.length ? [{ name: 'Default', assignments: ['behavior', 'task-readiness'] }] : []),
         pending: Option.fromNullishOr(progress.pending),
         reviewing: progress.reviewing,
         interview: yield* reader.interview(),
@@ -175,6 +213,13 @@ export const makeJournal = (id: string, revision: Option.Option<string>) => {
             checks: progress.checks.map((check) => summarizeCheck(check)),
             problems: progress.checks.map((check) => check.problems),
             reviews: progress.reviews,
+            workflow: progress.workflow,
+            finalReview: progress.finalReview,
+            planning: progress.planning,
+            hypothesis: progress.hypothesis,
+            brainstormReports: progress.brainstormReports,
+            reviewCandidate: progress.reviewCandidate,
+            reviewStages: progress.reviewStages,
             pending: Option.getOrNull(progress.pending),
             reviewing: progress.reviewing,
             outcome: Option.getOrNull(Option.map(outcome, ending)),

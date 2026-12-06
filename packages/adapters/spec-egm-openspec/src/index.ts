@@ -1,10 +1,14 @@
 import { Spec, SpecError, listProblems } from '@loopfab/contracts'
-import type { CheckOutput, SpecProblem, WorkItem } from '@loopfab/contracts'
+import type { CheckOutput, SpecProblem, SpecReviewStage, WorkItem } from '@loopfab/contracts'
 import { Effect, Layer, Option, Schema } from 'effect'
 
 const SEPARATOR = '\u{1E}'
 const OPEN_SPEC_PROPOSE = '/opt/loopfab/openspec-propose/SKILL.md'
 const EGM = '/opt/loopfab/egm'
+const EGM_BRAINSTORM = `${EGM}/skills/egm-brainstorm/SKILL.md`
+const EGM_REVIEW = `${EGM}/skills/egm-review/SKILL.md`
+const REVIEW_TARGET = '/tmp/loopfab-review-input/target.md'
+const IMPLEMENTATION_HEADING = 'Detailed Implementation Plan'
 const EGM_RESOLVE = `${EGM}/skills/egm-resolve/SKILL.md`
 
 const directoryOf = (item: WorkItem) => `openspec/changes/${item.id}`
@@ -47,12 +51,12 @@ const problems = (item: WorkItem, output: CheckOutput) =>
     Effect.suspend((): Effect.Effect<readonly SpecProblem[], SpecError> => {
         const parts = output.stdout.split(`\n${SEPARATOR}\n`)
 
-        if (parts.length !== 2) {
+        if (parts.length !== 3) {
             return broken('the OpenSpec check printed no separator')
         }
 
         const directory = directoryOf(item)
-        const [validateText = '', statusText = ''] = parts
+        const [validateText = '', statusText = '', fileList = ''] = parts
 
         if (Option.isSome(readMissing(validateText))) {
             return Effect.succeed([{ message: `the change folder ${directory} was not found` }])
@@ -86,26 +90,49 @@ const problems = (item: WorkItem, output: CheckOutput) =>
                 path: `${directory}/${artifact.outputPath}`,
                 message: `the ${name} artifact is missing`,
             }))
-        const found = [...issues, ...missing]
+        const nativePaths = new Set([
+            `/work/${directory}/.openspec.yaml`,
+            ...Object.values(status.value.artifactPaths).flatMap(({ existingOutputPaths }) => existingOutputPaths),
+        ])
+        const unexpected = fileList
+            .split('\0')
+            .filter((path) => path !== '' && !nativePaths.has(path))
+            .map((path) => ({
+                path: path.slice('/work/'.length),
+                message: 'not an artifact declared by the OpenSpec schema',
+            }))
+        const found = [...issues, ...missing, ...unexpected]
 
-        if (found.length === 0 && !change.valid) {
-            return Effect.succeed([{ message: 'openspec validate reported the change invalid without issues' }])
+        if (found.length === 0) {
+            if (!change.valid) {
+                return Effect.succeed([{ message: 'openspec validate reported the change invalid without issues' }])
+            }
+
+            if (output.exitCode !== 0) {
+                return broken(`the OpenSpec check exited ${output.exitCode} without reporting problems`)
+            }
         }
 
         return Effect.succeed(found)
     })
+
+const planningGuidance = `Read the issue and relevant specs and code before deciding whether to brainstorm. Draft directly if the problem, in/out scope, observable behavior, and success criteria are settled and no consequential tradeoff remains. Brainstorm only when a missing answer or competing option could change requirements, scope, compatibility, risk, or design direction. Look up facts before asking; leave reversible implementation details to the draft.
+
+When brainstorming is necessary, follow \`${EGM}/skills/egm-brainstorm/SKILL.md\`. Use the Loopfab interview for decision-changing questions, explicit readiness on an anchored hypothesis before fresh Goldfish, and explicit alignment on the synthesized brief. Stop brainstorming once the brief states the problem, scope, observable success, and agreed direction, and the user has resolved or explicitly accepted all consequential objections. Reopen only if new evidence changes the direction. Exhausting the interview budget is not approval. Keep the working brief private; carry its settled decisions into the native OpenSpec artifacts.`
 
 const draftPrompt = (item: WorkItem) => {
     const directory = directoryOf(item)
 
     return `You are the Elephant planner for OpenSpec change \`${item.id}\`.
 
-Read \`${OPEN_SPEC_PROPOSE}\` for the OpenSpec artifact workflow. Use \`${EGM}/skills/egm-brainstorm/SKILL.md\` to clarify the problem and compare approaches, and \`${EGM}/skills/egm-draft/SKILL.md\` to develop the design. If Loopfab returns reviewer findings, use \`${EGM_RESOLVE}\` to assess and address them.
+${planningGuidance}
+
+Read \`${OPEN_SPEC_PROPOSE}\` for the OpenSpec artifact workflow and use \`${EGM}/skills/egm-draft/SKILL.md\` to develop the design. If Loopfab returns reviewer findings, use \`${EGM_RESOLVE}\` to assess and address them.
 
 Loopfab integration:
 - Follow the OpenSpec skill for artifact instructions and use the repository's configured schema. Write only under \`${directory}/\`; record EGM decisions in those artifacts, not in a separate brief, design draft, or review log.
 - Use the interview instructions supplied by Loopfab for questions and scope decisions, not the skills' chat or section-approval steps. Carry the user's answers into the OpenSpec artifacts.
-- Do not dispatch reviewers: Loopfab reviews the draft in fresh sessions. Do not implement, approve, apply, or archive the change.
+- Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
 - Before handing the draft back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Issue:
@@ -120,9 +147,11 @@ const revisionPrompt = (item: WorkItem, feedback: string) => {
 
 The change was published, and acting on it produced the feedback below. Read the change, then use \`${EGM_RESOLVE}\` to assess the feedback against the change, the current specs and the relevant source. Revise the artifacts where the feedback shows the change is wrong or incomplete. Keep agreed scope unless the user decides otherwise; if the feedback needs a scope decision, ask through Loopfab's interview instructions. Read \`${OPEN_SPEC_PROPOSE}\` for the OpenSpec artifact workflow.
 
+${planningGuidance}
+
 Loopfab integration:
 - Write only under \`${directory}/\`; record decisions in those artifacts.
-- Do not dispatch reviewers: Loopfab reviews the revision in fresh sessions. Do not implement, approve, apply, or archive the change.
+- Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
 - Before handing the revision back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Feedback:
@@ -134,24 +163,76 @@ Issue:
 ${item.body}`
 }
 
-const reviewers = (item: WorkItem) => {
-    const context = `Independently review \`${directoryOf(item)}/\` as a Goldfish against the current OpenSpec specs and relevant source. Do not implement or modify the repository. Use Loopfab's report instructions rather than writing an upstream review artifact.
+const brainstorm = {
+    prompt: `Use \`${EGM_BRAINSTORM}\` for Goldfish Review & Synthesis of the confirmed working hypothesis.
 
-Issue:
+Loopfab has already dispatched the reviewers in fresh, isolated sessions. Do not write a second dispatch request or call native subagents. Use the validated reports and confirmed hypothesis supplied by Loopfab.
 
-${item.body}`
-
-    return [
-        {
-            id: 'behavior',
-            prompt: `${context}\n\nRead \`${EGM}/agents/design_critic.md\` and \`${EGM}/resources/document_standards/feature-spec-standard.md\`. Apply the persona in REVIEW mode to the draft as a whole, focusing on intended behavior, missing scenarios, and scope.`,
-        },
-        {
-            id: 'task-readiness',
-            prompt: `${context}\n\nRead \`${EGM}/agents/implementation_readiness.md\` and \`${EGM}/resources/document_standards/implementation-readiness-standard.md\`. Apply them to the OpenSpec artifacts, focusing on codebase fit, feasibility, task ordering, and verification.`,
-        },
-    ]
+When Loopfab returns the reports, synthesize them into the upstream concepts brief. Keep it private, outside the OpenSpec artifacts. Use the Loopfab interview to resolve or explicitly accept consequential objections and confirm alignment before carrying the settled decisions into the OpenSpec artifacts. Do not publish the brief.`,
+    reviewers: [
+        { id: 'design', persona: 'design_critic' },
+        { id: 'codebase-details', persona: 'codebase_details' },
+        { id: 'zoom-out', persona: 'zoom_out' },
+        { id: 'comprehension', persona: 'comprehension' },
+        { id: 'implementation-readiness', persona: 'implementation_readiness' },
+        { id: 'structural', persona: 'structural' },
+        { id: 'inventive-catalyst', persona: 'inventive_catalyst' },
+    ].map(({ id, persona }) => ({
+        id,
+        prompt: `Read \`${EGM}/agents/${persona}.md\` and apply it in BRAINSTORM mode.`,
+    })),
 }
+
+const reviewStages: readonly SpecReviewStage[] = [
+    {
+        name: 'Initial Zoom Out',
+        assignments: [{ id: 'initial-zoom-out', report: 'false-compromise' }, { id: 'inventive-catalyst' }],
+    },
+    {
+        name: 'Comprehension',
+        assignments: [
+            {
+                id: 'comprehension',
+                prompt: `Read \`${EGM}/agents/comprehension.md\` and review only the supplied draft at \`${REVIEW_TARGET}\`. Do not consult outside context or use a document standard.`,
+                workspace: 'draft',
+                report: 'comprehension',
+            },
+        ],
+    },
+    {
+        name: 'Critic',
+        assignments: [{ id: 'design-critic' }, { id: 'structural' }, { id: 'feature-style' }],
+    },
+    {
+        name: 'Intermediate Zoom Out',
+        assignments: [
+            {
+                id: 'intermediate-zoom-out',
+                priorReports: [
+                    'initial-zoom-out',
+                    'inventive-catalyst',
+                    'comprehension',
+                    'design-critic',
+                    'structural',
+                    'feature-style',
+                ],
+            },
+        ],
+    },
+    {
+        name: 'Implementation Readiness',
+        assignments: [{ id: 'implementation-readiness' }, { id: 'codebase-details' }, { id: 'implementation-style' }],
+    },
+]
+
+const review = (item: WorkItem) => ({
+    prompt: `You are the dedicated review orchestrator for the validated OpenSpec change in \`${directoryOf(item)}/\`. Read \`${EGM_REVIEW}\` and run it in \`uninterrupted\` mode. Use \`${REVIEW_TARGET}\` as TargetFile: Loopfab prepares this read-only temporary document from the OpenSpec artifacts and marks the implementation section with \`## ${IMPLEMENTATION_HEADING}\`. Use relevant current OpenSpec specs and repository source as baseline context where the skill permits it; do not ask the user for additional context.
+
+Follow the pinned skill for per-role instructions, document ranges and rubrics. Use the absolute installed paths under \`${EGM}\`. Request dispatch for exactly the current stage through the Loopfab protocol instead of spawning native children. Match each upstream reviewer to the corresponding assignment ID supplied by Loopfab. The host verifies every report and retains raw findings with their reviewer IDs; do not substitute your own findings. Keep temporary review material outside the candidate. Do not pause for approvals, revise the candidate, implement, or publish review artifacts.`,
+    implementationFile: 'tasks.md',
+    implementationHeading: IMPLEMENTATION_HEADING,
+    stages: reviewStages,
+})
 
 const repairPrompt = (item: WorkItem, found: readonly SpecProblem[]) =>
     `The OpenSpec change \`${item.id}\` failed its check:
@@ -169,14 +250,20 @@ Do not change any other file in the change folder, and do not archive the change
 
 export const makeOpenSpec = (): Layer.Layer<Spec> =>
     Layer.succeed(Spec, {
-        draft: (item) => ({ directory: directoryOf(item), prompt: draftPrompt(item), reviewers: reviewers(item) }),
+        draft: (item) => ({
+            directory: directoryOf(item),
+            prompt: draftPrompt(item),
+            brainstorm,
+            review: review(item),
+        }),
         revise: (item, feedback) => ({
             directory: directoryOf(item),
             prompt: revisionPrompt(item, feedback),
-            reviewers: reviewers(item),
+            brainstorm,
+            review: review(item),
         }),
         check: (item) =>
-            `openspec validate '${item.id}' --strict --json --no-interactive --no-color; printf '\\n\\036\\n'; openspec status --change '${item.id}' --json --no-color`,
+            `openspec validate '${item.id}' --strict --json --no-interactive --no-color; validated=$?; printf '\\n\\036\\n'; openspec status --change '${item.id}' --json --no-color; status=$?; printf '\\n\\036\\n'; find '/work/${directoryOf(item)}' -type f -print0 && [ "$status" -eq 0 ] && exit "$validated"`,
         problems,
         repairPrompt,
         implementation: (id) => ({

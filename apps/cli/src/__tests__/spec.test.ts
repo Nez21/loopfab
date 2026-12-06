@@ -16,7 +16,16 @@ const sandbox = makeSandboxFake().layer
 const question = { question: 'Which widget?', options: ['left', 'right'] }
 
 const outcomeOf = (input: SpecInput, disposition: object): SpecOutcome =>
-    ({ id: input.workItem.id, base: input.base, checks: [], reviews: [], ...disposition }) as unknown as SpecOutcome
+    ({
+        id: input.workItem.id,
+        base: input.base,
+        checks: [],
+        reviews: [],
+        finalReview: input.finalReview ?? false,
+        reviewCandidate: undefined,
+        reviewStages: [],
+        ...disposition,
+    }) as unknown as SpecOutcome
 
 const published = { _tag: 'published', branch: 'loopfab/spec/fix-widget', commit: 'c'.repeat(40) }
 
@@ -112,8 +121,9 @@ describe('interviewSpec', () => {
                 return Effect.succeed(['left'])
             }
 
-            const ran = yield* interviewSpec(request, station, Option.some(ask))
+            const ran = yield* interviewSpec({ ...request, finalReview: true }, station, Option.some(ask))
 
+            expect(inputs.map(({ finalReview }) => finalReview)).toEqual([true, true])
             expect(exitCode(ran.result)).toBe(0)
             expect(asked).toEqual([[question]])
             expect(inputs.map((input) => input.answers)).toEqual([
@@ -145,6 +155,9 @@ describe('describeSpecOutcome', () => {
             base: 'b',
             problems: [{ message: 'a' }, { message: 'b' }],
             reviews: [],
+            finalReview: false,
+            reviewCandidate: undefined,
+            reviewStages: [],
             checks: [
                 {
                     _tag: 'exited',

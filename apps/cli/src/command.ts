@@ -14,7 +14,15 @@ import { DEFAULTS } from './settings.ts'
 import { interviewSpec } from './spec.ts'
 import type { SpecStation } from './spec.ts'
 import { showStatus } from './status.ts'
-import { describeSpecOutcome, exitCode, failureDetails, problemLines, questionLines, summary } from './summary.ts'
+import {
+    describeSpecOutcome,
+    exitCode,
+    failureDetails,
+    planningLines,
+    problemLines,
+    questionLines,
+    summary,
+} from './summary.ts'
 
 export interface Stations {
     readonly build: Build
@@ -162,6 +170,10 @@ export const makeCli = (stations: Stations) => {
                 'Rounds of questions the agent may ask',
                 DEFAULTS.maxQuestionRounds,
             ),
+            review: Flag.Boolean('review').pipe(
+                Flag.withDescription('Run the final EGM review after validation'),
+                Flag.withDefault(false),
+            ),
             answers: Flag.String('answers').pipe(
                 Flag.withDescription('File with answers to the pending questions'),
                 Flag.optional,
@@ -169,7 +181,6 @@ export const makeCli = (stations: Stations) => {
         },
         Effect.fn(function* (flags) {
             const request = yield* agentRequest(flags)
-            const command = `loopfab spec ${flags.issue}`
             const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
             const ran = yield* interviewSpec(
                 {
@@ -177,12 +188,15 @@ export const makeCli = (stations: Stations) => {
                     checkTimeoutSeconds: flags.checkTimeout,
                     maxRepairs: flags.maxRepairs,
                     maxQuestionRounds: flags.maxQuestionRounds,
+                    ...(flags.review && { finalReview: true as const }),
                     answers,
                 },
                 stations.spec,
                 stations.ask,
             ).pipe(Effect.catchTag('Refused', endRefused))
             const { result } = ran
+            const selection = ran.finalReview ? ' --review' : ''
+            const command = `loopfab spec ${flags.issue}${selection}`
 
             if (result._tag === 'failed') {
                 yield* printAll(Console.error, [
@@ -199,6 +213,7 @@ export const makeCli = (stations: Stations) => {
             switch (outcome._tag) {
                 case 'questions': {
                     yield* printAll(Console.log, [
+                        ...planningLines(outcome.planning),
                         ...questionLines(outcome.questions),
                         `answer: write the answers to a file and run \`${command} --answers <file>\``,
                     ])
@@ -212,6 +227,13 @@ export const makeCli = (stations: Stations) => {
 
                 case 'quota': {
                     yield* Console.log(`paused: rerun \`${command}\` to continue`)
+                    break
+                }
+
+                case 'planning-failed': {
+                    yield* Console.log(
+                        'Planning did not complete: confirm readiness and alignment, and check that every required Goldfish can return a report.',
+                    )
                     break
                 }
 

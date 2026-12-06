@@ -31,9 +31,9 @@ const status = (missing: readonly string[] = []) =>
         isPlanningComplete: missing.length === 0,
     })
 
-const output = (validateText: string, statusText: string, exitCode = 0) => ({
+const output = (validateText: string, statusText: string, exitCode = 0, paths: readonly string[] = []) => ({
     exitCode,
-    stdout: `${validateText}\n\u{1E}\n${statusText}\n`,
+    stdout: `${validateText}\n\u{1E}\n${statusText}\n\u{1E}\n${paths.map((path) => `${path}\0`).join('')}`,
     stderr: '',
 })
 
@@ -44,8 +44,21 @@ const check = (stdout: ReturnType<typeof output>) =>
         return yield* spec.problems(item, stdout)
     }).pipe(Effect.provide(makeOpenSpec()))
 
+it.effect('rejects a private brief inside the change but not a schema-declared artifact', () =>
+    Effect.gen(function* () {
+        const root = '/work/openspec/changes/fix-widget'
+        const found = yield* check(output(validate(true), status(), 0, [`${root}/proposal.md`, `${root}/brief.md`]))
+        expect(found).toEqual([
+            {
+                path: 'openspec/changes/fix-widget/brief.md',
+                message: 'not an artifact declared by the OpenSpec schema',
+            },
+        ])
+    }),
+)
+
 describe('OpenSpec drafts', () => {
-    it.effect('maps Elephant planning to the native change and assigns the upstream Goldfish lenses', () =>
+    it.effect('maps Elephant planning to the native change and applies the brainstorming decision rule', () =>
         Effect.gen(function* () {
             const spec = yield* Spec
             const draft = spec.draft(item)
@@ -56,17 +69,17 @@ describe('OpenSpec drafts', () => {
             expect(draft.prompt).toContain('/opt/loopfab/egm/skills/egm-draft/SKILL.md')
             expect(draft.prompt).toContain('Write only under `openspec/changes/fix-widget/`')
             expect(draft.prompt).toContain('Make the widget blue.')
-            expect(draft.reviewers).toEqual([
-                { id: 'behavior', prompt: expect.stringContaining('feature-spec-standard.md') },
-                { id: 'task-readiness', prompt: expect.stringContaining('implementation-readiness-standard.md') },
-            ])
-            expect(spec.check(item)).toBe(
-                String.raw`openspec validate 'fix-widget' --strict --json --no-interactive --no-color; printf '\n\036\n'; openspec status --change 'fix-widget' --json --no-color`,
-            )
+            expect(draft.prompt).toContain('Draft directly if the problem, in/out scope, observable behavior')
+            expect(draft.prompt).toContain('Brainstorm only when a missing answer or competing option')
+            expect(draft.prompt).toContain('/opt/loopfab/egm/skills/egm-brainstorm/SKILL.md')
+            expect(draft.prompt).toContain('explicit readiness on an anchored hypothesis')
+            expect(draft.prompt).toContain('explicit alignment on the synthesized brief')
+            expect(draft.prompt).toContain('Reopen only if new evidence changes the direction')
+            expect(draft.prompt).toContain('Exhausting the interview budget is not approval')
         }).pipe(Effect.provide(makeOpenSpec())),
     )
 
-    it.effect('revises the change in place from feedback with the same reviewers', () =>
+    it.effect('revises the change in place with the same brainstorming and review support', () =>
         Effect.gen(function* () {
             const spec = yield* Spec
             const revision = spec.revise(item, 'The check `pnpm test` exited with code 1.')
@@ -77,7 +90,93 @@ describe('OpenSpec drafts', () => {
             expect(revision.prompt).toContain('Make the widget blue.')
             expect(revision.prompt).toContain('/opt/loopfab/egm/skills/egm-resolve/SKILL.md')
             expect(revision.prompt).toContain('Do not implement, approve, apply, or archive the change.')
-            expect(revision.reviewers).toEqual(spec.draft(item).reviewers)
+            const draft = spec.draft(item)
+            expect(revision.prompt).toContain('Brainstorm only when a missing answer or competing option')
+            expect(revision.prompt).toContain('explicit alignment on the synthesized brief')
+            expect(revision.brainstorm).toEqual(draft.brainstorm)
+            expect(revision.review).toEqual(draft.review)
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+
+    it.effect('wraps upstream brainstorm synthesis and keeps reviewer instructions fresh and hypothesis-free', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+            const { brainstorm } = spec.draft(item)
+
+            expect(brainstorm?.prompt).toContain('/opt/loopfab/egm/skills/egm-brainstorm/SKILL.md')
+            expect(brainstorm?.prompt).toContain('fresh, isolated sessions')
+            expect(brainstorm?.prompt).toContain('Do not write a second dispatch request or call native subagents')
+            expect(brainstorm?.prompt).toContain('confirmed hypothesis supplied by Loopfab')
+            expect(brainstorm?.prompt).toContain('synthesize them into the upstream concepts brief')
+            expect(brainstorm?.prompt).toContain('Keep it private, outside the OpenSpec artifacts')
+            expect(brainstorm?.prompt).toContain('confirm alignment before carrying the settled decisions')
+            expect(brainstorm?.reviewers).toEqual(
+                [
+                    ['design', 'design_critic'],
+                    ['codebase-details', 'codebase_details'],
+                    ['zoom-out', 'zoom_out'],
+                    ['comprehension', 'comprehension'],
+                    ['implementation-readiness', 'implementation_readiness'],
+                    ['structural', 'structural'],
+                    ['inventive-catalyst', 'inventive_catalyst'],
+                ].map(([id, persona]) => ({
+                    id,
+                    prompt: `Read \`/opt/loopfab/egm/agents/${persona}.md\` and apply it in BRAINSTORM mode.`,
+                })),
+            )
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+
+    it.effect('wraps uninterrupted upstream review and declares only the fixed stage boundaries', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+            const { review } = spec.draft(item)
+            const plan = review?.stages ?? []
+            const assignments = plan.flatMap((stage) => stage.assignments)
+            const ids = assignments.map(({ id }) => id)
+
+            expect(review?.prompt).toContain('/opt/loopfab/egm/skills/egm-review/SKILL.md')
+            expect(review?.prompt).toContain('`uninterrupted` mode')
+            expect(review?.prompt).toContain('`/tmp/loopfab-review-input/target.md` as TargetFile')
+            expect(review?.prompt).toContain('`## Detailed Implementation Plan`')
+            expect(review?.prompt).toContain(
+                'Request dispatch for exactly the current stage through the Loopfab protocol',
+            )
+            expect(review?.prompt).toContain('instead of spawning native children')
+            expect(review?.prompt).toContain('Do not pause for approvals, revise the candidate, implement, or publish')
+            expect(review?.implementationFile).toBe('tasks.md')
+            expect(review?.implementationHeading).toBe('Detailed Implementation Plan')
+            expect(plan.map(({ name, assignments }) => [name, assignments.map(({ id }) => id)])).toEqual([
+                ['Initial Zoom Out', ['initial-zoom-out', 'inventive-catalyst']],
+                ['Comprehension', ['comprehension']],
+                ['Critic', ['design-critic', 'structural', 'feature-style']],
+                ['Intermediate Zoom Out', ['intermediate-zoom-out']],
+                ['Implementation Readiness', ['implementation-readiness', 'codebase-details', 'implementation-style']],
+            ])
+            expect(new Set(ids).size).toBe(10)
+            expect(ids.every((id) => /^[a-z-]{1,25}$/.test(id))).toBe(true)
+
+            const fixedPrompts = assignments.filter(({ prompt }) => prompt !== undefined)
+            expect(fixedPrompts.map(({ id }) => id)).toEqual(['comprehension'])
+            const comprehensionPrompt = fixedPrompts[0]?.prompt
+            expect(comprehensionPrompt).toContain('/opt/loopfab/egm/agents/comprehension.md')
+            expect(comprehensionPrompt).toContain(
+                'review only the supplied draft at `/tmp/loopfab-review-input/target.md`',
+            )
+            expect(comprehensionPrompt).toContain('Do not consult outside context or use a document standard')
+            expect(comprehensionPrompt).not.toContain(item.body)
+            expect(assignments.filter(({ workspace }) => workspace === 'draft').map(({ id }) => id)).toEqual([
+                'comprehension',
+            ])
+            const reportKinds = assignments.flatMap(({ id, report }) => (report === undefined ? [] : [[id, report]]))
+            const reportInputs = assignments.flatMap(({ id, priorReports }) =>
+                priorReports === undefined ? [] : [[id, priorReports]],
+            )
+            expect(reportKinds).toEqual([
+                ['initial-zoom-out', 'false-compromise'],
+                ['comprehension', 'comprehension'],
+            ])
+            expect(reportInputs).toEqual([['intermediate-zoom-out', ids.slice(0, 6)]])
         }).pipe(Effect.provide(makeOpenSpec())),
     )
 

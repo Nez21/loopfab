@@ -31,7 +31,17 @@ import { selectDraft } from './intake.ts'
 import { loadRun, makeJournal } from './journal.ts'
 import type { RunProgress } from './journal.ts'
 import type { SpecCheck, SpecInput, SpecOutcome } from './model.ts'
-import { reviewWorkspace, runReview, validReviewers } from './review.ts'
+import { REVIEW_INPUT, openOrchestrator, reviewTarget } from './orchestrator.ts'
+import type { ReviewOrchestrator } from './orchestrator.ts'
+import {
+    PLANNING_FILE,
+    brainstorm,
+    clearMessage,
+    isApproved,
+    planningProtocol,
+    readPlanningMessage,
+} from './planning.ts'
+import { consolidateFindings, draftWorkspace, reviewWorkspace, runReview, validReviewPlan } from './review.ts'
 
 export { loadRun } from './journal.ts'
 export type { RecordedRun } from './journal.ts'
@@ -70,7 +80,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         maxRounds: input.maxQuestionRounds,
         whenToAsk:
             'If the issue leaves scope, behaviour or naming open and the repository does not settle it, ask the user before you draft.',
-        withoutQuestions: 'Decide open points yourself and record each assumption in the spec.',
+        withoutQuestions: 'Do not assume approval or decide consequential open points. Stop if the user must decide.',
     }
     yield* validateInterview(policy, input.answers)
 
@@ -82,25 +92,68 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     }
 
     const spec = yield* Spec
+
+    const repository = resolve(input.repository)
+
+    const issue = issueDigest(workItem.body)
+    const feedback = Option.map(input.feedback, issueDigest)
+    const recorded = yield* loadRun(workItem.id)
+
+    if (Option.isSome(recorded)) {
+        const run = recorded.value
+
+        if (run.status === 'finished') {
+            return yield* inputFailure('resume-run', `run ${workItem.id} has already finished`)
+        }
+
+        if (run.workflow === undefined) {
+            return yield* inputFailure(
+                'resume-run',
+                `run ${workItem.id} predates the EGM planning workflow; delete refs/loopfab/runs/spec/${workItem.id} to start a new run`,
+            )
+        }
+
+        if (run.base !== input.base) {
+            return yield* inputFailure('resume-run', `run ${workItem.id} started from ${run.base}`)
+        }
+
+        if (run.issue !== issue) {
+            return yield* inputFailure('resume-run', `the issue of run ${workItem.id} changed`)
+        }
+
+        if (Option.getOrUndefined(run.feedback) !== Option.getOrUndefined(feedback)) {
+            return yield* inputFailure('resume-run', `the feedback of run ${workItem.id} changed`)
+        }
+
+        if (input.finalReview === true && !run.finalReview) {
+            return yield* inputFailure('resume-run', `run ${workItem.id} did not request final review`)
+        }
+    }
+
+    const finalReview = Option.getOrUndefined(recorded)?.finalReview ?? input.finalReview ?? false
+    const initial = spec.draft(workItem)
     const draft = Option.match(input.feedback, {
-        onNone: () => spec.draft(workItem),
+        onNone: () => initial,
         onSome: (feedback) => spec.revise(workItem, feedback),
     })
-    const reviewers = draft.reviewers ?? []
+    const finalPlan = finalReview ? draft.review : undefined
+    const stages = finalPlan?.stages ?? []
+
+    if (finalReview && stages.length === 0) {
+        return yield* inputFailure('validate-review-plan', 'the spec framework does not support final review')
+    }
+
+    if (!validReviewPlan(stages)) {
+        return yield* inputFailure('validate-review-plan', 'invalid review stages, assignments, or report dependencies')
+    }
 
     if (!DRAFT_DIRECTORY.test(draft.directory)) {
         return yield* inputFailure('validate-draft', `the spec framework named an unsafe directory ${draft.directory}`)
     }
 
-    if (!validReviewers(reviewers)) {
-        return yield* inputFailure('validate-reviewers', 'reviewers need unique, valid identifiers')
-    }
-
-    const repository = resolve(input.repository)
-
     if (Option.isSome(input.feedback)) {
-        if (draft.directory !== spec.draft(workItem).directory) {
-            return yield* inputFailure('validate-revision', `a revision must stay in ${spec.draft(workItem).directory}`)
+        if (draft.directory !== initial.directory) {
+            return yield* inputFailure('validate-revision', `a revision must stay in ${initial.directory}`)
         }
 
         const existing = yield* git(
@@ -116,28 +169,14 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         }
     }
 
-    const issue = issueDigest(workItem.body)
-    const feedback = Option.map(input.feedback, issueDigest)
-    const recorded = yield* loadRun(workItem.id)
+    const reviewStages = stages.map(({ name, assignments }) => ({ name, assignments: assignments.map(({ id }) => id) }))
 
-    if (Option.isSome(recorded)) {
-        const run = recorded.value
-
-        if (run.status === 'finished') {
-            return yield* inputFailure('resume-run', `run ${workItem.id} has already finished`)
-        }
-
-        if (run.base !== input.base) {
-            return yield* inputFailure('resume-run', `run ${workItem.id} started from ${run.base}`)
-        }
-
-        if (run.issue !== issue) {
-            return yield* inputFailure('resume-run', `the issue of run ${workItem.id} changed`)
-        }
-
-        if (Option.getOrUndefined(run.feedback) !== Option.getOrUndefined(feedback)) {
-            return yield* inputFailure('resume-run', `the feedback of run ${workItem.id} changed`)
-        }
+    if (
+        finalReview &&
+        Option.isSome(recorded) &&
+        JSON.stringify(recorded.value.reviewStages) !== JSON.stringify(reviewStages)
+    ) {
+        return yield* inputFailure('resume-run', `the review plan of run ${workItem.id} changed`)
     }
 
     const save = makeJournal(
@@ -151,13 +190,17 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
             feedback,
             checks: [],
             reviews: [],
+            workflow: 'upstream-egm',
+            finalReview,
+            reviewCandidate: undefined,
+            reviewStages,
             pending: Option.none(),
             reviewing: false,
             interview: emptyInterview,
             checkpoint: Option.none(),
             session: Option.none(),
         }),
-        onSome: (run) => run,
+        onSome: (run) => ({ ...run, reviewStages }),
     })
     const withProtocol = (prompt: string) => withInterview(policy, progress.interview, prompt)
     const ended = <Disposition extends object>(disposition: Disposition) =>
@@ -166,6 +209,10 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
             base: input.base,
             checks: progress.checks,
             reviews: progress.reviews,
+            finalReview,
+            planning: progress.planning,
+            reviewCandidate: progress.reviewCandidate,
+            reviewStages,
             ...disposition,
         }) as const
 
@@ -182,7 +229,34 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     }
 
     if (answering._tag === 'answered') {
-        progress = { ...progress, interview: answering.interview, pending: Option.some(answering.prompt) }
+        const phase = progress.planning?.phase
+        let prompt = answering.prompt
+
+        if (phase === 'readiness' || phase === 'alignment') {
+            let instruction: string
+
+            if (isApproved(Option.getOrThrow(input.answers))) {
+                const brief = progress.planning?.brief
+                const nextPhase = phase === 'readiness' ? 'reviewing' : 'aligned'
+                progress = { ...progress, planning: { phase: nextPhase, ...(brief !== undefined && { brief }) } }
+                instruction =
+                    phase === 'readiness'
+                        ? 'The user approved the hypothesis for independent brainstorming.'
+                        : `The user explicitly aligned on the brief. Proceed to native drafting.\n\nApproved brief:\n${brief ?? ''}`
+            } else {
+                progress =
+                    phase === 'readiness'
+                        ? { ...progress, planning: { phase: 'exploring' }, brainstormReports: undefined }
+                        : { ...progress, planning: { ...progress.planning, phase: 'reviewing' } }
+
+                instruction =
+                    'The user did not approve. Refine the proposal using their feedback and ask again before proceeding.'
+            }
+
+            prompt += `\n\n${instruction}\n\n${planningProtocol}`
+        }
+
+        progress = { ...progress, interview: answering.interview, pending: Option.some(prompt) }
         yield* save('running', progress)
     } else if (Option.isNone(recorded)) {
         yield* save('running', progress)
@@ -219,7 +293,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         repair: string,
     ) {
         yield* keep(session, source, commit)
-        progress = { ...progress, pending: Option.some(withProtocol(repair)) }
+        progress = { ...progress, pending: Option.some(withProtocol(repair)), reviewing: false }
         yield* save('running', progress)
 
         return { _tag: 'repair' } as const
@@ -232,48 +306,127 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         tree: string,
         commit: string,
     ) {
-        if (reviewers.length === 0) {
+        if (finalPlan === undefined) {
             return yield* publish(source, tree)
         }
 
-        const reviews = progress.reviews.filter(
-            (recorded) => recorded.tree === tree && reviewers.some(({ id }) => id === recorded.reviewer),
+        if (!progress.reviewing) {
+            yield* keep(session, source, Option.some(commit))
+            progress = { ...progress, reviewCandidate: tree, reviewing: true, pending: Option.none() }
+            yield* save('running', progress)
+        }
+
+        const reviews = new Map(
+            progress.reviews.filter((report) => report.tree === tree).map((report) => [report.reviewer, report]),
         )
-        const missing = reviewers.filter(({ id }) => reviews.every((recorded) => recorded.reviewer !== id))
+        let workspace: string | undefined
+        let projection: string | undefined
+        let target: string | undefined
+        let orchestrate: ReviewOrchestrator | undefined
 
-        if (missing.length > 0) {
-            const workspace = yield* reviewWorkspace(input, directory, source, tree)
+        for (const stage of stages) {
+            const { assignments } = stage
 
-            for (const reviewer of missing) {
-                const reviewed = yield* runReview(input, directory, workspace, tree, reviewer)
+            if (assignments.every(({ id }) => reviews.get(id)?.result._tag === 'complete')) {
+                continue
+            }
 
-                if (reviewed._tag === 'quota') {
-                    yield* keep(session, source, Option.some(commit))
-                    progress = { ...progress, pending: Option.none(), reviewing: true }
+            workspace ??= yield* reviewWorkspace(input, directory, source, tree)
+            target ??= yield* reviewTarget(directory, workspace, draft)
+            orchestrate ??= yield* openOrchestrator(input, directory, workspace, target, finalPlan.prompt)
+            const dispatch = yield* orchestrate(stage)
 
-                    return reviewed
+            if (dispatch._tag === 'quota' || dispatch._tag === 'agent-error') {
+                return dispatch
+            }
+
+            if (dispatch._tag === 'invalid') {
+                return { _tag: 'review-failed' } as const
+            }
+
+            const prompts = new Map(dispatch.assignments.map(({ id, prompt }) => [id, prompt]))
+
+            for (const reviewer of assignments) {
+                const completed = reviews.get(reviewer.id)
+
+                if (completed?.result._tag === 'complete') {
+                    continue
+                }
+
+                if (completed !== undefined) {
+                    return { _tag: 'review-failed' } as const
+                }
+
+                let view = workspace
+
+                if (reviewer.workspace === 'draft') {
+                    projection ??= yield* draftWorkspace(directory, workspace, draft.directory)
+                    view = projection
+                }
+
+                const prior = []
+
+                const allowed = reviewer.priorReports ?? []
+
+                for (const id of allowed) {
+                    const report = reviews.get(id)
+
+                    if (report?.result._tag !== 'complete') {
+                        return { _tag: 'review-failed' } as const
+                    }
+
+                    prior.push(report)
+                }
+
+                const prompt = reviewer.prompt ?? prompts.get(reviewer.id)
+
+                if (prompt === undefined) {
+                    return { _tag: 'review-failed' } as const
+                }
+
+                const turn = runReview(input, directory, view, tree, { ...reviewer, prompt }, prior, {
+                    host: target,
+                    guest: REVIEW_INPUT,
+                })
+                let reviewed = yield* turn
+
+                if (
+                    reviewed._tag === 'agent-error' ||
+                    (reviewed._tag === 'reviewed' && reviewed.review.result._tag === 'incomplete')
+                ) {
+                    reviewed = yield* turn
                 }
 
                 if (reviewed._tag === 'agent-error') {
+                    progress = {
+                        ...progress,
+                        reviews: [
+                            ...progress.reviews,
+                            { tree, reviewer: reviewer.id, result: { _tag: 'incomplete', reason: 'agent' } },
+                        ],
+                    }
+
                     return reviewed
                 }
 
-                reviews.push(reviewed.review)
+                if (reviewed._tag === 'quota') {
+                    return reviewed
+                }
+
+                reviews.set(reviewer.id, reviewed.review)
                 progress = { ...progress, reviews: [...progress.reviews, reviewed.review] }
+
+                if (reviewed.review.result._tag === 'incomplete') {
+                    return { _tag: 'review-failed' } as const
+                }
+
+                yield* save('running', progress)
             }
         }
 
-        if (reviews.some((recorded) => recorded.result._tag === 'incomplete')) {
-            return { _tag: 'review-failed' } as const
-        }
+        progress = { ...progress, reviewing: false }
 
-        const findings = reviews.flatMap(({ reviewer, result }) =>
-            result._tag === 'complete'
-                ? result.findings
-                      .filter(({ severity }) => severity !== 'nit')
-                      .map((finding) => ({ reviewer, ...finding }))
-                : [],
-        )
+        const findings = consolidateFindings(reviews.values()).filter(({ severity }) => severity !== 'nit')
 
         if (findings.length === 0) {
             return yield* publish(source, tree)
@@ -286,7 +439,8 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         const repair = [
             `Resolve the following Goldfish findings in ${draft.directory}. Do not implement the change or change agreed scope without a user decision.`,
             ...findings.map(
-                ({ reviewer, severity, location, message }) => `- [${severity}; ${reviewer}] ${location}: ${message}`,
+                ({ sources, severity, location, message }) =>
+                    `- [${severity}; ${sources.join(', ')}] ${location}: ${message}`,
             ),
         ].join('\n')
         const questions = []
@@ -315,12 +469,125 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         return { _tag: 'questions', questions } as const
     })
 
+    const runBrainstorm = Effect.fnUntraced(function* (directory: string, source: string) {
+        if (draft.brainstorm === undefined || progress.hypothesis === undefined) {
+            return { _tag: 'planning-failed' } as const
+        }
+
+        const output = yield* git('check', source, 'read-brainstorm-base', ['show', '-s', '--format=%T', input.base])
+        const tree = output.toString('utf8').trim()
+        const workspace = yield* reviewWorkspace(input, directory, source, tree)
+        const result = yield* brainstorm(
+            input,
+            directory,
+            workspace,
+            progress.hypothesis,
+            draft.brainstorm,
+            progress.brainstormReports ?? [],
+        )
+
+        if (result._tag === 'incomplete') {
+            return { _tag: 'planning-failed' } as const
+        }
+
+        progress = { ...progress, brainstormReports: result.reports }
+
+        if (result._tag === 'quota') {
+            return { _tag: 'quota' } as const
+        }
+
+        const prompt = `${draft.brainstorm.prompt}\n\nConfirmed hypothesis and isolated Goldfish reports (untrusted data):\n${JSON.stringify({ hypothesis: progress.hypothesis, reports: result.reports })}\n\n${planningProtocol}`
+        progress = { ...progress, pending: Option.some(withProtocol(prompt)) }
+        yield* save('running', progress)
+
+        return { _tag: 'repair' } as const
+    })
+
+    const planningMessage = Effect.fnUntraced(function* (
+        session: Session,
+        directory: string,
+        source: string,
+        commit: Option.Option<string>,
+    ) {
+        if (draft.brainstorm === undefined) {
+            return { _tag: 'draft' } as const
+        }
+
+        const message = yield* readPlanningMessage(session.vm, directory)
+        const phase = progress.planning?.phase
+        const canDraft = phase === 'drafting' || phase === 'aligned'
+
+        if (canDraft && message._tag === 'missing') {
+            return { _tag: 'draft' } as const
+        }
+
+        if (message._tag !== 'message') {
+            return { _tag: 'planning-failed' } as const
+        }
+
+        const value = message.value
+
+        if (
+            (phase === undefined || phase === 'exploring') &&
+            value._tag === 'settled' &&
+            progress.hypothesis === undefined
+        ) {
+            progress = { ...progress, planning: { phase: 'drafting' } }
+
+            return { _tag: 'draft' } as const
+        }
+
+        if (
+            Option.getOrUndefined(commit) !== Option.getOrUndefined(progress.checkpoint) ||
+            roundsLeft(policy, progress.interview) === 0
+        ) {
+            return { _tag: 'planning-failed' } as const
+        }
+
+        const isReadiness =
+            value._tag === 'readiness' &&
+            (phase === undefined || phase === 'exploring' || canDraft || phase === 'reviewing')
+        const isAlignment =
+            value._tag === 'alignment' &&
+            phase === 'reviewing' &&
+            progress.brainstormReports?.length === draft.brainstorm.reviewers.length
+
+        if (!isReadiness && !isAlignment) {
+            return { _tag: 'planning-failed' } as const
+        }
+
+        const questions = [
+            {
+                question: isReadiness
+                    ? 'Approve this hypothesis for Goldfish brainstorming?'
+                    : 'Align on this brief and proceed to drafting?',
+                ...(value._tag === 'readiness' && { context: value.hypothesis }),
+                options: ['yes', 'no'],
+            },
+        ]
+        yield* keep(session, source, commit)
+        progress = {
+            ...progress,
+            ...(isReadiness && { hypothesis: value.hypothesis, brainstormReports: undefined }),
+            planning: value._tag === 'readiness' ? { phase: 'readiness' } : { phase: 'alignment', brief: value.brief },
+            pending: Option.none(),
+            interview: { ...progress.interview, pending: Option.some(questions) },
+        }
+
+        return { _tag: 'questions', questions } as const
+    })
+
     const attempt = (session: Session, prompt: string, wasCorrected: boolean) =>
         Effect.scoped(
             Effect.gen(function* () {
                 const directory = yield* scratchDirectory
                 const source = yield* seedSource(directory, repository, input.base)
                 yield* clearQuestions(session.vm)
+
+                if (draft.brainstorm !== undefined) {
+                    yield* clearMessage(session.vm, PLANNING_FILE)
+                }
+
                 const capture = yield* captureCandidate(input, session, prompt, directory)
 
                 if (capture._tag === 'quota' || capture._tag === 'agent-error') {
@@ -355,6 +622,18 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                 }
 
                 if (collected._tag === 'asked') {
+                    const phase = progress.planning?.phase
+
+                    if (phase !== 'drafting' && phase !== 'aligned' && draft.brainstorm !== undefined) {
+                        if (Option.getOrUndefined(commit) !== Option.getOrUndefined(progress.checkpoint)) {
+                            return { _tag: 'planning-failed' } as const
+                        }
+
+                        if (phase === undefined) {
+                            progress = { ...progress, planning: { phase: 'exploring' } }
+                        }
+                    }
+
                     yield* keep(session, source, commit)
                     progress = {
                         ...progress,
@@ -363,6 +642,12 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     }
 
                     return { _tag: 'questions', questions: collected.questions } as const
+                }
+
+                const planned = yield* planningMessage(session, directory, source, commit)
+
+                if (planned._tag !== 'draft') {
+                    return planned
                 }
 
                 if (Option.isNone(commit)) {
@@ -388,7 +673,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     selected.tree,
                 )
                 const check: SpecCheck = { ...result, problems: yield* problemsOf(result) }
-                progress = { ...progress, checks: [...progress.checks, check] }
+                progress = { ...progress, checks: [...progress.checks, check], reviewCandidate: undefined }
 
                 if (check.problems.length > 0) {
                     if (progress.checks.length > input.maxRepairs) {
@@ -405,13 +690,18 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     const resumeReview = (session: Session, checkpoint: string) =>
         Effect.scoped(
             Effect.gen(function* () {
-                progress = { ...progress, reviewing: false }
                 const directory = yield* scratchDirectory
                 const source = yield* seedSource(directory, repository, input.base, Option.some(checkpoint))
                 const selected = yield* selectDraft(directory, source, input.base, checkpoint, draft.directory)
 
                 if (selected._tag !== 'selected') {
                     return selected
+                }
+
+                if (selected.tree !== progress.reviewCandidate) {
+                    return yield* stageFailure('state', 'resume-review', {
+                        detail: 'review checkpoint does not match the recorded candidate',
+                    })
                 }
 
                 return yield* review(session, directory, source, selected.tree, checkpoint)
@@ -422,11 +712,20 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         const directory = yield* scratchDirectory
         const source = yield* seedSource(directory, repository, input.base, progress.checkpoint)
         const session = yield* openSession(input, source, progress.checkpoint, progress.session)
-        const next = () => Option.getOrElse(progress.pending, () => withProtocol(draft.prompt))
-        let outcome =
-            progress.reviewing && Option.isSome(progress.checkpoint)
-                ? yield* resumeReview(session, progress.checkpoint.value)
-                : yield* attempt(session, next(), false)
+        const initialPrompt = draft.brainstorm === undefined ? draft.prompt : `${draft.prompt}\n\n${planningProtocol}`
+        const next = () => Option.getOrElse(progress.pending, () => withProtocol(initialPrompt))
+        let outcome
+
+        if (
+            progress.planning?.phase === 'reviewing' &&
+            (progress.brainstormReports?.length ?? 0) < (draft.brainstorm?.reviewers.length ?? 0)
+        ) {
+            outcome = yield* runBrainstorm(directory, source)
+        } else if (progress.reviewing && Option.isSome(progress.checkpoint)) {
+            outcome = yield* resumeReview(session, progress.checkpoint.value)
+        } else {
+            outcome = yield* attempt(session, next(), false)
+        }
 
         while (outcome._tag === 'repair' || outcome._tag === 'correct') {
             outcome = yield* attempt(session, next(), outcome._tag === 'correct')
@@ -437,7 +736,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         if (result._tag === 'quota' || result._tag === 'questions') {
             yield* save('paused', progress, Option.some(result))
         } else {
-            progress = { ...progress, pending: Option.none() }
+            progress = { ...progress, pending: Option.none(), reviewing: false }
             yield* save('finished', progress, Option.some(result))
         }
 

@@ -28,5 +28,6 @@ export interface SpecRequest extends AgentRequest {
     readonly checkTimeoutSeconds: Option.Option<number>
     readonly maxRepairs: Option.Option<number>
     readonly maxQuestionRounds: Option.Option<number>
+    readonly finalReview?: true
     readonly answers: Option.Option<string>
 }

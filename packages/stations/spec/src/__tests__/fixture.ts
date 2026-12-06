@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { CANDIDATE_REF, QUESTIONS_FILE } from '@loopfab/attempt'
-import { AgentError, Quota, Spec } from '@loopfab/contracts'
-import type { SpecDraft } from '@loopfab/contracts'
+import { Agent, AgentError, Quota, Spec } from '@loopfab/contracts'
+import type { SpecDraft, SpecReviewAssignment, SpecReviewStage } from '@loopfab/contracts'
 import { makeAgentFake, makeSpecFake } from '@loopfab/contracts/testing'
 import { CommandTimeout, CreateFailed, Sandbox, WORK } from '@loopfab/sandbox'
 import type { ExecResult } from '@loopfab/sandbox'
@@ -37,6 +37,7 @@ export interface Turn {
     readonly files?: Readonly<Record<string, string>>
     readonly symlinks?: Readonly<Record<string, string>>
     readonly questions?: string
+    readonly planning?: string
     readonly fail?: 'quota' | 'agent'
 }
 
@@ -54,10 +55,12 @@ export function specFixture(
     options: {
         readonly checks?: readonly string[]
         readonly baseFiles?: Readonly<Record<string, string>>
+        readonly brainstorm?: SpecDraft['brainstorm']
         readonly review?: {
             readonly turns: readonly ReviewTurn[]
-            readonly reviewers: NonNullable<SpecDraft['reviewers']>
-            readonly unavailable?: boolean
+            readonly reviewers?: readonly SpecReviewAssignment[]
+            readonly full?: readonly SpecReviewStage[]
+            readonly unavailable?: boolean | number
         }
     } = {},
 ) {
@@ -117,10 +120,20 @@ export function specFixture(
     }
     const prompts: string[] = []
     const restored: unknown[] = []
-    const reviewed: { prompt: string; snapshot: string; contents: string; writable: boolean }[] = []
+    const reviewed: {
+        prompt: string
+        snapshot: string
+        contents: string
+        writable: boolean
+        hasBaseline: boolean
+        prior: string | undefined
+    }[] = []
     const reviewerRestores: unknown[] = []
     const reports = new Map<string, string>()
+    const messages = new Map<string, string>()
+    const dispatchStages: string[] = []
     let checkIndex = 0
+    let reviewStarts = 0
 
     const fake = makeSandboxFake({
         scripts: [
@@ -153,7 +166,9 @@ export function specFixture(
     const sandbox = Layer.succeed(Sandbox, {
         ...fake.service,
         create: (spec) =>
-            review?.unavailable === true && spec.label.startsWith('review-')
+            spec.label.startsWith('review-') &&
+            spec.label !== 'review-orchestrator' &&
+            (review?.unavailable === true || review?.unavailable === ++reviewStarts)
                 ? Effect.fail(new CreateFailed({ vm: spec.label, message: 'no capacity' }))
                 : fake.service.create(spec).pipe(
                       Effect.map((vm) => ({
@@ -183,6 +198,19 @@ export function specFixture(
                           },
                           listDirectory: (path) => {
                               const report = reports.get(vm.name)
+                              const message = messages.get(vm.name)
+
+                              if (path === '/tmp' && message !== undefined) {
+                                  return Effect.succeed([
+                                      {
+                                          name: vm.name.includes('orchestrator')
+                                              ? 'loopfab-dispatch.json'
+                                              : 'loopfab-planning.json',
+                                          size: Buffer.byteLength(message),
+                                          kind: 'file' as const,
+                                      },
+                                  ])
+                              }
 
                               if (path === '/tmp' && report !== undefined) {
                                   return Effect.succeed([
@@ -218,6 +246,14 @@ export function specFixture(
                           },
                           readFile: (path) => {
                               const report = reports.get(vm.name)
+                              const message = messages.get(vm.name)
+
+                              if (
+                                  message !== undefined &&
+                                  (path === '/tmp/loopfab-dispatch.json' || path === '/tmp/loopfab-planning.json')
+                              ) {
+                                  return Stream.make(encoder.encode(message))
+                              }
 
                               if (path === '/tmp/loopfab-review.json' && report !== undefined) {
                                   return Stream.make(encoder.encode(report))
@@ -277,23 +313,63 @@ export function specFixture(
         bindAgent: (vm) => {
             const mount = vm.mounts.find(({ guest }) => guest === WORK)
 
+            if (vm.name.includes('orchestrator')) {
+                return makeAgentFake((prompt) =>
+                    Effect.sync(() => {
+                        const ids =
+                            /using exactly these IDs in order: ([a-z0-9, -]+)\./.exec(prompt)?.[1]?.split(', ') ?? []
+                        dispatchStages.push(ids.join(','))
+                        messages.set(
+                            vm.name,
+                            JSON.stringify({ assignments: ids.map((id) => ({ id, prompt: `Dispatched ${id}` })) }),
+                        )
+                    }),
+                )
+            }
+
             if (mount === undefined) {
-                return agent
+                return Layer.effect(
+                    Agent,
+                    Effect.map(Agent, (service) => ({
+                        ...service,
+                        run: (prompt) => {
+                            const message = turns[prompts.length]?.planning
+
+                            if (message === undefined) {
+                                messages.delete(vm.name)
+                            } else {
+                                messages.set(vm.name, message)
+                            }
+
+                            return service.run(prompt)
+                        },
+                    })),
+                ).pipe(Layer.provide(agent))
             }
 
             return makeAgentFake(
                 (prompt) =>
                     Effect.gen(function* () {
                         const turn = review?.turns[reviewed.length]
-                        const snapshot = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], {
-                            cwd: mount.host,
-                            encoding: 'utf8',
-                        }).trim()
+                        const snapshot = readFileSync(join(mount.host, '.git/HEAD'), 'utf8').startsWith('ref:')
+                            ? ''
+                            : execFileSync('git', ['rev-parse', 'HEAD^{tree}'], {
+                                  cwd: mount.host,
+                                  encoding: 'utf8',
+                              }).trim()
+                        const prior = vm.mounts.find(({ guest }) => guest === '/tmp/loopfab-prior-reports')
                         reviewed.push({
                             prompt,
                             snapshot,
-                            contents: readFileSync(join(mount.host, 'specs/fixture/spec.md'), 'utf8'),
+                            contents: existsSync(join(mount.host, 'specs/fixture/spec.md'))
+                                ? readFileSync(join(mount.host, 'specs/fixture/spec.md'), 'utf8')
+                                : '',
                             writable: mount.writable,
+                            hasBaseline: existsSync(join(mount.host, 'base.txt')),
+                            prior:
+                                prior === undefined
+                                    ? undefined
+                                    : readFileSync(join(prior.host, 'reports.json'), 'utf8'),
                         })
 
                         if (turn?.fail === 'quota') {
@@ -316,20 +392,34 @@ export function specFixture(
         maxRepairs: 1,
         maxQuestionRounds: 2,
         answers: Option.none(),
+        ...(review?.reviewers !== undefined && { finalReview: true }),
         feedback: Option.none(),
     }
 
+    const stages =
+        review?.full ?? (review?.reviewers === undefined ? [] : [{ name: 'Review', assignments: review.reviewers }])
     const problems = makeSpecFake((_item, stdout) =>
         Effect.succeed(stdout === 'ok' ? [] : stdout.split(',').map((message) => ({ message }))),
     )
     const policy =
-        review === undefined
+        review === undefined && options.brainstorm === undefined
             ? problems
             : Layer.effect(
                   Spec,
                   Effect.map(Spec, (spec) => ({
                       ...spec,
-                      draft: (item) => ({ ...spec.draft(item), reviewers: review.reviewers }),
+                      draft: (item) => ({
+                          ...spec.draft(item),
+                          brainstorm: options.brainstorm,
+                          ...(stages.length > 0 && {
+                              review: {
+                                  prompt: 'Orchestrate',
+                                  stages,
+                                  implementationFile: 'spec.md',
+                                  implementationHeading: 'Detailed Implementation Plan',
+                              },
+                          }),
+                      }),
                   })),
               ).pipe(Layer.provide(problems))
 
@@ -341,6 +431,7 @@ export function specFixture(
         prompts,
         restored,
         reviewed,
+        dispatchStages,
         reviewerRestores,
         events: fake.events,
         layer: Layer.merge(sandbox, policy),
