@@ -72,3 +72,4 @@ Do not do any of the following without explicit approval:
 - Do not edit `README.md` without explicit user approval. Keep changelog entries and requirements out of the README.
 - Add an entry under `## Unreleased` in `CHANGELOG.md` only for user-facing features or bug fixes. Keep internal changes out of the changelog and put requirements in OpenSpec.
 - Commits follow Conventional Commits with a required scope: the package folder name, or `repo`, `ci`, `deps`.
+- Commit on your own once a piece of work is verified (`pnpm check` passes and any OpenSpec change is archived): one commit per change, without asking first. Do not amend, rewrite or push history unless asked.
