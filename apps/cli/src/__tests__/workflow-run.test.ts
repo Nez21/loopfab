@@ -315,7 +315,7 @@ describe('runWorkflow', () => {
             expect(result).toMatchObject({
                 _tag: 'ended',
                 end: 'stop',
-                note: 'step revise has no published spec and build feedback',
+                note: 'step revise has no published spec and feedback',
             })
             expect(fake.specInputs).toHaveLength(0)
         }).pipe(Effect.provide(sandbox)),
@@ -402,6 +402,126 @@ describe('workflow status and exit codes', () => {
 
         expect(describeStepRun({ step: 'build', stage: 'build', outcome })).toBe(
             'step build (build): gate-changed: package.json',
+        )
+    })
+})
+
+const REVIEWED =
+    'version: 1\nworkflows:\n  reviewed:\n    start: spec\n    steps:\n' +
+    '      spec: { stage: spec, on: { published: approve, no-changes: approve } }\n' +
+    '      approve: { gate: approval, on: { approved: build, rejected: revise } }\n' +
+    '      revise: { stage: spec, feedback: true, on: { published: approve } }\n' +
+    '      build: { stage: build, on: { published: done } }\n'
+
+function reviewedFixture(context: Parameters<typeof repositoryFixture>[0], text = REVIEWED) {
+    const fixture = workflowFixture(context, 'reviewed')
+    write(fixture.repository, '.loopfab/config.yaml', text)
+    fixture.git('add', '.loopfab')
+    fixture.git('commit', '-m', 'config')
+
+    return fixture
+}
+
+const replies =
+    (...answers: string[]): Ask =>
+    () =>
+        Effect.succeed([answers.shift() ?? ''])
+
+describe('approval gates', () => {
+    it.effect('waits for approval and builds the approved spec on rerun', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = reviewedFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(request, fake.stations, none)).toEqual({
+                _tag: 'awaiting-approval',
+                step: 'approve',
+                branch: 'loopfab/spec/fix-widget',
+                commit: SPEC_COMMIT(1),
+            })
+            expect(record()).toMatchObject({ steps: [{ step: 'spec' }, { step: 'approve', stage: 'approval' }] })
+            expect(yield* runAll({ ...request, answers: Option.some('  \n') }, fake.stations, none)).toMatchObject({
+                _tag: 'awaiting-approval',
+            })
+            expect(fake.buildInputs).toHaveLength(0)
+
+            const result = yield* runAll({ ...request, answers: Option.some('YES\n') }, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.specInputs).toHaveLength(1)
+            expect(fake.buildInputs[0]!.base).toBe(SPEC_COMMIT(1))
+            expect(record().steps.map((step: { outcome?: string }) => step.outcome)).toEqual([
+                'published',
+                'approved',
+                'published',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('revises the spec with the reasons of a rejection', (context) =>
+        Effect.gen(function* () {
+            const { request } = reviewedFixture(context)
+            const fake = stations((call) => specPublished(call), buildPublished)
+            const ask = replies('Name the widget right.', 'yes')
+
+            const result = yield* runAll(request, fake.stations, Option.some(ask))
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.specInputs).toHaveLength(2)
+            expect(Option.getOrThrow(fake.specInputs[1]!.feedback)).toBe(
+                `The reviewer rejected loopfab/spec/fix-widget at ${SPEC_COMMIT(1)}:\n\nName the widget right.`,
+            )
+            expect(fake.buildInputs[0]!.base).toBe(SPEC_COMMIT(2))
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('keeps gates out of the step budget', (context) =>
+        Effect.gen(function* () {
+            const { request } = reviewedFixture(
+                context,
+                REVIEWED.replace('start: spec', 'start: spec\n    maxSteps: 3'),
+            )
+            const fake = stations((call) => specPublished(call), buildPublished)
+
+            const result = yield* runAll(request, fake.stations, Option.some(replies('Not yet.', 'yes')))
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.specInputs).toHaveLength(2)
+            expect(fake.buildInputs).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops at a gate when nothing was published', (context) =>
+        Effect.gen(function* () {
+            const { request } = reviewedFixture(context)
+            const fake = stations({ _tag: 'no-changes' }, buildPublished)
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'stop',
+                note: 'step approve has nothing to approve',
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('shows a waiting gate in status', (context) =>
+        Effect.gen(function* () {
+            const { request, repository } = reviewedFixture(context)
+            yield* runAll(request, stations(specPublished(1), buildPublished, false).stations, none)
+
+            expect(yield* showStatus(repository, Option.none())).toEqual(['workflow\tfix-widget\tpaused\tat approve'])
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toContain(
+                `step 2: approve (approval) waiting for approval of loopfab/spec/fix-widget at ${SPEC_COMMIT(1)}`,
+            )
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it('exits 6 and describes a decision', () => {
+        const decision = { _tag: 'rejected', branch: 'loopfab/spec/a', commit: 'c' } as const
+
+        expect(workflowExitCode({ _tag: 'awaiting-approval', step: 'approve', branch: 'b', commit: 'c' })).toBe(6)
+        expect(describeStepRun({ step: 'approve', stage: 'approval', outcome: decision })).toBe(
+            'step approve (approval): rejected loopfab/spec/a at c',
         )
     })
 })

@@ -82,6 +82,26 @@ describe('workflow config', () => {
             'workflows.w.steps.a.stage',
         ],
         [
+            'a gate route other than approved or rejected',
+            '  w:\n    start: a\n    steps:\n      a: { stage: spec, on: { published: g } }\n      g: { gate: approval, on: { published: done } }\n',
+            'workflows.w.steps.g.on.published: not an outcome of an approval gate',
+        ],
+        [
+            'feedback on a gate',
+            '  w:\n    start: a\n    steps:\n      a: { stage: spec, on: { published: g } }\n      g: { gate: approval, feedback: true }\n',
+            'workflows.w.steps.g',
+        ],
+        [
+            'a gate as the start step',
+            '  w:\n    start: g\n    steps:\n      g: { gate: approval, on: { approved: done } }\n',
+            'workflows.w.start: an approval gate needs an earlier step to approve',
+        ],
+        [
+            'an unknown gate',
+            '  w:\n    start: a\n    steps:\n      a: { stage: spec, on: { published: g } }\n      g: { gate: merge }\n',
+            'workflows.w.steps.g',
+        ],
+        [
             'a zero step budget',
             '  w:\n    start: a\n    maxSteps: 0\n    steps:\n      a: { stage: build }\n',
             'workflows.w.maxSteps',
@@ -89,6 +109,22 @@ describe('workflow config', () => {
     ])('refuses %s', ([, text, reason]) =>
         Effect.gen(function* () {
             expect(yield* reasonOf(config(text))).toContain(reason)
+        }),
+    )
+
+    it.effect('decodes an approval gate between steps', () =>
+        Effect.gen(function* () {
+            const decoded = yield* decodeConfig(
+                config(
+                    '  reviewed:\n    start: a\n    steps:\n      a: { stage: spec, on: { published: g } }\n' +
+                        '      g: { gate: approval, on: { approved: b, rejected: stop } }\n      b: { stage: build }\n',
+                ),
+            )
+
+            expect(workflowsOf(decoded)['reviewed']!.steps['g']).toEqual({
+                gate: 'approval',
+                on: { approved: 'b', rejected: 'stop' },
+            })
         }),
     )
 

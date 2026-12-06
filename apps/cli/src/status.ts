@@ -47,6 +47,10 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         sections.push(workflow.value.lines)
 
         for (const step of workflow.value.steps) {
+            if (step.stage === 'approval' || step.namespace === undefined) {
+                continue
+            }
+
             const shown = yield* STAGES[step.stage]
                 .show(id)
                 .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, step.namespace)))

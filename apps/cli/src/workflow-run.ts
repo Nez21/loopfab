@@ -32,8 +32,8 @@ import { buildSettings, specSettings } from './settings.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
-import { DEFAULT_MAX_STEPS, DONE, STOP, routeOf } from './workflow.ts'
-import type { Workflow, WorkflowStep } from './workflow.ts'
+import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, kindOf, routeOf } from './workflow.ts'
+import type { StageStep, Workflow } from './workflow.ts'
 
 export const WORKFLOW_NAMESPACE = 'workflow'
 const RECORD_FILE = 'workflow.json'
@@ -55,9 +55,10 @@ export interface WorkflowStations {
 
 const StepRecord = Schema.Struct({
     step: Schema.String,
-    stage: Schema.Literals(['spec', 'build']),
-    namespace: Schema.String,
+    stage: Schema.Literals(['spec', 'build', 'approval']),
+    namespace: Schema.optionalKey(Schema.String),
     outcome: Schema.optionalKey(Schema.String),
+    branch: Schema.optionalKey(Schema.String),
     commit: Schema.optionalKey(Schema.String),
 })
 
@@ -77,9 +78,16 @@ export type WorkflowRecord = typeof WorkflowRecord.Type
 export type StepRecord = typeof StepRecord.Type
 export type WorkflowEnd = typeof WorkflowEnd.Type
 
+interface Decision {
+    readonly _tag: 'approved' | 'rejected'
+    readonly branch: string
+    readonly commit: string
+}
+
 export type StepRun =
     | { readonly step: string; readonly stage: 'build'; readonly outcome: BuildOutcome }
     | { readonly step: string; readonly stage: 'spec'; readonly outcome: SpecOutcome }
+    | { readonly step: string; readonly stage: 'approval'; readonly outcome: Decision }
 
 export type WorkflowResult =
     | {
@@ -89,6 +97,7 @@ export type WorkflowResult =
           readonly note?: string
       }
     | { readonly _tag: 'paused'; readonly last: StepRun }
+    | { readonly _tag: 'awaiting-approval'; readonly step: string; readonly branch: string; readonly commit: string }
     | { readonly _tag: 'failed'; readonly step: string; readonly failure: StageFailure }
 
 const stateFailure = (operation: string) => (error: { readonly _tag: string; readonly detail?: string | undefined }) =>
@@ -121,6 +130,14 @@ const loadWorkflowRun = Effect.fnUntraced(function* (id: string) {
 
 const latestSpecCommit = (steps: readonly StepRecord[]) =>
     Option.fromNullishOr(steps.findLast((step) => step.stage === 'spec' && step.commit !== undefined)?.commit)
+
+const latestPublished = (id: string, steps: readonly StepRecord[]) =>
+    Option.fromNullishOr(steps.findLast((step) => step.stage !== 'approval' && step.commit !== undefined)).pipe(
+        Option.map((step) => ({
+            branch: branchOf(step.stage === 'spec' ? 'spec' : 'build', id),
+            commit: step.commit!,
+        })),
+    )
 
 const tail = (text: string) => {
     const bytes = Buffer.from(text, 'utf8')
@@ -260,7 +277,7 @@ const runSpecStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
     stations: WorkflowStations,
     record: WorkflowRecord,
-    step: WorkflowStep,
+    step: StageStep,
     namespace: string,
     answers: Option.Option<string>,
 ) {
@@ -296,7 +313,9 @@ type Next =
 
 const ending = (end: WorkflowEnd, note?: string): Next => ({ _tag: 'end', end, ...(note !== undefined && { note }) })
 
-const nextStep = (name: string, workflow: Workflow, record: WorkflowRecord): Next => {
+const stageRuns = (steps: readonly StepRecord[]) => steps.filter((step) => step.stage !== 'approval').length
+
+const nextStep = (name: string, id: string, workflow: Workflow, record: WorkflowRecord): Next => {
     const last = record.steps.at(-1)
     const target = last === undefined ? workflow.start : routeOf(workflow, last.step, last.outcome ?? '')
 
@@ -310,7 +329,14 @@ const nextStep = (name: string, workflow: Workflow, record: WorkflowRecord): Nex
         return ending('stop', `no step named ${target}`)
     }
 
-    if (record.steps.length >= (workflow.maxSteps ?? DEFAULT_MAX_STEPS)) {
+    if (isGate(definition)) {
+        return Option.match(latestPublished(id, record.steps), {
+            onNone: () => ending('stop', `step ${target} has nothing to approve`),
+            onSome: (subject) => ({ _tag: 'step', step: { step: target, stage: 'approval', ...subject } }),
+        })
+    }
+
+    if (stageRuns(record.steps) >= (workflow.maxSteps ?? DEFAULT_MAX_STEPS)) {
         return ending('budget-exhausted', `next step: ${target}`)
     }
 
@@ -318,7 +344,7 @@ const nextStep = (name: string, workflow: Workflow, record: WorkflowRecord): Nex
         definition.feedback === true &&
         (record.feedback === undefined || Option.isNone(latestSpecCommit(record.steps)))
     ) {
-        return ending('stop', `step ${target} has no published spec and build feedback`)
+        return ending('stop', `step ${target} has no published spec and feedback`)
     }
 
     return {
@@ -327,20 +353,50 @@ const nextStep = (name: string, workflow: Workflow, record: WorkflowRecord): Nex
     }
 }
 
-const completeStep = (record: WorkflowRecord, run: StepRun): WorkflowRecord => {
+const feedbackOf = (run: StepRun, reply: string): Option.Option<string> => {
+    if (run.stage === 'approval') {
+        return run.outcome._tag === 'rejected'
+            ? Option.some(`The reviewer rejected ${run.outcome.branch} at ${run.outcome.commit}:\n\n${reply}`)
+            : Option.none()
+    }
+
+    return run.stage === 'build' && run.outcome._tag !== 'published'
+        ? Option.some(buildFeedback(run.outcome))
+        : Option.none()
+}
+
+const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): WorkflowRecord => {
     const current = record.steps.at(-1)!
     const finished: StepRecord = {
         ...current,
         outcome: run.outcome._tag,
-        ...(run.outcome._tag === 'published' && { commit: run.outcome.commit }),
+        ...(run.stage !== 'approval' && run.outcome._tag === 'published' && { commit: run.outcome.commit }),
     }
+    const feedback = feedbackOf(run, reply)
 
     return {
         ...record,
-        ...(run.stage === 'build' && run.outcome._tag !== 'published' && { feedback: buildFeedback(run.outcome) }),
+        ...(Option.isSome(feedback) && { feedback: feedback.value }),
         steps: [...record.steps.slice(0, -1), finished],
     }
 }
+
+const APPROVE = 'yes'
+
+const decide = (reply: string): Option.Option<'approved' | 'rejected'> => {
+    const trimmed = reply.trim()
+
+    if (trimmed === '') {
+        return Option.none()
+    }
+
+    return Option.some(trimmed.toLowerCase() === APPROVE ? 'approved' : 'rejected')
+}
+
+const approvalQuestion = (branch: string, commit: string) => ({
+    question: `Approve ${branch} at ${commit}?`,
+    context: `Reply ${APPROVE} to approve, or give the reasons to reject.`,
+})
 
 export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     request: WorkflowRequest,
@@ -348,7 +404,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     ask: Option.Option<Ask<R>>,
 ) {
     const { prepared, workflow, recorded } = yield* prepareWorkflow(request)
-    const stages = new Set(Object.values(workflow.steps).map((step) => step.stage))
+    const stages = new Set(Object.values(workflow.steps).map((step) => kindOf(step)))
     const context: WorkflowContext = {
         request,
         prepared,
@@ -418,7 +474,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         const isResumed = pending !== undefined && pending.outcome === undefined
 
         if (!isResumed) {
-            const next = nextStep(context.name, workflow, record)
+            const next = nextStep(context.name, id, workflow, record)
 
             if (next._tag === 'end') {
                 return yield* end(next.end, Option.none(), next.note)
@@ -432,12 +488,47 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         const stageAnswers = isResumed ? answers : Option.none<string>()
         answers = Option.none()
 
+        if (isGate(definition)) {
+            const branch = current.branch!
+            const commit = current.commit!
+            const reply = yield* Option.match(stageAnswers, {
+                onSome: (text) => Effect.succeed(text),
+                onNone: () =>
+                    Option.match(ask, {
+                        onNone: () => Effect.succeed(''),
+                        onSome: (asking) =>
+                            asking([approvalQuestion(branch, commit)]).pipe(Effect.map((replies) => replies[0] ?? '')),
+                    }),
+            })
+            const decision = decide(reply)
+
+            if (Option.isNone(decision)) {
+                yield* save('paused', record)
+
+                return ended({ _tag: 'awaiting-approval', step: current.step, branch, commit })
+            }
+
+            const run: StepRun = {
+                step: current.step,
+                stage: 'approval',
+                outcome: { _tag: decision.value, branch, commit },
+            }
+            yield* save('running', completeStep(record, run, reply.trim()))
+            const target = routeOf(workflow, current.step, decision.value)
+
+            if (target === DONE || target === STOP) {
+                return yield* end(target === DONE ? 'done' : 'stop', Option.some(run))
+            }
+
+            continue
+        }
+
         const ran = yield* (
             current.stage === 'build'
-                ? runBuildStep(context, stations, record.steps, current.namespace).pipe(
+                ? runBuildStep(context, stations, record.steps, current.namespace!).pipe(
                       Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
                   )
-                : runSpecStep(context, stations, record, definition, current.namespace, stageAnswers).pipe(
+                : runSpecStep(context, stations, record, definition, current.namespace!, stageAnswers).pipe(
                       Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
                   )
         ).pipe(
@@ -491,6 +582,10 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
 })
 
 const describeStepRecord = (step: StepRecord) => {
+    if (step.stage === 'approval') {
+        return `${step.outcome ?? 'waiting for approval of'} ${step.branch} at ${step.commit}`
+    }
+
     if (step.outcome === undefined) {
         return 'in progress'
     }
@@ -510,7 +605,7 @@ export const showWorkflowRun = Effect.fnUntraced(function* (id: string) {
             `base: ${record.base}`,
             ...record.steps.map(
                 (step, index) =>
-                    `step ${index + 1}: ${step.step} (${step.stage}) ${describeStepRecord(step)}; history: git log refs/loopfab/runs/${step.namespace}/${id}`,
+                    `step ${index + 1}: ${step.step} (${step.stage}) ${describeStepRecord(step)}${step.namespace === undefined ? '' : `; history: git log refs/loopfab/runs/${step.namespace}/${id}`}`,
             ),
             ...(record.end === undefined ? [] : [`end: ${record.end}`]),
         ],

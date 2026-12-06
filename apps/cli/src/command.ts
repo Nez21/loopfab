@@ -136,7 +136,9 @@ const lastStep = (result: WorkflowResult) => {
             return result.last
         }
 
-        case 'failed': {
+        case 'failed':
+
+        case 'awaiting-approval': {
             return Option.none()
         }
     }
@@ -151,7 +153,7 @@ const stepDetails = (result: WorkflowResult, command: string): string[] => {
 
     const last = found.value
 
-    if (last.stage === 'build') {
+    if (last.stage !== 'spec') {
         return [describeStepRun(last)]
     }
 
@@ -364,6 +366,14 @@ export const makeCli = (stations: Stations) => {
                         yield* Console.log(`paused: ${rerun}`)
                     }
 
+                    break
+                }
+
+                case 'awaiting-approval': {
+                    yield* printAll(Console.log, [
+                        `step ${result.step} (approval): waiting for approval of ${result.branch} at ${result.commit}`,
+                        `approve: write \`yes\` to a file, or the reasons to reject, and run \`${command} --answers <file>\``,
+                    ])
                     break
                 }
 

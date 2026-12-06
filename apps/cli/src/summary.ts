@@ -166,8 +166,23 @@ export const formatAnswers = (questions: readonly SpecQuestion[], replies: reado
         .map((question, index) => `${index + 1}. ${question.question}\nAnswer: ${replies[index] ?? ''}`)
         .join('\n\n')
 
-export const describeStepRun = (run: StepRun): string =>
-    `step ${run.step} (${run.stage}): ${run.stage === 'build' ? describeOutcome(run.outcome) : describeSpecOutcome(run.outcome)}`
+const describeRun = (run: StepRun): string => {
+    switch (run.stage) {
+        case 'build': {
+            return describeOutcome(run.outcome)
+        }
+
+        case 'spec': {
+            return describeSpecOutcome(run.outcome)
+        }
+
+        case 'approval': {
+            return `${run.outcome._tag} ${run.outcome.branch} at ${run.outcome.commit}`
+        }
+    }
+}
+
+export const describeStepRun = (run: StepRun): string => `step ${run.step} (${run.stage}): ${describeRun(run)}`
 
 export const workflowExitCode = (result: WorkflowResult): number => {
     switch (result._tag) {
@@ -177,6 +192,10 @@ export const workflowExitCode = (result: WorkflowResult): number => {
 
         case 'paused': {
             return result.last.outcome._tag === 'questions' ? 5 : 3
+        }
+
+        case 'awaiting-approval': {
+            return 6
         }
 
         case 'ended': {

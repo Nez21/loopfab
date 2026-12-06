@@ -26,17 +26,32 @@ const BUILD_ROUTES: Record<Routable<BuildOutcome>, true> = {
     'branch-conflict': true,
 }
 
-const OUTCOMES = { spec: Object.keys(SPEC_ROUTES), build: Object.keys(BUILD_ROUTES) } as const
+const GATE_OUTCOMES = ['approved', 'rejected'] as const
+
+const OUTCOMES = {
+    spec: Object.keys(SPEC_ROUTES),
+    build: Object.keys(BUILD_ROUTES),
+    approval: GATE_OUTCOMES,
+} as const satisfies Record<string, readonly string[]>
 
 export const DONE = 'done'
 export const STOP = 'stop'
 export const DEFAULT_MAX_STEPS = 6
 
-const Step = Schema.Struct({
+const Routes = Schema.Record(Schema.String, Schema.String)
+
+const StageStep = Schema.Struct({
     stage: Schema.Literals(['spec', 'build']),
     feedback: Schema.optionalKey(Schema.Literal(true)),
-    on: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    on: Schema.optionalKey(Routes),
 })
+
+const GateStep = Schema.Struct({
+    gate: Schema.Literal('approval'),
+    on: Schema.optionalKey(Routes),
+})
+
+const Step = Schema.Union([StageStep, GateStep])
 
 export const Workflow = Schema.Struct({
     start: Schema.String,
@@ -46,6 +61,11 @@ export const Workflow = Schema.Struct({
 
 export type Workflow = typeof Workflow.Type
 export type WorkflowStep = typeof Step.Type
+export type StageStep = typeof StageStep.Type
+
+export const isGate = (step: WorkflowStep): step is typeof GateStep.Type => 'gate' in step
+
+export const kindOf = (step: WorkflowStep) => (isGate(step) ? step.gate : step.stage)
 
 export const Workflows = Schema.Record(Schema.String, Workflow)
 
@@ -69,7 +89,9 @@ const isName = Schema.is(WorkItemId)
 const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowStep): string[] => {
     const problems: string[] = []
 
-    if (step.feedback === true && step.stage !== 'spec') {
+    const kind = kindOf(step)
+
+    if (!isGate(step) && step.feedback === true && step.stage !== 'spec') {
         problems.push(`${path}.feedback: only spec steps take feedback`)
     }
 
@@ -80,8 +102,8 @@ const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowSt
 
         if (outcome === 'quota' || outcome === 'questions') {
             problems.push(`${route}: ${outcome} pauses the workflow and cannot be routed`)
-        } else if (!OUTCOMES[step.stage].includes(outcome)) {
-            problems.push(`${route}: not an outcome of the ${step.stage} stage`)
+        } else if (!(OUTCOMES[kind] as readonly string[]).includes(outcome)) {
+            problems.push(`${route}: not an outcome of ${isGate(step) ? 'an approval gate' : `the ${kind} stage`}`)
         }
 
         if (target !== DONE && target !== STOP && !names.has(target)) {
@@ -106,8 +128,12 @@ export const workflowProblems = (workflows: Readonly<Record<string, Workflow>>):
             problems.push(`${path}.steps: needs at least one step`)
         }
 
-        if (!names.has(workflow.start)) {
+        const start = workflow.steps[workflow.start]
+
+        if (start === undefined) {
             problems.push(`${path}.start: no step named ${workflow.start}`)
+        } else if (isGate(start)) {
+            problems.push(`${path}.start: an approval gate needs an earlier step to approve`)
         }
 
         for (const [stepName, step] of Object.entries(workflow.steps)) {
