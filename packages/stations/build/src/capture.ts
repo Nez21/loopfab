@@ -1,20 +1,74 @@
 import { join } from 'node:path'
 
 import { Agent } from '@loopfab/contracts'
-import { Sandbox, SOURCE, cloneWorkspace, commitWorkspace, exportBundle, stopGuestProcesses } from '@loopfab/sandbox'
-import { Context, Effect, Layer } from 'effect'
+import type { AgentSession } from '@loopfab/contracts'
+import {
+    Sandbox,
+    SOURCE,
+    WORK,
+    cloneWorkspace,
+    commitWorkspace,
+    exportBundle,
+    stopGuestProcesses,
+} from '@loopfab/sandbox'
+import type { Vm } from '@loopfab/sandbox'
+import { Context, Effect, Layer, Option } from 'effect'
 
-import { fromSandbox } from './failure.ts'
+import { buildFailure, fromSandbox } from './failure.ts'
 import { CANDIDATE_REF } from './git.ts'
 import type { BuildInput } from './model.ts'
 
-export const openSession = Effect.fnUntraced(function* (input: BuildInput, source: string) {
+const GUEST_GIT_ENV = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+
+const restoreGit = (vm: Vm, args: readonly string[]) =>
+    vm
+        .exec({
+            cmd: 'git',
+            args: ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-C', WORK, ...args],
+            env: GUEST_GIT_ENV,
+        })
+        .pipe(
+            Effect.mapError(fromSandbox('capture', 'restore-checkpoint')),
+            Effect.flatMap((result) =>
+                result.exitCode === 0
+                    ? Effect.void
+                    : Effect.fail(
+                          buildFailure('capture', 'restore-checkpoint', {
+                              exitCode: result.exitCode,
+                              detail: result.stderr,
+                          }),
+                      ),
+            ),
+        )
+
+export const openSession = Effect.fnUntraced(function* (
+    input: BuildInput,
+    source: string,
+    checkpoint: Option.Option<string>,
+    saved: Option.Option<AgentSession>,
+) {
     const sandbox = yield* Sandbox
     const vm = yield* sandbox
         .create({ ...input.agentVm, mounts: [{ host: source, guest: SOURCE }] })
         .pipe(Effect.mapError(fromSandbox('capture', 'create-vm')))
     yield* cloneWorkspace(vm, input.base).pipe(Effect.mapError(fromSandbox('capture', 'clone-workspace')))
+
+    if (Option.isSome(checkpoint)) {
+        yield* restoreGit(vm, ['read-tree', '-u', '--reset', checkpoint.value])
+        yield* restoreGit(vm, ['reset', '--quiet'])
+    }
+
     const agent = Context.get(yield* Layer.build(input.bindAgent(vm)), Agent)
+
+    if (Option.isSome(saved)) {
+        yield* agent
+            .restore(saved.value)
+            .pipe(
+                Effect.mapError((error) =>
+                    buildFailure('capture', 'restore-session', { exitCode: error.exitCode, detail: error.reason }),
+                ),
+            )
+    }
 
     return { vm, agent }
 })

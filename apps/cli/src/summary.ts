@@ -1,6 +1,8 @@
-import type { BuildOutcome } from '@loopfab/build'
+import type { BuildFailure, BuildOutcome } from '@loopfab/build'
 
-import type { RunResult } from './report.ts'
+export type RunResult =
+    | { readonly _tag: 'finished'; readonly outcome: BuildOutcome }
+    | { readonly _tag: 'failed'; readonly failure: BuildFailure }
 
 export const exitCode = (result: RunResult): number => {
     if (result._tag === 'failed') {
@@ -29,14 +31,23 @@ export const summary = (result: RunResult): string => {
         return `build failed during ${phase} (${operation})`
     }
 
-    const outcome = result.outcome
+    return describeOutcome(result.outcome)
+}
+
+export const failureDetails = (failure: BuildFailure): string[] => [
+    `build failed during ${failure.phase} (${failure.operation})`,
+    ...(failure.exitCode === undefined ? [] : [`exit code: ${failure.exitCode}`]),
+    ...(failure.detail === undefined ? [] : [failure.detail]),
+]
+
+export const describeOutcome = (outcome: BuildOutcome): string => {
     const repairs = 'check' in outcome ? outcome.checks.length - 1 : outcome.checks.length
     const suffix = repairs > 0 ? ` after ${repairs} ${repairs === 1 ? 'repair' : 'repairs'}` : ''
 
-    return `${describe(outcome)}${suffix}`
+    return `${disposition(outcome)}${suffix}`
 }
 
-const describe = (outcome: BuildOutcome) => {
+const disposition = (outcome: BuildOutcome) => {
     switch (outcome._tag) {
         case 'published': {
             return `published ${outcome.branch} at ${outcome.commit}`

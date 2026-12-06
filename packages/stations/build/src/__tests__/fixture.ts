@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { makeAgentFake } from '@loopfab/contracts/testing'
+import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Sandbox } from '@loopfab/sandbox'
 import type { Command, CommandTimeout, ExecResult } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
@@ -100,7 +100,7 @@ export function sandboxFixture(
             { argv: ['sh'], reply: {} },
         ],
     })
-    const layer = Layer.succeed(Sandbox, {
+    const sandbox = Layer.succeed(Sandbox, {
         ...fake.service,
         create: (spec) =>
             fake.service.create(spec).pipe(
@@ -122,5 +122,5 @@ export function sandboxFixture(
             ),
     })
 
-    return { layer, events: fake.events }
+    return { layer: Layer.merge(sandbox, makeRunStateFake()), sandbox, events: fake.events }
 }

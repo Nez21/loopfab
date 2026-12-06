@@ -35,7 +35,7 @@ export type BuildOutcome = BuildDisposition & {
 }
 
 export class BuildFailure extends Schema.TaggedError<BuildFailure>()('BuildFailure', {
-    phase: Schema.Literals(['input', 'scratch', 'capture', 'intake', 'check', 'publish']),
+    phase: Schema.Literals(['input', 'scratch', 'capture', 'intake', 'check', 'publish', 'state']),
     operation: Schema.String,
     exitCode: Schema.optionalKey(Schema.Int),
     detail: Schema.optionalKey(Schema.String),

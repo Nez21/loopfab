@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
@@ -59,22 +59,13 @@ describe('runIssue', () => {
                 },
             })
             expect(input?.agentVm.dns).toBeUndefined()
-            expect(ran.report).toBe(join(repository, '.git', 'loopfab', 'runs', 'fix-widget-19700101T000000Z'))
             expect(input?.maxRepairs).toBe(2)
-            expect(JSON.parse(readFileSync(join(ran.report, 'outcome.json'), 'utf8'))).toEqual({
-                _tag: 'published',
-                id: 'fix-widget',
-                base,
-                branch: 'loopfab/fix-widget',
-                commit: 'c'.repeat(40),
-                checks: [{ _tag: 'exited', exitCode: 0, stdoutTruncated: false, stderrTruncated: true }],
-            })
-            expect(readFileSync(join(ran.report, 'check-1.stdout'), 'utf8')).toBe('tests passed\n')
-            expect(readFileSync(join(ran.report, 'check-1.stderr'), 'utf8')).toBe('warning\n')
+            expect(ran).toMatchObject({ id: 'fix-widget', resumed: false, result: { _tag: 'finished' } })
+            expect(existsSync(join(repository, '.git', 'loopfab'))).toBe(false)
         }).pipe(Effect.provide(sandbox)),
     )
 
-    it.effect('numbers each check of a repaired run in the report', (context) =>
+    it.effect('passes the repair limit and summarizes a repaired run', (context) =>
         Effect.gen(function* () {
             const { request } = repositoryFixture(context)
             const failed = { ...exited, exitCode: 1, stdout: 'first\n', stderr: 'boom\n' }
@@ -86,11 +77,6 @@ describe('runIssue', () => {
             const ran = yield* runIssue({ ...request, maxRepairs: 1 }, fake.build)
 
             expect(fake.inputs[0]?.maxRepairs).toBe(1)
-            const outcome = JSON.parse(readFileSync(join(ran.report, 'outcome.json'), 'utf8'))
-            expect(outcome.checks.map((check: { exitCode: number }) => check.exitCode)).toEqual([1, 0])
-            expect(readFileSync(join(ran.report, 'check-1.stdout'), 'utf8')).toBe('first\n')
-            expect(readFileSync(join(ran.report, 'check-1.stderr'), 'utf8')).toBe('boom\n')
-            expect(readFileSync(join(ran.report, 'check-2.stdout'), 'utf8')).toBe('tests passed\n')
             expect(summary(ran.result)).toBe(`published loopfab/fix-widget at ${'c'.repeat(40)} after 1 repair`)
         }).pipe(Effect.provide(sandbox)),
     )
@@ -141,12 +127,6 @@ describe('runIssue', () => {
             const ran = yield* runIssue(request, fake.build)
 
             expect(ran.result).toEqual({ _tag: 'failed', failure })
-            expect(JSON.parse(readFileSync(join(ran.report, 'failure.json'), 'utf8'))).toEqual({
-                phase: 'intake',
-                operation: 'fetch-bundle',
-                exitCode: 128,
-                detail: 'bad',
-            })
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -180,7 +160,7 @@ describe('runIssue', () => {
             const ran = yield* runIssue({ ...request, issue: join(outside, 'anything.md') }, fake.build)
 
             expect(fake.inputs[0]?.workItem.id).toBe('from-frontmatter')
-            expect(JSON.parse(readFileSync(join(ran.report, 'outcome.json'), 'utf8'))).toMatchObject({ _tag: 'quota' })
+            expect(ran.result).toMatchObject({ _tag: 'finished', outcome: { _tag: 'quota' } })
         }).pipe(Effect.provide(sandbox)),
     )
 })

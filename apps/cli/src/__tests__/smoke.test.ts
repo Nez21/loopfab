@@ -1,6 +1,4 @@
 import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
@@ -11,7 +9,7 @@ const MAIN = fileURLToPath(new URL('../main.ts', import.meta.url))
 const isEnabled = process.env['LOOPFAB_CLI_SMOKE'] === '1'
 
 const loopfab = (cwd: string, args: readonly string[], env: Readonly<Record<string, string>> = {}) =>
-    spawnSync(process.execPath, [MAIN, 'run', ...args], {
+    spawnSync(process.execPath, [MAIN, ...args], {
         cwd,
         encoding: 'utf8',
         env: { ...process.env, ...env },
@@ -29,6 +27,19 @@ const dnsFlags = () => {
         ? ['--dns', dns, '--dns-allow-private']
         : ['--dns', dns]
 }
+
+const requireApi = () => {
+    const missing = ['LOOPFAB_MODEL', 'LOOPFAB_AGENT_IMAGE', 'OPENAI_API_KEY'].filter(
+        (name) => (process.env[name] ?? '') === '',
+    )
+
+    if (missing.length > 0) {
+        throw new Error(`Set ${missing.join(', ')} for the CLI smoke`)
+    }
+}
+
+const QUOTA_API = { OPENAI_API_KEY: 'not-a-real-key', LOOPFAB_MODEL: 'any' }
+const QUOTA_URL = ['--base-url', 'https://httpbin.org/status/429?x=']
 
 const fixture = (context: Parameters<typeof repositoryFixture>[0]) => {
     const repository = repositoryFixture(context)
@@ -50,29 +61,58 @@ test('answer', () => strictEqual(readFileSync('answer.txt', 'utf8').trim(), 'cor
 
 describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
     it('publishes one checked commit through the configured Responses API', (context) => {
-        const missing = ['LOOPFAB_MODEL', 'LOOPFAB_AGENT_IMAGE', 'OPENAI_API_KEY'].filter(
-            (name) => (process.env[name] ?? '') === '',
-        )
-
-        if (missing.length > 0) {
-            throw new Error(`Set ${missing.join(', ')} for the CLI smoke`)
-        }
-
+        requireApi()
         const { repository, git } = fixture(context)
-        const result = loopfab(repository, ['answer.md', '--check', 'node --test', ...dnsFlags()])
+        const result = loopfab(repository, ['run', 'answer.md', '--check', 'node --test', ...dnsFlags()])
 
         expect(result.stderr).toBe('')
         expect(result.status).toBe(0)
-        expect(result.stdout).toMatch(/^published loopfab\/answer at [0-9a-f]{40}\n/)
+        expect(result.stdout).toMatch(/^published loopfab\/answer at [0-9a-f]{40}\nshow: loopfab status answer\n$/)
         expect(git('show', 'loopfab/answer:answer.txt').trim()).toBe('correct')
         expect(git('rev-parse', 'loopfab/answer^')).toBe(git('rev-parse', 'HEAD'))
         expect(git('rev-list', '--count', 'HEAD..loopfab/answer')).toBe('1')
 
-        const runs = join(repository, '.git', 'loopfab', 'runs')
-        const [run] = readdirSync(runs)
-        const outcome = JSON.parse(readFileSync(join(runs, run ?? '', 'outcome.json'), 'utf8'))
-        expect(outcome._tag).toBe('published')
-        expect(outcome.checks.at(-1)).toMatchObject({ exitCode: 0 })
+        const progress = JSON.parse(git('show', 'refs/loopfab/runs/answer:files/progress.json'))
+        expect(progress.outcome._tag).toBe('published')
+        expect(loopfab(repository, ['status', 'answer']).stdout).toContain('status: finished\n')
+    }, 600_000)
+
+    it('repairs a failed check in the same session', (context) => {
+        requireApi()
+        const { repository, git } = fixture(context)
+        write(
+            repository,
+            'answer.md',
+            'Create `answer.txt` containing one lowercase word of your choice. If a check fails, follow its output.\n',
+        )
+        const check = `node -e "const word = require('node:fs').readFileSync('answer.txt', 'utf8').trim(); if (word !== 'mango') { console.error('answer.txt must contain exactly the word mango'); process.exit(1) }"`
+        const result = loopfab(repository, ['run', 'answer.md', '--check', check, ...dnsFlags()])
+
+        expect(result.stderr).toBe('')
+        expect(result.status).toBe(0)
+        expect(result.stdout).toMatch(/^published loopfab\/answer at [0-9a-f]{40} after [12] repairs?\n/)
+        expect(git('show', 'loopfab/answer:answer.txt').trim()).toBe('mango')
+    }, 900_000)
+
+    it('continues a quota-paused run', (context) => {
+        requireApi()
+        const { repository, git } = fixture(context)
+        const paused = loopfab(
+            repository,
+            ['run', 'answer.md', '--check', 'node --test', ...QUOTA_URL, ...dnsFlags()],
+            QUOTA_API,
+        )
+
+        expect(paused.status).toBe(3)
+        expect(paused.stdout).toContain('paused: rerun `loopfab run answer.md` to continue\n')
+        expect(loopfab(repository, ['status']).stdout).toBe('answer\tpaused\tquota\n')
+
+        const resumed = loopfab(repository, ['run', 'answer.md', '--check', 'node --test', ...dnsFlags()])
+
+        expect(resumed.stderr).toBe('')
+        expect(resumed.status).toBe(0)
+        expect(git('show', 'loopfab/answer:answer.txt').trim()).toBe('correct')
+        expect(loopfab(repository, ['run', 'answer.md', '--check', 'node --test']).status).toBe(2)
     }, 600_000)
 
     it('ends as quota when the API answers 429', (context) => {
@@ -85,8 +125,8 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         const { repository, git } = fixture(context)
         const result = loopfab(
             repository,
-            ['answer.md', '--check', 'node --test', '--base-url', 'https://httpbin.org/status/429?x=', ...dnsFlags()],
-            { OPENAI_API_KEY: 'not-a-real-key', LOOPFAB_MODEL: 'any' },
+            ['run', 'answer.md', '--check', 'node --test', ...QUOTA_URL, ...dnsFlags()],
+            QUOTA_API,
         )
 
         expect(result.status).toBe(3)

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
 
 import { buildFailure, fromNode } from './failure.ts'
 import type { BuildFailure } from './model.ts'
@@ -11,6 +11,7 @@ import type { BuildFailure } from './model.ts'
 export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 export const BASE_REF = 'refs/heads/base'
 export const CANDIDATE_REF = 'refs/heads/loopfab-candidate'
+const CHECKPOINT_REF = 'refs/heads/checkpoint'
 const HOST_GIT_LIMIT = 32 * 1024 * 1024
 const GIT_ENV = {
     PATH: process.env['PATH'],
@@ -132,7 +133,12 @@ export const fetchArgs = (source: string, refspec: string) => [
     refspec,
 ]
 
-export const seedSource = Effect.fnUntraced(function* (directory: string, repository: string, base: string) {
+export const seedSource = Effect.fnUntraced(function* (
+    directory: string,
+    repository: string,
+    base: string,
+    checkpoint: Option.Option<string> = Option.none(),
+) {
     const resolved = yield* git('input', repository, 'resolve-base', ['rev-parse', '--verify', base + '^{commit}'])
 
     if (resolved.toString('utf8').trim() !== base) {
@@ -143,6 +149,10 @@ export const seedSource = Effect.fnUntraced(function* (directory: string, reposi
     yield* initBare(directory, source, base)
     yield* git('scratch', source, 'seed-base', fetchArgs(repository, `${base}:${BASE_REF}`))
     yield* git('scratch', source, 'select-base', ['symbolic-ref', 'HEAD', BASE_REF])
+
+    if (Option.isSome(checkpoint)) {
+        yield* git('scratch', source, 'seed-checkpoint', fetchArgs(repository, `${checkpoint.value}:${CHECKPOINT_REF}`))
+    }
 
     return source
 })

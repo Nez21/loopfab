@@ -2,12 +2,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
-import { AgentError, Quota } from '@loopfab/contracts'
-import { makeAgentFake } from '@loopfab/contracts/testing'
+import { AgentError, Quota, RunState } from '@loopfab/contracts'
+import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { CommandTimeout } from '@loopfab/sandbox'
-import { Cause, Deferred, Effect, Fiber, Redacted } from 'effect'
+import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import { Cause, Deferred, Effect, Fiber, Layer, Option, Redacted } from 'effect'
 
-import { runBuild } from '../index.ts'
+import { loadRun, runBuild } from '../index.ts'
+import type { BuildInput, RecordedRun } from '../index.ts'
 
 import { fixture, sandboxFixture } from './fixture.ts'
 import type { GitFixture } from './fixture.ts'
@@ -473,5 +475,219 @@ describe('build repair', () => {
 
             expect(error).toMatchObject({ phase: 'input', operation: 'validate-repairs' })
         }),
+    )
+})
+
+const commitEmpty = (repository: GitFixture) => {
+    repository.git('commit', '--allow-empty', '--quiet', '-m', 'moved')
+
+    return repository.git('rev-parse', 'HEAD')
+}
+
+const progressOf = (run: RecordedRun) => ({
+    status: run.status,
+    pending: Option.getOrUndefined(run.pending),
+    checks: run.checks.map((check) => check._tag === 'exited' && check.exitCode),
+    outcome: Option.getOrUndefined(Option.map(run.outcome, (outcome) => outcome._tag)),
+    checkpoint: Option.getOrUndefined(run.checkpoint),
+    session: Option.isSome(run.session),
+})
+
+describe('run record', () => {
+    const failing = { ...passed, exitCode: 1, stdout: 'not yet\n', stderr: 'assertion failed\n' }
+    const session = { files: new Map([['sessions/rollout.jsonl', new TextEncoder().encode('conversation\n')]]) }
+
+    const recordFixture = (context: Parameters<typeof fixture>[0], results: readonly (typeof passed)[]) => {
+        const repository = fixture(context)
+        writeCommit(repository, 'candidate.txt', 'candidate\n')
+        const candidate = repository.bundle()
+        let checks = 0
+        const vm = sandboxFixture(repository.base, candidate, () =>
+            Effect.sync(() => results[Math.min(checks++, results.length - 1)] ?? passed),
+        )
+
+        return { repository, vm, candidate }
+    }
+
+    const scriptedAgent = (repository: GitFixture, turns: readonly ('ok' | 'quota')[]) => {
+        const prompts: string[] = []
+        const restored: unknown[] = []
+        const input = {
+            ...repository.input,
+            maxRepairs: 2,
+            bindAgent: () =>
+                makeAgentFake(
+                    (prompt) =>
+                        Effect.suspend(() => {
+                            prompts.push(prompt)
+
+                            return turns[prompts.length - 1] === 'quota' ? Effect.fail(new Quota()) : Effect.void
+                        }),
+                    {
+                        save: Effect.succeed(Option.some(session)),
+                        restore: (saved) => Effect.sync(() => void restored.push(saved)),
+                    },
+                ),
+        }
+
+        return { prompts, restored, input }
+    }
+
+    const recorded = Effect.fn(function* (id = 'fixture') {
+        const run = yield* loadRun(id)
+
+        expect(Option.isSome(run)).toBe(true)
+
+        return Option.getOrThrow(run)
+    })
+
+    it.effect('records a published run as finished with its check output', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = recordFixture(context, [passed])
+            const { input } = scriptedAgent(repository, ['ok'])
+            yield* runBuild(input).pipe(Effect.provide(vm.sandbox))
+            const run = yield* recorded()
+
+            expect(progressOf(run)).toEqual({
+                status: 'finished',
+                pending: undefined,
+                checks: [0],
+                outcome: 'published',
+                checkpoint: undefined,
+                session: false,
+            })
+            expect(run.checks[0]?.stdout).toBe('checked\n')
+            expect(run.outcome).toEqual(Option.some(expect.objectContaining({ branch: 'loopfab/fixture' })))
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('pauses on quota in the first turn and resumes with the issue body', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = recordFixture(context, [passed])
+            const { prompts, input } = scriptedAgent(repository, ['quota', 'ok'])
+            const first = yield* runBuild(input).pipe(Effect.provide(vm.sandbox))
+
+            expect(first._tag).toBe('quota')
+            expect(progressOf(yield* recorded())).toMatchObject({
+                status: 'paused',
+                pending: 'Build the fixture',
+                outcome: 'quota',
+                checkpoint: undefined,
+            })
+
+            const second = yield* runBuild(input).pipe(Effect.provide(vm.sandbox))
+
+            expect(second._tag).toBe('published')
+            expect(prompts).toEqual(['Build the fixture', 'Build the fixture'])
+            expect(progressOf(yield* recorded())).toMatchObject({ status: 'finished', outcome: 'published' })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('checkpoints a failed check and resumes a repair paused on quota', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm, candidate } = recordFixture(context, [failing, passed])
+            const { prompts, restored, input } = scriptedAgent(repository, ['ok', 'quota', 'ok'])
+            const first = yield* runBuild(input).pipe(Effect.provide(vm.sandbox))
+
+            expect(first._tag).toBe('quota')
+            expect(first.checks).toHaveLength(1)
+            const paused = yield* recorded()
+            expect(progressOf(paused)).toEqual({
+                status: 'paused',
+                pending: prompts[1],
+                checks: [1],
+                outcome: 'quota',
+                checkpoint: candidate.commit,
+                session: true,
+            })
+            expect(prompts[1]).toContain('`node --test` exited with code 1')
+
+            const second = yield* runBuild(input).pipe(Effect.provide(vm.sandbox))
+
+            expect(second._tag).toBe('published')
+            expect(second.checks.map((check) => check._tag === 'exited' && check.exitCode)).toEqual([1, 0])
+            expect(prompts[2]).toBe(prompts[1])
+            expect(restored).toEqual([session])
+            const restores = vm.events.filter(
+                (event) =>
+                    event._tag === 'Exec' &&
+                    event.command.cmd === 'git' &&
+                    (event.command.args ?? []).includes('--reset'),
+            )
+            expect(restores.map((event) => event._tag === 'Exec' && event.command.args)).toEqual([
+                expect.arrayContaining(['read-tree', '-u', '--reset', candidate.commit]),
+            ])
+            expect(progressOf(yield* recorded())).toMatchObject({ status: 'finished', checks: [1, 0] })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('does not repair past the limit after a resume', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = recordFixture(context, [failing])
+            const { prompts, input } = scriptedAgent(repository, ['ok', 'quota', 'ok', 'ok'])
+            yield* runBuild({ ...input, maxRepairs: 1 }).pipe(Effect.provide(vm.sandbox))
+            const outcome = yield* runBuild({ ...input, maxRepairs: 1 }).pipe(Effect.provide(vm.sandbox))
+
+            expect(outcome._tag).toBe('check-failed')
+            expect(outcome.checks).toHaveLength(2)
+            expect(prompts).toHaveLength(3)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('keeps the last save when the build fails', (context) =>
+        Effect.gen(function* () {
+            const { repository } = recordFixture(context, [passed])
+            const { input } = scriptedAgent(repository, ['ok'])
+            const failing = makeSandboxFake({ failCreate: 'no capacity' })
+            const error = yield* Effect.flip(runBuild(input).pipe(Effect.provide(failing.layer)))
+
+            expect(error).toMatchObject({ phase: 'capture', operation: 'create-vm' })
+            expect(progressOf(yield* recorded())).toMatchObject({
+                status: 'running',
+                pending: 'Build the fixture',
+                outcome: undefined,
+            })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect.each(['finished', 'moved base', 'changed issue'] as const)(
+        'refuses to resume a run with a %s',
+        (kind, context) =>
+            Effect.gen(function* () {
+                const { repository, vm } = recordFixture(context, [passed])
+                const { input } = scriptedAgent(repository, [kind === 'finished' ? 'ok' : 'quota'])
+                yield* runBuild(input).pipe(Effect.provide(vm.sandbox))
+                const changed: BuildInput = {
+                    finished: input,
+                    'moved base': { ...input, base: commitEmpty(repository) },
+                    'changed issue': { ...input, workItem: { id: 'fixture', body: 'Something else' } },
+                }[kind]
+                const error = yield* Effect.flip(runBuild(changed).pipe(Effect.provide(vm.sandbox)))
+
+                expect(error).toMatchObject({ phase: 'input', operation: 'resume-run' })
+                expect(error.detail).toContain(
+                    {
+                        finished: 'has already finished',
+                        'moved base': `started from ${repository.base}`,
+                        'changed issue': 'issue of run fixture changed',
+                    }[kind],
+                )
+            }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('fails in phase state when another process advanced the run', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = recordFixture(context, [passed])
+            const { input } = scriptedAgent(repository, ['ok'])
+            const state = yield* RunState
+            const racing = Layer.succeed(RunState, {
+                ...state,
+                save: (id, snapshot, expected) =>
+                    state.save(id, snapshot, Option.none()).pipe(Effect.andThen(state.save(id, snapshot, expected))),
+            })
+            const error = yield* Effect.flip(runBuild(input).pipe(Effect.provide([vm.sandbox, racing])))
+
+            expect(error).toMatchObject({ phase: 'state', operation: 'save-run' })
+        }).pipe(Effect.provide(makeRunStateFake())),
     )
 })

@@ -104,6 +104,9 @@ importers:
       '@loopfab/sandbox':
         specifier: workspace:*
         version: link:../../packages/sandbox
+      '@loopfab/state-gitref':
+        specifier: workspace:*
+        version: link:../../packages/adapters/state-gitref
       effect:
         specifier: 'catalog:'
         version: 4.1.5

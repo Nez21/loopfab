@@ -5,7 +5,8 @@ import { RunEnded } from './errors.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
-import { exitCode, summary } from './summary.ts'
+import { showStatus } from './status.ts'
+import { exitCode, failureDetails, summary } from './summary.ts'
 
 const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -76,8 +77,23 @@ export const makeCli = (build: Build) => {
                 ),
             )
 
-            yield* Console.log(summary(ran.result))
-            yield* Console.log(`report: ${ran.report}`)
+            const rerun = `rerun \`loopfab run ${flags.issue}\` to continue`
+
+            if (ran.result._tag === 'failed') {
+                for (const line of failureDetails(ran.result.failure)) {
+                    yield* Console.error(line)
+                }
+
+                yield* Console.error(rerun)
+            } else {
+                yield* Console.log(summary(ran.result))
+
+                if (ran.result.outcome._tag === 'quota') {
+                    yield* Console.log(`paused: ${rerun}`)
+                }
+            }
+
+            yield* Console.log(`show: loopfab status ${ran.id}`)
 
             const code = exitCode(ran.result)
 
@@ -85,7 +101,28 @@ export const makeCli = (build: Build) => {
                 return yield* new RunEnded({ code })
             }
         }),
-    ).pipe(Command.withDescription('Run one build turn for an issue file'))
+    ).pipe(Command.withDescription('Run or continue the build for an issue file'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run]))
+    const status = Command.make(
+        'status',
+        { id: Argument.String('id').pipe(Argument.withDescription('Run ID'), Argument.optional) },
+        Effect.fn(function* ({ id }) {
+            const lines = yield* showStatus(process.cwd(), id).pipe(
+                Effect.catchTags({
+                    Refused: (refused) =>
+                        Console.error(`refused: ${refused.reason}`).pipe(Effect.andThen(new RunEnded({ code: 2 }))),
+                    UnknownRun: (unknown) =>
+                        Console.error(`no run recorded for ${unknown.id}`).pipe(
+                            Effect.andThen(new RunEnded({ code: 1 })),
+                        ),
+                }),
+            )
+
+            for (const line of lines) {
+                yield* Console.log(line)
+            }
+        }),
+    ).pipe(Command.withDescription('Show recorded runs'))
+
+    return Command.make('loopfab').pipe(Command.withSubcommands([run, status]))
 }

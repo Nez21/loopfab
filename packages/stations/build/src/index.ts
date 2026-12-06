@@ -1,17 +1,22 @@
 import { resolve } from 'node:path'
 
 import { WorkItem } from '@loopfab/contracts'
-import { Effect, Schema } from 'effect'
+import { Effect, Option, Schema } from 'effect'
 
 import { captureCandidate, openSession } from './capture.ts'
 import type { Session } from './capture.ts'
 import { checkCandidate, publishCandidate } from './check.ts'
-import { COMMIT_ID, scratchDirectory, seedSource } from './git.ts'
+import { buildFailure } from './failure.ts'
+import { COMMIT_ID, fetchArgs, git, scratchDirectory, seedSource } from './git.ts'
 import { validateCandidate } from './intake.ts'
+import { issueDigest, loadRun, makeJournal } from './journal.ts'
+import type { RunProgress } from './journal.ts'
 import { BuildFailure } from './model.ts'
-import type { BuildInput, BuildOutcome, CheckResult } from './model.ts'
+import type { BuildInput, BuildOutcome } from './model.ts'
 import { repairPrompt } from './repair.ts'
 
+export { issueDigest, loadRun } from './journal.ts'
+export type { RecordedRun } from './journal.ts'
 export { BuildFailure } from './model.ts'
 export type { BuildInput, BuildOutcome, CheckResult } from './model.ts'
 
@@ -34,9 +39,54 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
     }
 
     const repository = resolve(input.repository)
-    const checks: CheckResult[] = []
+    const issue = issueDigest(workItem.body)
+    const recorded = yield* loadRun(workItem.id)
+
+    if (Option.isSome(recorded)) {
+        const run = recorded.value
+
+        if (run.status === 'finished') {
+            return yield* buildFailure('input', 'resume-run', { detail: `run ${workItem.id} has already finished` })
+        }
+
+        if (run.base !== input.base) {
+            return yield* buildFailure('input', 'resume-run', { detail: `run ${workItem.id} started from ${run.base}` })
+        }
+
+        if (run.issue !== issue) {
+            return yield* buildFailure('input', 'resume-run', { detail: `the issue of run ${workItem.id} changed` })
+        }
+    }
+
+    const save = makeJournal(
+        workItem.id,
+        Option.map(recorded, (run) => run.revision),
+    )
+    let progress: RunProgress = Option.match(recorded, {
+        onNone: () => ({
+            base: input.base,
+            issue,
+            checks: [],
+            pending: Option.some(workItem.body),
+            checkpoint: Option.none(),
+            session: Option.none(),
+        }),
+        onSome: (run) => ({
+            base: run.base,
+            issue,
+            checks: run.checks,
+            pending: Option.orElse(run.pending, () => Option.some(workItem.body)),
+            checkpoint: run.checkpoint,
+            session: run.session,
+        }),
+    })
+
+    if (Option.isNone(recorded)) {
+        yield* save('running', progress)
+    }
+
     const ended = <Disposition extends object>(disposition: Disposition) =>
-        ({ id: workItem.id, base: input.base, checks: [...checks], ...disposition }) as const
+        ({ id: workItem.id, base: input.base, checks: [...progress.checks], ...disposition }) as const
 
     const attempt = (session: Session, prompt: string) =>
         Effect.scoped(
@@ -62,27 +112,61 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                 }
 
                 const check = yield* checkCandidate(input, directory, source, candidate.tree)
-                checks.push(check)
+                progress = { ...progress, checks: [...progress.checks, check] }
 
-                if (check._tag !== 'exited' || check.exitCode !== 0) {
+                if (check._tag === 'exited' && check.exitCode === 0) {
+                    return yield* publishCandidate(input, repository, source, candidate.tree, check)
+                }
+
+                if (progress.checks.length > input.maxRepairs) {
                     return { _tag: 'check-failed', check } as const
                 }
 
-                return yield* publishCandidate(input, repository, source, candidate.tree, check)
+                const commit = capture.bundle.commit
+                yield* git('state', repository, 'keep-checkpoint', fetchArgs(source, commit))
+                const saved = yield* session.agent.save.pipe(
+                    Effect.mapError((error) =>
+                        buildFailure('capture', 'save-session', { exitCode: error.exitCode, detail: error.reason }),
+                    ),
+                )
+                progress = {
+                    ...progress,
+                    pending: Option.some(repairPrompt(input.check.command, check)),
+                    checkpoint: Option.some(commit),
+                    session: saved,
+                }
+                yield* save('running', progress)
+
+                return { _tag: 'repair' } as const
             }),
         )
 
     const run = Effect.gen(function* () {
         const directory = yield* scratchDirectory
-        const source = yield* seedSource(directory, repository, input.base)
-        const session = yield* openSession(input, source)
-        let outcome = yield* attempt(session, workItem.body)
+        const source = yield* seedSource(directory, repository, input.base, progress.checkpoint)
+        const session = yield* openSession(input, source, progress.checkpoint, progress.session)
+        let outcome = yield* attempt(
+            session,
+            Option.getOrElse(progress.pending, () => workItem.body),
+        )
 
-        for (let repairs = 0; outcome._tag === 'check-failed' && repairs < input.maxRepairs; repairs++) {
-            outcome = yield* attempt(session, repairPrompt(input.check.command, outcome.check))
+        while (outcome._tag === 'repair') {
+            outcome = yield* attempt(
+                session,
+                Option.getOrElse(progress.pending, () => workItem.body),
+            )
         }
 
-        return ended(outcome) satisfies BuildOutcome
+        const result = ended(outcome) satisfies BuildOutcome
+
+        if (result._tag === 'quota') {
+            yield* save('paused', progress, Option.some(result))
+        } else {
+            progress = { ...progress, pending: Option.none() }
+            yield* save('finished', progress, Option.some(result))
+        }
+
+        return result
     })
 
     return yield* Effect.scoped(run)

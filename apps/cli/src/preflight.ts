@@ -2,9 +2,12 @@ import { readFile, realpath } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { basename, relative, resolve } from 'node:path'
 
+import { issueDigest, loadRun } from '@loopfab/build'
+import type { RecordedRun } from '@loopfab/build'
 import { decodeWorkItem } from '@loopfab/contracts'
 import type { WorkItem } from '@loopfab/contracts'
 import { Sandbox } from '@loopfab/sandbox'
+import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option } from 'effect'
 import type { Redacted } from 'effect'
 
@@ -12,11 +15,12 @@ import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { RunRequest } from './request.ts'
+import { describeOutcome } from './summary.ts'
 
 export interface Prepared {
     readonly repository: string
-    readonly gitDirectory: string
     readonly base: string
+    readonly recorded: Option.Option<RecordedRun>
     readonly workItem: WorkItem
     readonly author: { readonly name: string; readonly email: string }
     readonly key: Redacted.Redacted<string>
@@ -52,6 +56,29 @@ const changedPaths = (status: string): string[] => {
     return paths
 }
 
+const cleanWorktree = Effect.fnUntraced(function* (repository: string, issuePath: string) {
+    const status = yield* git(repository, [
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignore-submodules=none',
+    ])
+
+    if (status.code !== 0) {
+        return yield* refuse('cannot read the worktree status')
+    }
+
+    const issueInRepository = relative(
+        yield* Effect.promise(() => realpath(repository)),
+        yield* Effect.promise(() => realpath(issuePath)),
+    )
+
+    if (changedPaths(status.stdout).some((path) => path !== issueInRepository)) {
+        return yield* refuse('the worktree has uncommitted changes')
+    }
+})
+
 const endpointUrl = (value: string) => {
     const url = URL.parse(value)
 
@@ -84,16 +111,40 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: RunReque
     )
 
     const repository = yield* output(request.cwd, ['rev-parse', '--show-toplevel'], 'not inside a Git repository')
-    const gitDirectory = yield* output(
-        repository,
-        ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-        'cannot locate the Git directory',
+    const id = workItem.id
+    const recorded = yield* loadRun(id).pipe(
+        Effect.provide(makeGitRunState(repository)),
+        Effect.mapError(
+            (failure) => new Refused({ reason: `cannot read run ${id}: ${failure.detail ?? failure.operation}` }),
+        ),
     )
-    const base = yield* output(
-        repository,
-        ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'],
-        'HEAD is not a commit',
-    )
+
+    if (Option.isSome(recorded)) {
+        const run = recorded.value
+
+        if (run.status === 'finished') {
+            const outcome = Option.match(run.outcome, { onNone: () => 'no outcome', onSome: describeOutcome })
+
+            return yield* refuse(
+                `run ${id} already finished (${outcome}); delete it with \`git update-ref -d refs/loopfab/runs/${id}\` to start over`,
+            )
+        }
+
+        if (run.issue !== issueDigest(workItem.body)) {
+            return yield* refuse(`the issue changed since run ${id} started`)
+        }
+    }
+
+    const base = yield* Option.match(recorded, {
+        onNone: () =>
+            output(repository, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], 'HEAD is not a commit'),
+        onSome: (run) =>
+            output(
+                repository,
+                ['rev-parse', '--verify', '--end-of-options', run.base + '^{commit}'],
+                `the base ${run.base} of run ${id} is missing`,
+            ),
+    })
 
     const tree = yield* output(repository, ['ls-tree', '-r', '-z', base], 'cannot list the HEAD tree')
 
@@ -101,31 +152,14 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: RunReque
         return yield* refuse('HEAD has submodules')
     }
 
-    const status = yield* git(repository, [
-        'status',
-        '--porcelain=v1',
-        '-z',
-        '--untracked-files=all',
-        '--ignore-submodules=none',
-    ])
-
-    if (status.code !== 0) {
-        return yield* refuse('cannot read the worktree status')
+    if (Option.isNone(recorded)) {
+        yield* cleanWorktree(repository, issuePath)
     }
 
-    const issueInRepository = relative(
-        yield* Effect.promise(() => realpath(repository)),
-        yield* Effect.promise(() => realpath(issuePath)),
-    )
-
-    if (changedPaths(status.stdout).some((path) => path !== issueInRepository)) {
-        return yield* refuse('the worktree has uncommitted changes')
-    }
-
-    const branch = yield* git(repository, ['show-ref', '--verify', '--quiet', `refs/heads/loopfab/${workItem.id}`])
+    const branch = yield* git(repository, ['show-ref', '--verify', '--quiet', `refs/heads/loopfab/${id}`])
 
     if (branch.code === 0) {
-        return yield* refuse(`branch loopfab/${workItem.id} already exists`)
+        return yield* refuse(`branch loopfab/${id} already exists`)
     }
 
     const name = yield* output(repository, ['config', 'user.name'], 'set git user.name and user.email')
@@ -140,8 +174,8 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: RunReque
 
     return {
         repository,
-        gitDirectory,
         base,
+        recorded,
         workItem,
         author: { name, email },
         key: request.key.value,

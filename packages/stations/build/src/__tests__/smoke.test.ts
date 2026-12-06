@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 
 import { it, expect } from '@effect/vitest'
-import { AgentError } from '@loopfab/contracts'
-import { makeAgentFake } from '@loopfab/contracts/testing'
+import { AgentError, Quota } from '@loopfab/contracts'
+import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Sandbox, SandboxLive, WORK } from '@loopfab/sandbox'
+import type { Vm } from '@loopfab/sandbox'
 import { Effect } from 'effect'
 
 import { runBuild } from '../index.ts'
@@ -11,7 +12,7 @@ import { runBuild } from '../index.ts'
 import { fixture } from './fixture.ts'
 
 it.live.skipIf(process.env['LOOPFAB_BUILD_SMOKE'] !== '1')(
-    'checks and publishes one real candidate, then leaves the branch absent on failed check',
+    'checks and publishes one real candidate, leaves the branch absent on failed check, and resumes from a checkpoint',
     (context) =>
         Effect.gen(function* () {
             const image = process.env['LOOPFAB_BUILD_SMOKE_IMAGE']
@@ -87,6 +88,52 @@ test('checks the agent candidate in a fresh workspace', () => {
                 }
             }
 
+            let turns = 0
+            const resumable = {
+                ...repository.input,
+                workItem: { id: 'resume', body: repository.input.workItem.body },
+                agentVm: { label: 'build-agent', image },
+                checkImage: image,
+                check: { command: 'node --test', timeoutMs: 30_000 },
+                maxRepairs: 1,
+                bindAgent: (vm: Vm) => {
+                    vmNames.push(vm.name)
+
+                    return makeAgentFake(() => {
+                        turns++
+
+                        if (turns === 2) {
+                            return Effect.fail(new Quota())
+                        }
+
+                        return vm
+                            .exec({
+                                cmd: 'sh',
+                                args: [
+                                    '-c',
+                                    turns === 1
+                                        ? 'printf wrong > answer.txt'
+                                        : 'test "$(cat answer.txt)" = wrong && test -z "$(git status --porcelain --untracked-files=no)" || exit 9; printf correct > answer.txt',
+                                ],
+                                cwd: WORK,
+                            })
+                            .pipe(
+                                Effect.mapError(() => new AgentError({ reason: 'runtime' })),
+                                Effect.flatMap((exec) =>
+                                    exec.exitCode === 0
+                                        ? Effect.void
+                                        : new AgentError({ reason: 'exit', exitCode: exec.exitCode }),
+                                ),
+                            )
+                    })
+                },
+            }
+            const paused = yield* runBuild(resumable)
+            expect(paused).toMatchObject({ _tag: 'quota', checks: [{ _tag: 'exited', exitCode: 1 }] })
+            const resumed = yield* runBuild(resumable)
+            expect(resumed).toMatchObject({ _tag: 'published', checks: [{ exitCode: 1 }, { exitCode: 0 }] })
+            expect(repository.git('show', 'loopfab/resume:answer.txt')).toBe('correct')
+
             const remaining = execFileSync(runtime.runtime.msbPath, ['list', '--quiet'], { encoding: 'utf8' })
                 .trim()
                 .split('\n')
@@ -95,6 +142,6 @@ test('checks the agent candidate in a fresh workspace', () => {
             for (const name of vmNames) {
                 expect(remaining).not.toContain(name)
             }
-        }).pipe(Effect.provide(SandboxLive)),
-    120_000,
+        }).pipe(Effect.provide([SandboxLive, makeRunStateFake()])),
+    240_000,
 )

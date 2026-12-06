@@ -1,7 +1,7 @@
 import { BuildFailure } from '@loopfab/build'
 import { describe, expect, it } from 'vitest'
 
-import type { RunResult } from '../report.ts'
+import type { RunResult } from '../summary.ts'
 import { exitCode, summary } from '../summary.ts'
 
 const context = { id: 'fix-widget', base: 'b'.repeat(40), checks: [] }
