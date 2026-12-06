@@ -1,0 +1,92 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { describe, expect, it } from '@effect/vitest'
+import { Effect, Option } from 'effect'
+
+import { publishTree } from '../check.ts'
+import { scratchDirectory, seedSource } from '../git.ts'
+import type { AttemptInput } from '../model.ts'
+
+const run = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } }).trim()
+
+const repositoryFixture = (onTestFinished: (cleanup: () => void) => void) => {
+    const repository = mkdtempSync(join(tmpdir(), 'loopfab-publish-'))
+    onTestFinished(() => rmSync(repository, { recursive: true, force: true }))
+    run(repository, 'init', '--quiet', '--initial-branch=main')
+    run(repository, 'config', 'user.name', 'Ada')
+    run(repository, 'config', 'user.email', 'ada@example.com')
+    writeFileSync(join(repository, 'a.txt'), 'a\n')
+    run(repository, 'add', '.')
+    run(repository, 'commit', '--quiet', '-m', 'base')
+
+    return repository
+}
+
+const inputOf = (repository: string, base: string): AttemptInput => ({
+    repository,
+    base,
+    identity: { name: 'Ada', email: 'ada@example.com', timestamp: 1_700_000_000 },
+    message: 'loopfab: spec',
+    agentVm: { label: 'agent', image: 'unused' },
+    bindAgent: () => {
+        throw new Error('no agent in this test')
+    },
+})
+
+const publish = (repository: string, base: string, expected: Option.Option<string>) =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const directory = yield* scratchDirectory
+            const source = yield* seedSource(directory, repository, base)
+            const tree = run(repository, 'rev-parse', base + '^{tree}')
+
+            return yield* publishTree(inputOf(repository, base), repository, source, tree, 'loopfab/spec/x', expected)
+        }),
+    )
+
+describe('publishing a tree', () => {
+    it.effect('creates the branch, then refuses to create it again', ({ onTestFinished }) =>
+        Effect.gen(function* () {
+            const repository = repositoryFixture(onTestFinished)
+            const base = run(repository, 'rev-parse', 'HEAD')
+            const first = yield* publish(repository, base, Option.none())
+
+            expect(first).toMatchObject({ _tag: 'published', branch: 'loopfab/spec/x' })
+            expect(yield* publish(repository, base, Option.none())).toEqual({ _tag: 'branch-conflict' })
+        }),
+    )
+
+    it.effect('moves the branch from the expected commit', ({ onTestFinished }) =>
+        Effect.gen(function* () {
+            const repository = repositoryFixture(onTestFinished)
+            const base = run(repository, 'rev-parse', 'HEAD')
+            const first = yield* publish(repository, base, Option.none())
+            const tip = first._tag === 'published' ? first.commit : ''
+            const second = yield* publish(repository, tip, Option.some(tip))
+
+            expect(second._tag).toBe('published')
+            expect(run(repository, 'rev-parse', 'loopfab/spec/x')).toBe(second._tag === 'published' && second.commit)
+            expect(run(repository, 'rev-parse', 'loopfab/spec/x^')).toBe(tip)
+        }),
+    )
+
+    it.effect('reports a conflict when the branch moved or is missing', ({ onTestFinished }) =>
+        Effect.gen(function* () {
+            const repository = repositoryFixture(onTestFinished)
+            const base = run(repository, 'rev-parse', 'HEAD')
+
+            expect(yield* publish(repository, base, Option.some(base))).toEqual({ _tag: 'branch-conflict' })
+            expect(run(repository, 'branch', '--list', 'loopfab/spec/x')).toBe('')
+
+            const first = yield* publish(repository, base, Option.none())
+            const tip = first._tag === 'published' ? first.commit : ''
+
+            expect(yield* publish(repository, base, Option.some(base))).toEqual({ _tag: 'branch-conflict' })
+            expect(run(repository, 'rev-parse', 'loopfab/spec/x')).toBe(tip)
+        }),
+    )
+})

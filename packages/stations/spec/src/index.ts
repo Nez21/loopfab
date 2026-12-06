@@ -9,6 +9,7 @@ import {
     collectQuestions,
     emptyInterview,
     fetchCandidate,
+    git,
     issueDigest,
     keepCheckpoint,
     openSession,
@@ -37,6 +38,8 @@ export type { RecordedRun } from './journal.ts'
 export type { SpecCheck, SpecInput, SpecOutcome } from './model.ts'
 
 const DRAFT_DIRECTORY = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^/\0]+(?:\/[^/\0]+)*$/s
+
+const MAX_FEEDBACK_BYTES = 64 * 1024
 
 const isCount = (value: number) => Number.isSafeInteger(value) && value >= 0
 
@@ -71,8 +74,18 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     }
     yield* validateInterview(policy, input.answers)
 
+    if (
+        Option.isSome(input.feedback) &&
+        (input.feedback.value.trim() === '' || Buffer.byteLength(input.feedback.value) > MAX_FEEDBACK_BYTES)
+    ) {
+        return yield* inputFailure('validate-feedback', `feedback must hold 1 to ${MAX_FEEDBACK_BYTES} bytes`)
+    }
+
     const spec = yield* Spec
-    const draft = spec.draft(workItem)
+    const draft = Option.match(input.feedback, {
+        onNone: () => spec.draft(workItem),
+        onSome: (feedback) => spec.revise(workItem, feedback),
+    })
     const reviewers = draft.reviewers ?? []
 
     if (!DRAFT_DIRECTORY.test(draft.directory)) {
@@ -84,7 +97,27 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     }
 
     const repository = resolve(input.repository)
+
+    if (Option.isSome(input.feedback)) {
+        if (draft.directory !== spec.draft(workItem).directory) {
+            return yield* inputFailure('validate-revision', `a revision must stay in ${spec.draft(workItem).directory}`)
+        }
+
+        const existing = yield* git(
+            'input',
+            repository,
+            'validate-revision',
+            ['ls-tree', '-d', '--full-tree', input.base, '--', draft.directory],
+            { env: { GIT_LITERAL_PATHSPECS: '1' } },
+        )
+
+        if (existing.length === 0) {
+            return yield* inputFailure('validate-revision', `${draft.directory} is not in the base ${input.base}`)
+        }
+    }
+
     const issue = issueDigest(workItem.body)
+    const feedback = Option.map(input.feedback, issueDigest)
     const recorded = yield* loadRun(workItem.id)
 
     if (Option.isSome(recorded)) {
@@ -101,6 +134,10 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         if (run.issue !== issue) {
             return yield* inputFailure('resume-run', `the issue of run ${workItem.id} changed`)
         }
+
+        if (Option.getOrUndefined(run.feedback) !== Option.getOrUndefined(feedback)) {
+            return yield* inputFailure('resume-run', `the feedback of run ${workItem.id} changed`)
+        }
     }
 
     const save = makeJournal(
@@ -111,6 +148,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         onNone: () => ({
             base: input.base,
             issue,
+            feedback,
             checks: [],
             reviews: [],
             pending: Option.none(),
@@ -158,7 +196,14 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
             : Effect.succeed([{ message: `the check timed out after ${check.timeoutMs} ms` }])
 
     const publish = (source: string, tree: string) =>
-        publishTree(input, repository, source, tree, `loopfab/spec/${workItem.id}`)
+        publishTree(
+            input,
+            repository,
+            source,
+            tree,
+            `loopfab/spec/${workItem.id}`,
+            Option.map(input.feedback, () => input.base),
+        )
 
     const keep = (session: Session, source: string, commit: Option.Option<string>) =>
         keepCheckpoint(repository, session, source, commit).pipe(

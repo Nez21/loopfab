@@ -1,5 +1,6 @@
 import type { AttemptInput, CheckResult, InterviewInput, Question } from '@loopfab/attempt'
 import type { AgentErrorReason, SpecProblem, WorkItem } from '@loopfab/contracts'
+import type { Option } from 'effect'
 
 import type { Review } from './review.ts'
 
@@ -8,6 +9,7 @@ export interface SpecInput extends AttemptInput, InterviewInput {
     readonly checkImage: string
     readonly checkTimeoutMs: number
     readonly maxRepairs: number
+    readonly feedback: Option.Option<string>
 }
 
 export type SpecCheck = CheckResult & { readonly problems: readonly SpecProblem[] }

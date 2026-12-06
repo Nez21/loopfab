@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
 
 import { fromSandbox, stageFailure } from './failure.ts'
 import { BASE_REF, fetchArgs, git, initBare, runGit } from './git.ts'
@@ -83,26 +83,42 @@ export const publishTree = Effect.fnUntraced(function* (
     source: string,
     tree: string,
     branch: string,
+    expected: Option.Option<string> = Option.none(),
 ) {
     const commit = yield* makeCommit('publish', input, source, tree, input.message)
     const reference = `refs/heads/${branch}`
+    const operation = Option.isSome(expected) ? 'update-branch' : 'create-branch'
     yield* git('publish', repository, 'transfer-commit', fetchArgs(source, commit))
 
-    const update = yield* runGit('publish', repository, 'create-branch', ['update-ref', '--stdin'], {
-        input: Buffer.from(`option no-deref\ncreate ${reference} ${commit}\n`),
+    const update = yield* runGit('publish', repository, operation, ['update-ref', '--stdin'], {
+        input: Buffer.from(
+            Option.match(expected, {
+                onNone: () => `option no-deref\ncreate ${reference} ${commit}\n`,
+                onSome: (old) => `option no-deref\nupdate ${reference} ${commit} ${old}\n`,
+            }),
+        ),
     })
 
     if (update.code === 0) {
         return { _tag: 'published', branch, commit } as const
     }
 
-    const existing = yield* runGit('publish', repository, 'check-branch-conflict', ['show-ref', '--exists', reference])
+    const current = yield* runGit('publish', repository, 'check-branch-conflict', [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        reference + '^{commit}',
+    ])
+    const isConflict = Option.match(expected, {
+        onNone: () => current.code === 0,
+        onSome: (old) => current.output.toString('utf8').trim() !== old,
+    })
 
-    if (existing.code === 0) {
+    if (isConflict) {
         return { _tag: 'branch-conflict' } as const
     }
 
-    return yield* stageFailure('publish', 'create-branch', {
+    return yield* stageFailure('publish', operation, {
         exitCode: update.code,
         detail: update.stderr.toString('utf8'),
     })

@@ -73,6 +73,10 @@ export const makeSpecFake = (
 ): Layer.Layer<Spec> =>
     Layer.succeed(Spec, {
         draft: (item) => ({ directory: `specs/${item.id}`, prompt: `Draft specs/${item.id}:\n${item.body}` }),
+        revise: (item, feedback) => ({
+            directory: `specs/${item.id}`,
+            prompt: `Revise specs/${item.id}:\n${feedback}\n\n${item.body}`,
+        }),
         check: (item) => `check-spec ${item.id}`,
         problems: (item, output) => problems(item, output.stdout),
         repairPrompt: (item, list) => `Fix specs/${item.id}:\n${listProblems(list)}`,

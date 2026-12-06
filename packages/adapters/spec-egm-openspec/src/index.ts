@@ -113,6 +113,27 @@ Issue:
 ${item.body}`
 }
 
+const revisionPrompt = (item: WorkItem, feedback: string) => {
+    const directory = directoryOf(item)
+
+    return `You are the Elephant planner revising OpenSpec change \`${item.id}\` in \`${directory}/\`.
+
+The change was published, and acting on it produced the feedback below. Read the change, then use \`${EGM_RESOLVE}\` to assess the feedback against the change, the current specs and the relevant source. Revise the artifacts where the feedback shows the change is wrong or incomplete. Keep agreed scope unless the user decides otherwise; if the feedback needs a scope decision, ask through Loopfab's interview instructions. Read \`${OPEN_SPEC_PROPOSE}\` for the OpenSpec artifact workflow.
+
+Loopfab integration:
+- Write only under \`${directory}/\`; record decisions in those artifacts.
+- Do not dispatch reviewers: Loopfab reviews the revision in fresh sessions. Do not implement, approve, apply, or archive the change.
+- Before handing the revision back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
+
+Feedback:
+
+${feedback}
+
+Issue:
+
+${item.body}`
+}
+
 const reviewers = (item: WorkItem) => {
     const context = `Independently review \`${directoryOf(item)}/\` as a Goldfish against the current OpenSpec specs and relevant source. Do not implement or modify the repository. Use Loopfab's report instructions rather than writing an upstream review artifact.
 
@@ -149,6 +170,11 @@ Do not change any other file in the change folder, and do not archive the change
 export const makeOpenSpec = (): Layer.Layer<Spec> =>
     Layer.succeed(Spec, {
         draft: (item) => ({ directory: directoryOf(item), prompt: draftPrompt(item), reviewers: reviewers(item) }),
+        revise: (item, feedback) => ({
+            directory: directoryOf(item),
+            prompt: revisionPrompt(item, feedback),
+            reviewers: reviewers(item),
+        }),
         check: (item) =>
             `openspec validate '${item.id}' --strict --json --no-interactive --no-color; printf '\\n\\036\\n'; openspec status --change '${item.id}' --json --no-color`,
         problems,

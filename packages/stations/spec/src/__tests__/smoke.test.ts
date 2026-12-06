@@ -23,6 +23,7 @@ const ANSWER = 'test -f specs/smoke/draft.md && printf blue > specs/smoke/spec.m
 
 const spec = Layer.succeed(Spec, {
     draft: (item) => ({ directory: `specs/${item.id}`, prompt: `Draft specs/${item.id}` }),
+    revise: (item, feedback) => ({ directory: `specs/${item.id}`, prompt: `Revise specs/${item.id}: ${feedback}` }),
     check: (item) => `test "$(cat specs/${item.id}/spec.md)" = blue && echo ok || echo missing-answer`,
     problems: (_item, output) =>
         Effect.succeed(output.stdout.trim() === 'ok' ? [] : [{ message: output.stdout.trim() }]),

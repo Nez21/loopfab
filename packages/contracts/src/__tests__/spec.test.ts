@@ -32,6 +32,10 @@ describe('Spec fake', () => {
             expect(draft.directory).toBe('specs/fix-widget')
             expect(draft.prompt).toContain('Fix the widget.')
             expect(spec.check(item)).toBe('check-spec fix-widget')
+            expect(spec.revise(item, 'check exited 1')).toEqual({
+                directory: 'specs/fix-widget',
+                prompt: expect.stringContaining('check exited 1'),
+            })
             expect(yield* spec.problems(item, { exitCode: 1, stdout: 'bad', stderr: '' })).toEqual([{ message: 'bad' }])
             expect(yield* Effect.flip(spec.problems(item, { exitCode: 1, stdout: '', stderr: '' }))).toBeInstanceOf(
                 SpecError,

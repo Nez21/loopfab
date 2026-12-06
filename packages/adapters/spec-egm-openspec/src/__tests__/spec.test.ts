@@ -66,6 +66,21 @@ describe('OpenSpec drafts', () => {
         }).pipe(Effect.provide(makeOpenSpec())),
     )
 
+    it.effect('revises the change in place from feedback with the same reviewers', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+            const revision = spec.revise(item, 'The check `pnpm test` exited with code 1.')
+
+            expect(revision.directory).toBe('openspec/changes/fix-widget')
+            expect(revision.prompt).toContain('revising OpenSpec change `fix-widget` in `openspec/changes/fix-widget/`')
+            expect(revision.prompt).toContain('The check `pnpm test` exited with code 1.')
+            expect(revision.prompt).toContain('Make the widget blue.')
+            expect(revision.prompt).toContain('/opt/loopfab/egm/skills/egm-resolve/SKILL.md')
+            expect(revision.prompt).toContain('Do not implement, approve, apply, or archive the change.')
+            expect(revision.reviewers).toEqual(spec.draft(item).reviewers)
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+
     it.effect('bounds the repair prompt', () =>
         Effect.gen(function* () {
             const spec = yield* Spec

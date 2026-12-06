@@ -53,6 +53,7 @@ export function specFixture(
     turns: readonly Turn[],
     options: {
         readonly checks?: readonly string[]
+        readonly baseFiles?: Readonly<Record<string, string>>
         readonly review?: {
             readonly turns: readonly ReviewTurn[]
             readonly reviewers: NonNullable<SpecDraft['reviewers']>
@@ -60,7 +61,7 @@ export function specFixture(
         }
     } = {},
 ) {
-    const { checks = [], review } = options
+    const { checks = [], review, baseFiles = {} } = options
     const repository = mkdtempSync(join(tmpdir(), 'loopfab-spec-test-'))
     context.onTestFinished(() => rmSync(repository, { force: true, recursive: true }))
 
@@ -70,6 +71,12 @@ export function specFixture(
     git('config', 'user.email', 'fixture@example.test')
     git('config', 'commit.gpgSign', 'false')
     writeFileSync(join(repository, 'base.txt'), 'committed base\n')
+
+    for (const [path, contents] of Object.entries(baseFiles)) {
+        mkdirSync(dirname(join(repository, path)), { recursive: true })
+        writeFileSync(join(repository, path), contents)
+    }
+
     git('add', '.')
     git('commit', '-m', 'base')
     const base = git('rev-parse', 'HEAD')
@@ -309,6 +316,7 @@ export function specFixture(
         maxRepairs: 1,
         maxQuestionRounds: 2,
         answers: Option.none(),
+        feedback: Option.none(),
     }
 
     const problems = makeSpecFake((_item, stdout) =>

@@ -39,6 +39,7 @@ export class Spec extends Context.Service<
     Spec,
     {
         readonly draft: (item: WorkItem) => SpecDraft
+        readonly revise: (item: WorkItem, feedback: string) => SpecDraft
         readonly check: (item: WorkItem) => string
         readonly problems: (item: WorkItem, output: CheckOutput) => Effect.Effect<readonly SpecProblem[], SpecError>
         readonly repairPrompt: (item: WorkItem, problems: readonly SpecProblem[]) => string

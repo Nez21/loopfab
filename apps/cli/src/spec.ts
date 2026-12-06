@@ -28,6 +28,7 @@ export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, 
         maxRepairs: settings.maxRepairs,
         maxQuestionRounds: settings.maxQuestionRounds,
         answers: request.answers,
+        feedback: Option.none(),
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),

@@ -44,6 +44,7 @@ const Progress = Schema.Struct({
     version: Schema.Literal(1),
     base: Schema.String,
     issue: Schema.String,
+    feedback: Schema.optionalKey(Schema.String),
     checks: Schema.Array(CheckSummary),
     problems: Schema.Array(Schema.Array(Problem)),
     reviews: Schema.optionalKey(Schema.Array(Review)),
@@ -55,6 +56,7 @@ const Progress = Schema.Struct({
 export interface RunProgress {
     readonly base: string
     readonly issue: string
+    readonly feedback: Option.Option<string>
     readonly checks: readonly SpecCheck[]
     readonly reviews: readonly Review[]
     readonly pending: Option.Option<string>
@@ -136,6 +138,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
     const recorded = {
         base: progress.base,
         issue: progress.issue,
+        feedback: Option.fromUndefinedOr(progress.feedback),
         checks: results.map((check, index): SpecCheck => ({ ...check, problems: progress.problems[index] ?? [] })),
         reviews: progress.reviews ?? [],
         pending: Option.fromNullishOr(progress.pending),
@@ -168,6 +171,7 @@ export const makeJournal = (id: string, revision: Option.Option<string>) => {
             version: 1,
             base: progress.base,
             issue: progress.issue,
+            ...Option.match(progress.feedback, { onNone: () => ({}), onSome: (feedback) => ({ feedback }) }),
             checks: progress.checks.map((check) => summarizeCheck(check)),
             problems: progress.checks.map((check) => check.problems),
             reviews: progress.reviews,
