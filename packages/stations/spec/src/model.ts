@@ -1,0 +1,29 @@
+import type { AttemptInput, CheckResult, InterviewInput, Question } from '@loopfab/attempt'
+import type { AgentErrorReason, SpecProblem, WorkItem } from '@loopfab/contracts'
+
+import type { Review } from './review.ts'
+
+export interface SpecInput extends AttemptInput, InterviewInput {
+    readonly workItem: WorkItem
+    readonly checkImage: string
+    readonly checkTimeoutMs: number
+    readonly maxRepairs: number
+}
+
+export type SpecCheck = CheckResult & { readonly problems: readonly SpecProblem[] }
+
+type SpecDisposition =
+    | { readonly _tag: 'quota' | 'no-changes' | 'invalid-candidate' }
+    | { readonly _tag: 'agent-error'; readonly reason: AgentErrorReason; readonly exitCode?: number }
+    | { readonly _tag: 'questions'; readonly questions: readonly Question[] }
+    | { readonly _tag: 'check-failed'; readonly problems: readonly SpecProblem[] }
+    | { readonly _tag: 'review-failed' }
+    | { readonly _tag: 'branch-conflict' }
+    | { readonly _tag: 'published'; readonly branch: string; readonly commit: string }
+
+export type SpecOutcome = SpecDisposition & {
+    readonly id: string
+    readonly base: string
+    readonly checks: readonly SpecCheck[]
+    readonly reviews: readonly Review[]
+}

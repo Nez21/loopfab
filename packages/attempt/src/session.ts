@@ -14,9 +14,9 @@ import {
 import type { Vm } from '@loopfab/sandbox'
 import { Context, Effect, Layer, Option } from 'effect'
 
-import { buildFailure, fromSandbox } from './failure.ts'
-import { CANDIDATE_REF } from './git.ts'
-import type { BuildInput } from './model.ts'
+import { fromSandbox, stageFailure } from './failure.ts'
+import { CANDIDATE_REF, fetchArgs, git } from './git.ts'
+import type { AttemptInput } from './model.ts'
 
 const GUEST_GIT_ENV = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
 
@@ -33,7 +33,7 @@ const restoreGit = (vm: Vm, args: readonly string[]) =>
                 result.exitCode === 0
                     ? Effect.void
                     : Effect.fail(
-                          buildFailure('capture', 'restore-checkpoint', {
+                          stageFailure('capture', 'restore-checkpoint', {
                               exitCode: result.exitCode,
                               detail: result.stderr,
                           }),
@@ -42,7 +42,7 @@ const restoreGit = (vm: Vm, args: readonly string[]) =>
         )
 
 export const openSession = Effect.fnUntraced(function* (
-    input: BuildInput,
+    input: AttemptInput,
     source: string,
     checkpoint: Option.Option<string>,
     saved: Option.Option<AgentSession>,
@@ -65,7 +65,7 @@ export const openSession = Effect.fnUntraced(function* (
             .restore(saved.value)
             .pipe(
                 Effect.mapError((error) =>
-                    buildFailure('capture', 'restore-session', { exitCode: error.exitCode, detail: error.reason }),
+                    stageFailure('capture', 'restore-session', { exitCode: error.exitCode, detail: error.reason }),
                 ),
             )
     }
@@ -76,7 +76,7 @@ export const openSession = Effect.fnUntraced(function* (
 export type Session = Effect.Success<ReturnType<typeof openSession>>
 
 export const captureCandidate = Effect.fnUntraced(function* (
-    input: BuildInput,
+    input: AttemptInput,
     session: Session,
     prompt: string,
     directory: string,
@@ -114,4 +114,23 @@ export const captureCandidate = Effect.fnUntraced(function* (
     }).pipe(Effect.mapError(fromSandbox('capture', 'export-bundle')))
 
     return { _tag: 'captured', bundle } as const
+})
+
+export const keepCheckpoint = Effect.fnUntraced(function* (
+    repository: string,
+    session: Session,
+    source: string,
+    commit: Option.Option<string>,
+) {
+    if (Option.isSome(commit)) {
+        yield* git('state', repository, 'keep-checkpoint', fetchArgs(source, commit.value))
+    }
+
+    const saved = yield* session.agent.save.pipe(
+        Effect.mapError((error) =>
+            stageFailure('capture', 'save-session', { exitCode: error.exitCode, detail: error.reason }),
+        ),
+    )
+
+    return { checkpoint: commit, session: saved }
 })

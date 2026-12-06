@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { CANDIDATE_REF } from '@loopfab/attempt'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Sandbox } from '@loopfab/sandbox'
 import type { Command, CommandTimeout, ExecResult } from '@loopfab/sandbox'
@@ -10,7 +11,6 @@ import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Effect, Layer, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { CANDIDATE_REF } from '../git.ts'
 import type { BuildInput } from '../index.ts'
 
 const IMAGE = `fixture@sha256:${'0'.repeat(64)}`

@@ -1,4 +1,4 @@
-import { BuildFailure } from '@loopfab/build'
+import { StageFailure } from '@loopfab/build'
 import { describe, expect, it } from 'vitest'
 
 import type { RunResult } from '../summary.ts'
@@ -71,7 +71,7 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
         'branch-conflict: check exited 0',
     ],
     [
-        { _tag: 'failed', failure: new BuildFailure({ phase: 'check', operation: 'create-vm' }) },
+        { _tag: 'failed', failure: new StageFailure({ phase: 'check', operation: 'create-vm' }) },
         1,
         'build failed during check (create-vm)',
     ],

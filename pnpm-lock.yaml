@@ -149,11 +149,61 @@ importers:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
 
+  packages/adapters/spec-egm-openspec:
+    dependencies:
+      '@loopfab/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.5
+    devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)))
+      '@loopfab/sandbox':
+        specifier: workspace:*
+        version: link:../../sandbox
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+
   packages/adapters/state-gitref:
     dependencies:
       '@loopfab/contracts':
         specifier: workspace:*
         version: link:../../contracts
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.5
+    devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)))
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/attempt:
+    dependencies:
+      '@loopfab/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@loopfab/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
       effect:
         specifier: 'catalog:'
         version: 4.1.5
@@ -214,6 +264,37 @@ importers:
 
   packages/stations/build:
     dependencies:
+      '@loopfab/attempt':
+        specifier: workspace:*
+        version: link:../../attempt
+      '@loopfab/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@loopfab/sandbox':
+        specifier: workspace:*
+        version: link:../../sandbox
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.5
+    devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1)))
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/stations/spec:
+    dependencies:
+      '@loopfab/attempt':
+        specifier: workspace:*
+        version: link:../../attempt
       '@loopfab/contracts':
         specifier: workspace:*
         version: link:../../contracts

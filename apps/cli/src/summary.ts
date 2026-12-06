@@ -1,8 +1,8 @@
-import type { BuildFailure, BuildOutcome } from '@loopfab/build'
+import type { StageFailure, BuildOutcome } from '@loopfab/build'
 
 export type RunResult =
     | { readonly _tag: 'finished'; readonly outcome: BuildOutcome }
-    | { readonly _tag: 'failed'; readonly failure: BuildFailure }
+    | { readonly _tag: 'failed'; readonly failure: StageFailure }
 
 export const exitCode = (result: RunResult): number => {
     if (result._tag === 'failed') {
@@ -34,7 +34,7 @@ export const summary = (result: RunResult): string => {
     return describeOutcome(result.outcome)
 }
 
-export const failureDetails = (failure: BuildFailure): string[] => [
+export const failureDetails = (failure: StageFailure): string[] => [
     `build failed during ${failure.phase} (${failure.operation})`,
     ...(failure.exitCode === undefined ? [] : [`exit code: ${failure.exitCode}`]),
     ...(failure.detail === undefined ? [] : [failure.detail]),

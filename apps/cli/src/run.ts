@@ -1,5 +1,5 @@
 import { makeCodexAgent } from '@loopfab/agent-codex'
-import type { BuildFailure, BuildInput, BuildOutcome } from '@loopfab/build'
+import type { StageFailure, BuildInput, BuildOutcome } from '@loopfab/build'
 import type { RunState } from '@loopfab/contracts'
 import type { Sandbox, SandboxSpec } from '@loopfab/sandbox'
 import { makeGitRunState } from '@loopfab/state-gitref'
@@ -11,7 +11,7 @@ import { API_KEY_ENV } from './request.ts'
 import type { RunRequest } from './request.ts'
 import type { RunResult } from './summary.ts'
 
-export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, BuildFailure, Sandbox | RunState>
+export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, StageFailure, Sandbox | RunState>
 
 const agentVm = (request: RunRequest, prepared: Prepared): Omit<SandboxSpec, 'mounts'> => {
     const host = prepared.endpoint.hostname
@@ -54,7 +54,7 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
         maxRepairs: request.maxRepairs,
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
-        Effect.catchTag('BuildFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
+        Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
         Effect.provide(makeGitRunState(prepared.repository)),
     )
 

@@ -3,7 +3,10 @@ import { Effect, Layer, Option, Schema } from 'effect'
 import { Agent } from './agent.ts'
 import { RunConflict, RunState, RunStateError, isRunFilePath } from './run-state.ts'
 import type { StoredRun } from './run-state.ts'
+import { Spec, listProblems } from './spec.ts'
+import type { SpecError, SpecProblem } from './spec.ts'
 import { WorkItemId } from './work-item.ts'
+import type { WorkItem } from './work-item.ts'
 
 export const makeAgentFake = (
     run: Agent['Service']['run'],
@@ -62,4 +65,15 @@ export const makeRunStateFake = (): Layer.Layer<RunState> =>
                     .toSorted((left, right) => left.id.localeCompare(right.id)),
             ),
         }
+    })
+
+export const makeSpecFake = (
+    problems: (item: WorkItem, stdout: string) => Effect.Effect<readonly SpecProblem[], SpecError> = () =>
+        Effect.succeed([]),
+): Layer.Layer<Spec> =>
+    Layer.succeed(Spec, {
+        draft: (item) => ({ directory: `specs/${item.id}`, prompt: `Draft specs/${item.id}:\n${item.body}` }),
+        check: (item) => `check-spec ${item.id}`,
+        problems: (item, output) => problems(item, output.stdout),
+        repairPrompt: (item, list) => `Fix specs/${item.id}:\n${listProblems(list)}`,
     })

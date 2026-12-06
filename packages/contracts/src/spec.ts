@@ -1,0 +1,55 @@
+import { Context, Schema } from 'effect'
+import type { Effect } from 'effect'
+
+import type { WorkItem } from './work-item.ts'
+
+interface SpecReviewer {
+    readonly id: string
+    readonly prompt: string
+}
+
+export interface SpecDraft {
+    readonly directory: string
+    readonly prompt: string
+    readonly reviewers?: readonly SpecReviewer[]
+}
+
+export interface CheckOutput {
+    readonly exitCode: number
+    readonly stdout: string
+    readonly stderr: string
+}
+
+export interface SpecProblem {
+    readonly path?: string
+    readonly message: string
+}
+
+export class SpecError extends Schema.TaggedError<SpecError>()('spec-error', {
+    detail: Schema.String,
+}) {}
+
+export class Spec extends Context.Service<
+    Spec,
+    {
+        readonly draft: (item: WorkItem) => SpecDraft
+        readonly check: (item: WorkItem) => string
+        readonly problems: (item: WorkItem, output: CheckOutput) => Effect.Effect<readonly SpecProblem[], SpecError>
+        readonly repairPrompt: (item: WorkItem, problems: readonly SpecProblem[]) => string
+    }
+>()('@loopfab/contracts/Spec') {}
+
+export const PROBLEM_LIMIT = 50
+export const PROBLEM_MESSAGE_LIMIT = 500
+
+const shorten = (text: string) =>
+    text.length > PROBLEM_MESSAGE_LIMIT ? `${text.slice(0, PROBLEM_MESSAGE_LIMIT - 1)}…` : text
+
+export const listProblems = (problems: readonly SpecProblem[]): string => {
+    const lines = problems
+        .slice(0, PROBLEM_LIMIT)
+        .map((problem) => `- ${problem.path === undefined ? '' : `${problem.path}: `}${shorten(problem.message)}`)
+    const omitted = problems.length - PROBLEM_LIMIT
+
+    return omitted > 0 ? [...lines, `- … ${omitted} more not shown`].join('\n') : lines.join('\n')
+}

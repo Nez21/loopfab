@@ -1,0 +1,45 @@
+export { makeCommit, publishTree, runCheck } from './check.ts'
+export { fromNode, fromSandbox, sanitizeDetail, StageFailure, stageFailure } from './failure.ts'
+export type { Diagnostics, Phase } from './failure.ts'
+export {
+    BASE_REF,
+    CANDIDATE_REF,
+    COMMIT_ID,
+    fetchArgs,
+    git,
+    initBare,
+    runGit,
+    scratchDirectory,
+    seedSource,
+} from './git.ts'
+export {
+    MAX_ANSWERS_BYTES,
+    QUESTIONS_FILE,
+    InterviewRound,
+    Question,
+    Questions,
+    answerInterview,
+    clearQuestions,
+    collectQuestions,
+    emptyInterview,
+    interviewProtocol,
+    roundsLeft,
+    validateInterview,
+    withInterview,
+} from './interview.ts'
+export type { Answering, Collected, Interview, InterviewPolicy } from './interview.ts'
+export { fetchCandidate, ignoredAdditions, inspectTree } from './intake.ts'
+export type { Tree } from './intake.ts'
+export type { AttemptInput, CheckResult, CheckSpec, InterviewInput } from './model.ts'
+export {
+    CheckSummary,
+    corruptRecord,
+    issueDigest,
+    loadRecord,
+    makeRecordSaver,
+    recordReader,
+    recordWriter,
+    summarizeCheck,
+} from './record.ts'
+export { captureCandidate, keepCheckpoint, openSession } from './session.ts'
+export type { Session } from './session.ts'

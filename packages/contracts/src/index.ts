@@ -11,3 +11,5 @@ export {
     type StoredRun,
 } from './run-state.ts'
 export { decodeWorkItem, WorkItem, WorkItemDecodeError, WorkItemId } from './work-item.ts'
+export { PROBLEM_LIMIT, PROBLEM_MESSAGE_LIMIT, Spec, SpecError, listProblems } from './spec.ts'
+export type { CheckOutput, SpecDraft, SpecProblem } from './spec.ts'

@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import { RuntimeFailure, WorkspaceError } from '@loopfab/sandbox'
 
-import { buildFailure, fromNode, fromSandbox, sanitizeDetail } from '../failure.ts'
+import { stageFailure, fromNode, fromSandbox, sanitizeDetail } from '../failure.ts'
 
 describe('failure diagnostics', () => {
     it('replaces control characters but keeps newlines and tabs', () => {
@@ -17,8 +17,8 @@ describe('failure diagnostics', () => {
     })
 
     it('omits empty diagnostics', () => {
-        expect(buildFailure('input', 'resolve-base', { detail: ' \n' })).not.toHaveProperty('detail')
-        expect(buildFailure('input', 'resolve-base')).not.toHaveProperty('exitCode')
+        expect(stageFailure('input', 'resolve-base', { detail: ' \n' })).not.toHaveProperty('detail')
+        expect(stageFailure('input', 'resolve-base')).not.toHaveProperty('exitCode')
     })
 
     it('carries sandbox exit codes and guest error output', () => {

@@ -1,4 +1,4 @@
-import type { CheckResult } from './model.ts'
+import type { CheckResult } from '@loopfab/attempt'
 
 const TAIL_BYTES = 8 * 1024
 

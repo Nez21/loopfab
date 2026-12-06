@@ -5,8 +5,8 @@ import { join } from 'node:path'
 
 import { Effect, Option } from 'effect'
 
-import { buildFailure, fromNode } from './failure.ts'
-import type { BuildFailure } from './model.ts'
+import { fromNode, stageFailure } from './failure.ts'
+import type { Phase, StageFailure } from './failure.ts'
 
 export const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 export const BASE_REF = 'refs/heads/base'
@@ -31,12 +31,12 @@ interface GitResult {
 }
 
 export const runGit = (
-    phase: BuildFailure['phase'],
+    phase: Phase,
     cwd: string,
     operation: string,
     args: readonly string[],
     options?: { readonly input?: Buffer; readonly env?: Readonly<Record<string, string>> },
-): Effect.Effect<GitResult, BuildFailure> =>
+): Effect.Effect<GitResult, StageFailure> =>
     Effect.tryPromise({
         try: () => {
             const { promise, resolve, reject } = Promise.withResolvers<GitResult>()
@@ -83,7 +83,7 @@ export const runGit = (
     }).pipe(Effect.uninterruptible)
 
 export const git = Effect.fnUntraced(function* (
-    phase: BuildFailure['phase'],
+    phase: Phase,
     cwd: string,
     operation: string,
     args: readonly string[],
@@ -92,7 +92,7 @@ export const git = Effect.fnUntraced(function* (
     const result = yield* runGit(phase, cwd, operation, args, options)
 
     if (result.code !== 0) {
-        return yield* buildFailure(phase, operation, {
+        return yield* stageFailure(phase, operation, {
             exitCode: result.code,
             detail: result.stderr.toString('utf8'),
         })
@@ -103,12 +103,12 @@ export const git = Effect.fnUntraced(function* (
 
 export const scratchDirectory = Effect.acquireRelease(
     Effect.tryPromise({
-        try: () => mkdtemp(join(tmpdir(), 'loopfab-build-')),
+        try: () => mkdtemp(join(tmpdir(), 'loopfab-run-')),
         catch: fromNode('scratch', 'create-directory'),
     }),
     (path) =>
         Effect.tryPromise(() => rm(path, { recursive: true, force: true })).pipe(
-            Effect.catch(() => Effect.logWarning('Could not remove build scratch directory')),
+            Effect.catch(() => Effect.logWarning('Could not remove a run scratch directory')),
         ),
 )
 
@@ -142,7 +142,7 @@ export const seedSource = Effect.fnUntraced(function* (
     const resolved = yield* git('input', repository, 'resolve-base', ['rev-parse', '--verify', base + '^{commit}'])
 
     if (resolved.toString('utf8').trim() !== base) {
-        return yield* buildFailure('input', 'resolve-base')
+        return yield* stageFailure('input', 'resolve-base')
     }
 
     const source = join(directory, 'source.git')

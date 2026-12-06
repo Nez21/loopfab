@@ -72,7 +72,7 @@ describe('build capture', () => {
                 ),
             )
 
-            expect(failure).toMatchObject({ _tag: 'BuildFailure', phase: 'input', operation: 'resolve-base' })
+            expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'input', operation: 'resolve-base' })
             expect(failure.exitCode).toBe(128)
             expect(failure.detail).toMatch(/^fatal: /m)
             expect(vm.events).toHaveLength(0)

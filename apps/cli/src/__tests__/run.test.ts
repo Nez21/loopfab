@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
-import { BuildFailure } from '@loopfab/build'
+import { StageFailure } from '@loopfab/build'
 import { HostUnsupported, Sandbox } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Effect, Layer, Option, Redacted } from 'effect'
@@ -116,7 +116,7 @@ describe('runIssue', () => {
     it.effect('reports a build failure', (context) =>
         Effect.gen(function* () {
             const { request } = repositoryFixture(context)
-            const failure = new BuildFailure({
+            const failure = new StageFailure({
                 phase: 'intake',
                 operation: 'fetch-bundle',
                 exitCode: 128,

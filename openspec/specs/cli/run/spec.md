@@ -45,7 +45,7 @@ The command SHALL decode the issue with only its file name, use `HEAD` as the ba
 
 ### Requirement: Report every run that reaches the build
 
-A run that reaches the build SHALL print a one-line summary and how to show the run with `loopfab status`, and exit 0 when published, 3 on quota, 4 for any other outcome and 1 for a build failure. A build failure SHALL print its phase, operation, exit code and detail to stderr and say that rerunning continues the run. Check output is kept in the run record, not in a report folder.
+A run that reaches the build SHALL print a one-line summary and how to show the run with `loopfab status`, and exit 0 when published, 3 on quota, 4 for any other outcome and 1 for a stage failure. A stage failure SHALL print its phase, operation, exit code and detail to stderr and say that rerunning continues the run. Check output is kept in the run record, not in a report folder.
 
 #### Scenario: Published
 
@@ -59,7 +59,7 @@ A run that reaches the build SHALL print a one-line summary and how to show the 
 
 #### Scenario: Build failure
 
-- **WHEN** the build fails with `BuildFailure`
+- **WHEN** the build fails with `StageFailure`
 - **THEN** the command exits 1 and prints its phase, operation, exit code and detail
 
 ### Requirement: Limit and report repairs

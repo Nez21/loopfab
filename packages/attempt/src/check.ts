@@ -3,15 +3,15 @@ import { join } from 'node:path'
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect } from 'effect'
 
-import { buildFailure, fromSandbox } from './failure.ts'
+import { fromSandbox, stageFailure } from './failure.ts'
 import { BASE_REF, fetchArgs, git, initBare, runGit } from './git.ts'
-import type { BuildInput, CheckResult } from './model.ts'
+import type { AttemptInput, CheckResult, CheckSpec } from './model.ts'
 
 const MAX_CHECK_OUTPUT_BYTES = 64 * 1024
 
-const makeCommit = Effect.fnUntraced(function* (
+export const makeCommit = Effect.fnUntraced(function* (
     phase: 'check' | 'publish',
-    input: BuildInput,
+    input: AttemptInput,
     source: string,
     tree: string,
     message: string,
@@ -32,8 +32,9 @@ const makeCommit = Effect.fnUntraced(function* (
     return commit.toString('utf8').trim()
 })
 
-export const checkCandidate = Effect.fnUntraced(function* (
-    input: BuildInput,
+export const runCheck = Effect.fnUntraced(function* (
+    input: AttemptInput,
+    check: CheckSpec,
     directory: string,
     source: string,
     tree: string,
@@ -49,8 +50,8 @@ export const checkCandidate = Effect.fnUntraced(function* (
             const sandbox = yield* Sandbox
             const vm = yield* sandbox
                 .create({
-                    label: 'build-check',
-                    image: input.checkImage,
+                    label: check.label,
+                    image: check.image,
                     mounts: [{ host: checkSource, guest: SOURCE }],
                 })
                 .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
@@ -59,9 +60,9 @@ export const checkCandidate = Effect.fnUntraced(function* (
             return yield* vm
                 .exec({
                     cmd: 'sh',
-                    args: ['-c', input.check.command],
+                    args: ['-c', check.command],
                     cwd: WORK,
-                    timeoutMs: input.check.timeoutMs,
+                    timeoutMs: check.timeoutMs,
                     maxOutputBytes: MAX_CHECK_OUTPUT_BYTES,
                 })
                 .pipe(
@@ -76,15 +77,14 @@ export const checkCandidate = Effect.fnUntraced(function* (
     )
 })
 
-export const publishCandidate = Effect.fnUntraced(function* (
-    input: BuildInput,
+export const publishTree = Effect.fnUntraced(function* (
+    input: AttemptInput,
     repository: string,
     source: string,
     tree: string,
-    check: CheckResult,
+    branch: string,
 ) {
     const commit = yield* makeCommit('publish', input, source, tree, input.message)
-    const branch = `loopfab/${input.workItem.id}`
     const reference = `refs/heads/${branch}`
     yield* git('publish', repository, 'transfer-commit', fetchArgs(source, commit))
 
@@ -93,16 +93,16 @@ export const publishCandidate = Effect.fnUntraced(function* (
     })
 
     if (update.code === 0) {
-        return { _tag: 'published', branch, commit, check } as const
+        return { _tag: 'published', branch, commit } as const
     }
 
     const existing = yield* runGit('publish', repository, 'check-branch-conflict', ['show-ref', '--exists', reference])
 
     if (existing.code === 0) {
-        return { _tag: 'branch-conflict', check } as const
+        return { _tag: 'branch-conflict' } as const
     }
 
-    return yield* buildFailure('publish', 'create-branch', {
+    return yield* stageFailure('publish', 'create-branch', {
         exitCode: update.code,
         detail: update.stderr.toString('utf8'),
     })
