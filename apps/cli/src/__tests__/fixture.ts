@@ -40,6 +40,7 @@ export function repositoryFixture(context: TestContext) {
         cwd: repository,
         issue: 'issues/fix-widget.md',
         check: { command: 'node --test', timeoutMs: 1000 },
+        maxRepairs: 2,
         baseUrl: 'https://api.example/v1',
         model: 'model-a',
         key: Option.some(Redacted.make('secret-key')),

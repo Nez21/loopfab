@@ -55,6 +55,7 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
             }),
         checkImage: Option.getOrElse(request.checkImage, () => request.agentImage),
         check: request.check,
+        maxRepairs: request.maxRepairs,
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('BuildFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),

@@ -101,13 +101,20 @@ it.live.skipIf(!isEnabled)(
 
                     const layer = makeCodexAgent(vm, { baseUrl, model, secretEnv: SECRET_ENV, timeoutMs: 120_000 })
                     yield* Agent.use((agent) =>
-                        agent.run(
-                            'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Do not change any other files.',
-                        ),
+                        Effect.gen(function* () {
+                            yield* agent.run(
+                                'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Do not change any other files.',
+                            )
+                            yield* agent.run(
+                                'Append the line you wrote in your previous turn to /work/hello.txt once more. Do not change any other files.',
+                            )
+                        }),
                     ).pipe(Effect.provide(layer))
 
                     const file = yield* vm.exec({ cmd: 'cat', args: ['/work/hello.txt'] })
-                    expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\n').toBe(true)
+                    expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\nloopfab-codex-smoke\n').toBe(
+                        true,
+                    )
                     const marker = yield* vm.exec({
                         cmd: 'test',
                         args: ['!', '-e', '/tmp/loopfab-candidate-mcp-started'],

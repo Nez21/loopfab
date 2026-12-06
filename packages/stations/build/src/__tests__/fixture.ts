@@ -52,6 +52,7 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
         bindAgent: () => makeAgentFake(() => Effect.void),
         checkImage: IMAGE,
         check: { command: 'node --test', timeoutMs: 1000 },
+        maxRepairs: 0,
     }
 
     const bundle = (reference = CANDIDATE_REF, commit = git('rev-parse', 'HEAD')) => {

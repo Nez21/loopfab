@@ -4,11 +4,12 @@ Implements the `Agent` contract with the Codex CLI in a caller-owned microVM. De
 
 - Use `Vm` for all guest interaction. Do not run a host Codex process, create a VM, or take the real gateway credential as an adapter option.
 - Codex stdout is untrusted protocol input. Never log the prompt, the transcript, or raw causes. Preserve interruption.
+- The binding records the `thread.started` id and resumes it with `codex exec resume` on later turns. Sessions live in the VM's `CODEX_HOME`, so they end with the VM.
 - Ordinary tests use recorded events and guest command doubles. Real turns belong in the opt-in microVM smoke test.
 
 ## Gateway smoke test
 
-Build and cache-load `images/agent-codex/` first. Run from the repository root with `LOOPFAB_CODEX_SMOKE_KEY` supplied securely in the environment. The test makes a real model request.
+Build and cache-load `images/agent-codex/` first. Run from the repository root with `LOOPFAB_CODEX_SMOKE_KEY` supplied securely in the environment. The test makes two real model requests, the second resuming the first.
 
 ```sh
 LOOPFAB_CODEX_SMOKE=1 \

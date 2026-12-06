@@ -70,10 +70,9 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
 
         const runs = join(repository, '.git', 'loopfab', 'runs')
         const [run] = readdirSync(runs)
-        expect(JSON.parse(readFileSync(join(runs, run ?? '', 'outcome.json'), 'utf8'))).toMatchObject({
-            _tag: 'published',
-            check: { exitCode: 0 },
-        })
+        const outcome = JSON.parse(readFileSync(join(runs, run ?? '', 'outcome.json'), 'utf8'))
+        expect(outcome._tag).toBe('published')
+        expect(outcome.checks.at(-1)).toMatchObject({ exitCode: 0 })
     }, 600_000)
 
     it('ends as quota when the API answers 429', (context) => {

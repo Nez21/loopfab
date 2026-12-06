@@ -13,6 +13,7 @@ export interface RunRequest {
     readonly agentImage: string
     readonly checkImage: Option.Option<string>
     readonly agentTimeoutMs: number
+    readonly maxRepairs: number
     readonly dns: Option.Option<string>
     readonly dnsAllowPrivate: boolean
 }

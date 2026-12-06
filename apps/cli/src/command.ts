@@ -8,6 +8,7 @@ import type { Build } from './run.ts'
 import { exitCode, summary } from './summary.ts'
 
 const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 const fromEnv = (name: string, variable: string, description: string) =>
     Flag.String(name).pipe(
@@ -30,6 +31,11 @@ export const makeCli = (build: Build) => {
                 Flag.withSchema(Seconds),
                 Flag.withDescription('Agent turn timeout in seconds'),
                 Flag.withDefault(1800),
+            ),
+            maxRepairs: Flag.Int('max-repairs').pipe(
+                Flag.withSchema(Count),
+                Flag.withDescription('Repair turns allowed after a failed check'),
+                Flag.withDefault(2),
             ),
             baseUrl: fromEnv('base-url', BASE_URL_ENV, 'Responses API base URL').pipe(
                 Flag.withDefault('https://api.openai.com/v1'),
@@ -59,6 +65,7 @@ export const makeCli = (build: Build) => {
                     agentImage: flags.agentImage,
                     checkImage: flags.checkImage,
                     agentTimeoutMs: flags.agentTimeout * 1000,
+                    maxRepairs: flags.maxRepairs,
                     dns: flags.dns,
                     dnsAllowPrivate: flags.dnsAllowPrivate,
                 },

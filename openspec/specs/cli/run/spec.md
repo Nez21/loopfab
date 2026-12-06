@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-cli-run. Update Purpose after archive.
+Let a user run the build stage on an issue file from their own repository, refusing hosts and repositories it cannot support and leaving a report of every run that reaches the build.
 
 ## Requirements
 
@@ -45,7 +45,7 @@ The command SHALL decode the issue with only its file name, use `HEAD` as the ba
 
 ### Requirement: Report every run that reaches the build
 
-A run that reaches the build SHALL write `<git-common-dir>/loopfab/runs/<id>-<timestamp>/outcome.json`, plus `check.stdout` and `check.stderr` when a check ran, or `failure.json` for a build failure. It SHALL print a one-line summary and the report folder, and exit 0 when published, 3 on quota, 4 for any other outcome and 1 for a build failure.
+A run that reaches the build SHALL write `<git-common-dir>/loopfab/runs/<id>-<timestamp>/outcome.json`, plus `check-<n>.stdout` and `check-<n>.stderr` for each check that ran, or `failure.json` for a build failure. It SHALL print a one-line summary and the report folder, and exit 0 when published, 3 on quota, 4 for any other outcome and 1 for a build failure.
 
 #### Scenario: Published
 
@@ -61,3 +61,12 @@ A run that reaches the build SHALL write `<git-common-dir>/loopfab/runs/<id>-<ti
 
 - **WHEN** the build fails with `BuildFailure`
 - **THEN** the command exits 1 and `failure.json` holds its phase, operation, exit code and detail
+
+### Requirement: Limit and report repairs
+
+`loopfab run` SHALL accept `--max-repairs <n>`, a non-negative integer defaulting to 2, and pass it to the build. Checks in the report SHALL be numbered from 1, and the summary SHALL name the number of repairs when any ran.
+
+#### Scenario: Published after one repair
+
+- **WHEN** the first check fails and the second passes
+- **THEN** the command exits 0, the summary mentions one repair, and the report holds `check-1.*` and `check-2.*`

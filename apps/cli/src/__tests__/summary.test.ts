@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { RunResult } from '../report.ts'
 import { exitCode, summary } from '../summary.ts'
 
-const context = { id: 'fix-widget', base: 'b'.repeat(40) }
+const context = { id: 'fix-widget', base: 'b'.repeat(40), checks: [] }
 const exited = {
     _tag: 'exited',
     exitCode: 1,
@@ -24,11 +24,21 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
                 branch: 'loopfab/fix-widget',
                 commit: 'c1',
                 check: { ...exited, exitCode: 0 },
+                checks: [{ ...exited, exitCode: 0 }],
             },
         },
         0,
         'published loopfab/fix-widget at c1',
     ],
+    [
+        {
+            _tag: 'finished',
+            outcome: { ...context, _tag: 'check-failed', check: exited, checks: [exited, exited, exited] },
+        },
+        4,
+        'check-failed: check exited 1 after 2 repairs',
+    ],
+    [{ _tag: 'finished', outcome: { ...context, _tag: 'quota', checks: [exited] } }, 3, 'quota after 1 repair'],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'quota' } }, 3, 'quota'],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'no-changes' } }, 4, 'no-changes'],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'invalid-candidate' } }, 4, 'invalid-candidate'],

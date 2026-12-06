@@ -51,7 +51,7 @@ describe('build capture', () => {
                     ),
             }).pipe(Effect.provide(vm.layer))
 
-            expect(result).toEqual({ ...expected, id: 'fixture', base: repository.base })
+            expect(result).toEqual({ ...expected, id: 'fixture', base: repository.base, checks: [] })
             expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
             expect(vm.events.at(-1)?._tag).toBe('Released')
             expect(existsSync(source)).toBe(false)
@@ -313,7 +313,7 @@ describe('check and publication', () => {
             expect(readFileSync(join(repository.repository, '.git/index'))).toEqual(index)
             expect(readFileSync(join(repository.repository, 'base.txt'), 'utf8')).toBe('unstaged\n')
             const lifecycle = vm.events.filter((event) => event._tag !== 'Exec')
-            expect(lifecycle.map((event) => event._tag)).toEqual(['Created', 'Released', 'Created', 'Released'])
+            expect(lifecycle.map((event) => event._tag)).toEqual(['Created', 'Created', 'Released', 'Released'])
 
             for (const event of lifecycle) {
                 if (event._tag === 'Created') {
@@ -376,6 +376,102 @@ describe('check and publication', () => {
             expect(exit._tag === 'Failure' && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
             expect(vm.events.at(-1)?._tag).toBe('Released')
             expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+        }),
+    )
+})
+
+const agentRuns = (repository: GitFixture, quotaOn?: number) => {
+    const prompts: string[] = []
+    const input = {
+        ...repository.input,
+        bindAgent: () =>
+            makeAgentFake((prompt) =>
+                Effect.suspend(() => {
+                    prompts.push(prompt)
+
+                    return prompts.length === quotaOn ? Effect.fail(new Quota()) : Effect.void
+                }),
+            ),
+    }
+
+    return { prompts, input }
+}
+
+describe('build repair', () => {
+    const failing = {
+        ...passed,
+        exitCode: 1,
+        stdout: `${'x'.repeat(9000)}tail-of-stdout\n`,
+        stderr: 'assertion failed\n',
+    }
+
+    const repairFixture = (context: Parameters<typeof fixture>[0], results: readonly (typeof passed)[]) => {
+        const repository = fixture(context)
+        writeCommit(repository, 'candidate.txt', 'candidate\n')
+        let checks = 0
+        const vm = sandboxFixture(repository.base, repository.bundle(), () =>
+            Effect.sync(() => results[Math.min(checks++, results.length - 1)] ?? passed),
+        )
+
+        return { repository, vm }
+    }
+
+    it.effect('repairs a failed check in the same session and publishes the fix', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = repairFixture(context, [failing, passed])
+            const { prompts, input } = agentRuns(repository)
+            const outcome = yield* runBuild({ ...input, maxRepairs: 2 }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('published')
+            expect(outcome.checks.map((check) => check._tag === 'exited' && check.exitCode)).toEqual([1, 0])
+            expect(prompts).toHaveLength(2)
+            expect(prompts[0]).toBe('Build the fixture')
+            expect(prompts[1]).toContain('`node --test` exited with code 1')
+            expect(prompts[1]).toContain('tail-of-stdout')
+            expect(prompts[1]).toContain('assertion failed')
+            expect(prompts[1]).not.toContain('x'.repeat(8193))
+            const agents = vm.events.filter((event) => event._tag === 'Created' && event.spec.label === 'build-agent')
+            expect(agents).toHaveLength(1)
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(3)
+            expect(vm.events.at(-1)?._tag).toBe('Released')
+        }),
+    )
+
+    it.effect.each([0, 1])('stops after %i repairs and creates no branch', (maxRepairs, context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = repairFixture(context, [failing])
+            const { prompts, input } = agentRuns(repository)
+            const outcome = yield* runBuild({ ...input, maxRepairs }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('check-failed')
+            expect(outcome.checks).toHaveLength(maxRepairs + 1)
+            expect(prompts).toHaveLength(maxRepairs + 1)
+            expect(repository.git('branch', '--list', 'loopfab/*')).toBe('')
+        }),
+    )
+
+    it.effect('reports quota during a repair with the checks that already ran', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = repairFixture(context, [failing])
+            const { prompts, input } = agentRuns(repository, 2)
+            const outcome = yield* runBuild({ ...input, maxRepairs: 2 }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('quota')
+            expect(outcome.checks).toHaveLength(1)
+            expect(prompts).toHaveLength(2)
+        }),
+    )
+
+    it.effect.each([-1, 1.5])('rejects maxRepairs %s', (maxRepairs, context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            const error = yield* Effect.flip(
+                runBuild({ ...repository.input, maxRepairs }).pipe(
+                    Effect.provide(sandboxFixture(repository.base).layer),
+                ),
+            )
+
+            expect(error).toMatchObject({ phase: 'input', operation: 'validate-repairs' })
         }),
     )
 })

@@ -27,17 +27,16 @@ const files = (result: RunResult): Record<string, string> => {
         return { 'failure.json': json({ phase, operation, exitCode, detail }) }
     }
 
-    const outcome = result.outcome
+    const { checks, ...outcome } = result.outcome
+    const fields = Object.fromEntries(Object.entries(outcome).filter(([key]) => key !== 'check'))
 
-    if (!('check' in outcome)) {
-        return { 'outcome.json': json(outcome) }
-    }
-
-    return {
-        'outcome.json': json({ ...outcome, check: checkSummary(outcome.check) }),
-        'check.stdout': outcome.check.stdout,
-        'check.stderr': outcome.check.stderr,
-    }
+    return Object.fromEntries([
+        ['outcome.json', json({ ...fields, checks: checks.map((check) => checkSummary(check)) })],
+        ...checks.flatMap((check, index) => [
+            [`check-${index + 1}.stdout`, check.stdout],
+            [`check-${index + 1}.stderr`, check.stderr],
+        ]),
+    ])
 }
 
 export const writeReport = (directory: string, result: RunResult) =>

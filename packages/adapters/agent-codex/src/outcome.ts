@@ -18,6 +18,7 @@ const decodeCompletion = Schema.decodeUnknownOption(
         }),
     }),
 )
+const decodeThread = Schema.decodeUnknownOption(Schema.Struct({ thread_id: Schema.String.check(Schema.isUUID()) }))
 const decodeFailure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }))
 
 type Terminal = 'completed' | 'failed' | 'quota'
@@ -30,6 +31,14 @@ class Outcome {
     private buffer = new Uint8Array(0)
 
     private pending = 0
+
+    private readonly expected: string | undefined
+
+    thread: string | undefined
+
+    constructor(expected: string | undefined) {
+        this.expected = expected
+    }
 
     private record(bytes: Uint8Array): boolean {
         let text: string
@@ -53,6 +62,24 @@ class Outcome {
         }
 
         switch (event.value.type) {
+            case 'thread.started': {
+                const started = decodeThread(json.value)
+
+                if (this.thread !== undefined || Option.isNone(started)) {
+                    return false
+                }
+
+                const thread = started.value.thread_id
+
+                if (this.expected !== undefined && thread !== this.expected) {
+                    return false
+                }
+
+                this.thread = thread
+
+                return true
+            }
+
             case 'turn.completed': {
                 if (this.terminal !== undefined || Option.isNone(decodeCompletion(json.value))) {
                     return false
@@ -179,11 +206,19 @@ class Outcome {
     }
 }
 
-export const readOutcome = <E>(events: Stream.Stream<ExecEvent, E>): Effect.Effect<void, E | AgentError | Quota> =>
-    Effect.gen(function* () {
-        const outcome = new Outcome()
+export const readOutcome = <E>(
+    events: Stream.Stream<ExecEvent, E>,
+    expected: string | undefined,
+    record: (thread: string) => Effect.Effect<void>,
+): Effect.Effect<void, E | AgentError | Quota> => {
+    const outcome = new Outcome(expected)
+
+    return Effect.gen(function* () {
         yield* Stream.runForEach(events, (event) =>
             outcome.push(event) ? Effect.void : Effect.fail(new AgentError({ reason: 'protocol' })),
         )
         yield* outcome.finish()
-    })
+    }).pipe(
+        Effect.ensuring(Effect.suspend(() => (outcome.thread === undefined ? Effect.void : record(outcome.thread)))),
+    )
+}

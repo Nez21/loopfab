@@ -9,6 +9,7 @@ import { Effect, Layer, Option, Redacted } from 'effect'
 
 import type { RunRequest } from '../request.ts'
 import { runIssue } from '../run.ts'
+import { summary } from '../summary.ts'
 
 import { IMAGE, buildFake, repositoryFixture, temporaryDirectory, write } from './fixture.ts'
 
@@ -22,7 +23,15 @@ const exited = {
 } as const
 
 const published = (id: string, base: string) =>
-    ({ _tag: 'published', id, base, branch: `loopfab/${id}`, commit: 'c'.repeat(40), check: exited }) as const
+    ({
+        _tag: 'published',
+        id,
+        base,
+        branch: `loopfab/${id}`,
+        commit: 'c'.repeat(40),
+        check: exited,
+        checks: [exited],
+    }) as const
 
 const sandbox = makeSandboxFake().layer
 
@@ -51,19 +60,50 @@ describe('runIssue', () => {
             })
             expect(input?.agentVm.dns).toBeUndefined()
             expect(ran.report).toBe(join(repository, '.git', 'loopfab', 'runs', 'fix-widget-19700101T000000Z'))
+            expect(input?.maxRepairs).toBe(2)
             expect(JSON.parse(readFileSync(join(ran.report, 'outcome.json'), 'utf8'))).toEqual({
-                ...published('fix-widget', base),
-                check: { _tag: 'exited', exitCode: 0, stdoutTruncated: false, stderrTruncated: true },
+                _tag: 'published',
+                id: 'fix-widget',
+                base,
+                branch: 'loopfab/fix-widget',
+                commit: 'c'.repeat(40),
+                checks: [{ _tag: 'exited', exitCode: 0, stdoutTruncated: false, stderrTruncated: true }],
             })
-            expect(readFileSync(join(ran.report, 'check.stdout'), 'utf8')).toBe('tests passed\n')
-            expect(readFileSync(join(ran.report, 'check.stderr'), 'utf8')).toBe('warning\n')
+            expect(readFileSync(join(ran.report, 'check-1.stdout'), 'utf8')).toBe('tests passed\n')
+            expect(readFileSync(join(ran.report, 'check-1.stderr'), 'utf8')).toBe('warning\n')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('numbers each check of a repaired run in the report', (context) =>
+        Effect.gen(function* () {
+            const { request } = repositoryFixture(context)
+            const failed = { ...exited, exitCode: 1, stdout: 'first\n', stderr: 'boom\n' }
+            const fake = buildFake((input) => ({
+                ...published(input.workItem.id, input.base),
+                checks: [failed, exited],
+            }))
+
+            const ran = yield* runIssue({ ...request, maxRepairs: 1 }, fake.build)
+
+            expect(fake.inputs[0]?.maxRepairs).toBe(1)
+            const outcome = JSON.parse(readFileSync(join(ran.report, 'outcome.json'), 'utf8'))
+            expect(outcome.checks.map((check: { exitCode: number }) => check.exitCode)).toEqual([1, 0])
+            expect(readFileSync(join(ran.report, 'check-1.stdout'), 'utf8')).toBe('first\n')
+            expect(readFileSync(join(ran.report, 'check-1.stderr'), 'utf8')).toBe('boom\n')
+            expect(readFileSync(join(ran.report, 'check-2.stdout'), 'utf8')).toBe('tests passed\n')
+            expect(summary(ran.result)).toBe(`published loopfab/fix-widget at ${'c'.repeat(40)} after 1 repair`)
         }).pipe(Effect.provide(sandbox)),
     )
 
     it.effect('passes the API port, DNS resolver and check image to the build', (context) =>
         Effect.gen(function* () {
             const { request } = repositoryFixture(context)
-            const fake = buildFake((input) => ({ _tag: 'no-changes', id: input.workItem.id, base: input.base }))
+            const fake = buildFake((input) => ({
+                _tag: 'no-changes',
+                id: input.workItem.id,
+                base: input.base,
+                checks: [],
+            }))
             const checkImage = `check@sha256:${'1'.repeat(64)}`
 
             yield* runIssue(
@@ -116,7 +156,12 @@ describe('runIssue', () => {
             git('add', 'issues/fix-widget.md')
             git('commit', '-m', 'issue')
             write(repository, 'issues/fix-widget.md', 'Fix the widget properly.\n')
-            const fake = buildFake((input) => ({ _tag: 'no-changes', id: input.workItem.id, base: input.base }))
+            const fake = buildFake((input) => ({
+                _tag: 'no-changes',
+                id: input.workItem.id,
+                base: input.base,
+                checks: [],
+            }))
 
             yield* runIssue(request, fake.build)
 
@@ -130,7 +175,7 @@ describe('runIssue', () => {
             rmSync(join(repository, 'issues'), { recursive: true })
             const outside = temporaryDirectory(context)
             write(outside, 'anything.md', '---\nid: from-frontmatter\n---\nBody\n')
-            const fake = buildFake((input) => ({ _tag: 'quota', id: input.workItem.id, base: input.base }))
+            const fake = buildFake((input) => ({ _tag: 'quota', id: input.workItem.id, base: input.base, checks: [] }))
 
             const ran = yield* runIssue({ ...request, issue: join(outside, 'anything.md') }, fake.build)
 

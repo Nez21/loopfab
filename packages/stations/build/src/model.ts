@@ -13,6 +13,7 @@ export interface BuildInput {
     readonly bindAgent: (vm: Vm) => Layer.Layer<Agent>
     readonly checkImage: string
     readonly check: { readonly command: string; readonly timeoutMs: number }
+    readonly maxRepairs: number
 }
 
 export type CheckResult =
@@ -27,7 +28,11 @@ type BuildDisposition =
     | { readonly _tag: 'check-failed' | 'branch-conflict'; readonly check: CheckResult }
     | { readonly _tag: 'published'; readonly branch: string; readonly commit: string; readonly check: CheckResult }
 
-export type BuildOutcome = BuildDisposition & { readonly id: string; readonly base: string }
+export type BuildOutcome = BuildDisposition & {
+    readonly id: string
+    readonly base: string
+    readonly checks: readonly CheckResult[]
+}
 
 export class BuildFailure extends Schema.TaggedError<BuildFailure>()('BuildFailure', {
     phase: Schema.Literals(['input', 'scratch', 'capture', 'intake', 'check', 'publish']),

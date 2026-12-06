@@ -1,7 +1,7 @@
 import { it } from '@effect/vitest'
 import { AgentError, Quota } from '@loopfab/contracts'
 import type { ExecEvent } from '@loopfab/sandbox'
-import { Effect, Stream } from 'effect'
+import { Effect, Exit, Stream } from 'effect'
 import { expect } from 'vitest'
 
 import { readOutcome } from '../outcome.ts'
@@ -17,7 +17,19 @@ const completion =
     '{"type":"turn.completed","usage":{"input_tokens":23834,"cached_input_tokens":22272,"cache_write_input_tokens":0,"output_tokens":67,"reasoning_output_tokens":0}}'
 const quota = 'exceeded retry limit, last status: 429 Too Many Requests'
 const failed = (message: string) => JSON.stringify({ type: 'turn.failed', error: { message } })
-const outcome = (...events: ExecEvent[]) => readOutcome(Stream.fromIterable(events))
+const outcome = (...events: ExecEvent[]) => readOutcome(Stream.fromIterable(events), undefined, () => Effect.void)
+const THREAD = '01a2475a-ee62-73c1-ae77-9f3c99bea006'
+const OTHER = '01a2475a-ee62-73c1-ae77-9f3c99bea007'
+const started = (id: string) => `${JSON.stringify({ type: 'thread.started', thread_id: id })}\n`
+const threadOf = (expected: string | undefined, ...events: ExecEvent[]) =>
+    Effect.gen(function* () {
+        const seen: string[] = []
+        const exit = yield* Effect.exit(
+            readOutcome(Stream.fromIterable(events), expected, (id) => Effect.sync(() => void seen.push(id))),
+        )
+
+        return { seen, exit }
+    })
 
 it.effect('frames split UTF-8 and records across stderr, CRLF, and EOF', () =>
     Effect.gen(function* () {
@@ -89,5 +101,39 @@ it.effect.each([
 ] satisfies readonly (readonly [string, ExecEvent[], AgentError])[])('rejects %s', ([, events, error]) =>
     Effect.gen(function* () {
         expect(yield* Effect.flip(outcome(...events))).toEqual(error)
+    }),
+)
+
+it.effect('records the thread even when the turn fails', () =>
+    Effect.gen(function* () {
+        const passed = yield* threadOf(undefined, stdout(started(THREAD)), stdout(`${completion}\n`), exit(0))
+        expect(passed.seen).toEqual([THREAD])
+        expect(passed.exit._tag).toBe('Success')
+
+        const failedTurn = yield* threadOf(undefined, stdout(started(THREAD)), stdout(`${failed('boom')}\n`), exit(1))
+        expect(failedTurn.seen).toEqual([THREAD])
+        expect(failedTurn.exit._tag).toBe('Failure')
+    }),
+)
+
+it.effect('accepts a resumed turn with the same or no thread event', () =>
+    Effect.gen(function* () {
+        const same = yield* threadOf(THREAD, stdout(started(THREAD)), stdout(`${completion}\n`), exit(0))
+        expect(same.exit._tag).toBe('Success')
+
+        const silent = yield* threadOf(THREAD, stdout(`${completion}\n`), exit(0))
+        expect(silent.exit._tag).toBe('Success')
+        expect(silent.seen).toEqual([])
+    }),
+)
+
+it.effect.each([
+    ['another thread on resume', THREAD, [started(OTHER)]],
+    ['a second thread event', undefined, [started(THREAD), started(THREAD)]],
+    ['a thread id that is not a UUID', undefined, [started('../../etc')]],
+] as const)('rejects %s as a protocol failure', ([, expected, lines]) =>
+    Effect.gen(function* () {
+        const result = yield* threadOf(expected, stdout(lines.join('')), stdout(`${completion}\n`), exit(0))
+        expect(result.exit).toEqual(Exit.fail(new AgentError({ reason: 'protocol' })))
     }),
 )

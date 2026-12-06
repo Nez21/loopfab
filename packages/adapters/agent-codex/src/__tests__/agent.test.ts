@@ -150,3 +150,40 @@ it.effect.each([
         expect(starts).toBe(0)
     }),
 )
+
+it.effect('resumes the recorded thread on later turns of the same binding', () =>
+    Effect.gen(function* () {
+        const thread = '01a2475a-ee62-73c1-ae77-9f3c99bea006'
+        const started: ExecEvent = {
+            _tag: 'Stdout',
+            data: new TextEncoder().encode(`${JSON.stringify({ type: 'thread.started', thread_id: thread })}\n`),
+        }
+        const commands: Command[] = []
+        const open: Vm['execStreamWithStdin'] = (command) =>
+            Effect.sync((): InteractiveExec => {
+                commands.push(command)
+
+                return {
+                    events: Stream.make(started, completion, { _tag: 'Exit', code: 0 } satisfies ExecEvent),
+                    write: () => Effect.void,
+                    closeStdin: Effect.void,
+                }
+            })
+        const fake = makeSandboxFake()
+        const vm = yield* fake.service.create({ label: 'codex-test', image: 'fixture:latest', allowUnpinned: true })
+        const layer = makeCodexAgent({ ...vm, execStreamWithStdin: open }, options)
+        const first = yield* Agent.pipe(Effect.provide(layer))
+        yield* first.run('build')
+        yield* first.run('repair')
+
+        const fresh = yield* Agent.pipe(Effect.provide(layer))
+        yield* fresh.run('other')
+
+        const args = commands.map((command) => command.args ?? [])
+        expect(args[0]?.slice(0, 2)).toEqual(['exec', '--json'])
+        expect(args[0]).not.toContain('--ephemeral')
+        expect(args[1]?.slice(0, 3)).toEqual(['exec', 'resume', '--json'])
+        expect(args[1]?.slice(-2)).toEqual([thread, '-'])
+        expect(args[2]?.slice(0, 2)).toEqual(['exec', '--json'])
+    }),
+)

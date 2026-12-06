@@ -1,3 +1,5 @@
+import type { BuildOutcome } from '@loopfab/build'
+
 import type { RunResult } from './report.ts'
 
 export const exitCode = (result: RunResult): number => {
@@ -28,7 +30,13 @@ export const summary = (result: RunResult): string => {
     }
 
     const outcome = result.outcome
+    const repairs = 'check' in outcome ? outcome.checks.length - 1 : outcome.checks.length
+    const suffix = repairs > 0 ? ` after ${repairs} ${repairs === 1 ? 'repair' : 'repairs'}` : ''
 
+    return `${describe(outcome)}${suffix}`
+}
+
+const describe = (outcome: BuildOutcome) => {
     switch (outcome._tag) {
         case 'published': {
             return `published ${outcome.branch} at ${outcome.commit}`
