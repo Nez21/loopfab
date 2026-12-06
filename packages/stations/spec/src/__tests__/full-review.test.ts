@@ -113,7 +113,7 @@ describe('full Goldfish review', () => {
                 review: { full: stages, turns: [assessment, clean, clean, ...pass] },
             })
             const outcome = yield* runSpec(full(run.input)).pipe(Effect.provide(run.layer))
-            expect(outcome._tag).toBe('review-failed')
+            expect(outcome).toMatchObject({ _tag: 'review-failed', reason: 'incomplete-report' })
             expect(firstLines(run.reviewed)).toEqual(['Initial', 'Comprehend', 'Comprehend'])
             expect((yield* record).reviews[1]?.result._tag).toBe('incomplete')
             expect(run.git('branch', '--list', 'loopfab/spec/fixture')).toBe('')

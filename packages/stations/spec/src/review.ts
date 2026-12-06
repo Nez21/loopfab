@@ -68,6 +68,14 @@ export const consolidateFindings = (reviews: Iterable<Review>) => {
         .toSorted((left, right) => priority[left.severity] - priority[right.severity])
 }
 
+export const blockingFindings = (run: {
+    readonly reviews: readonly Review[]
+    readonly reviewCandidate: string | undefined
+}) =>
+    consolidateFindings(run.reviews.filter(({ tree }) => tree === run.reviewCandidate)).filter(
+        ({ severity }) => severity !== 'nit',
+    )
+
 export const validReviewPlan = (stages: readonly SpecReviewStage[]) => {
     const names = new Set<string>()
     const ids = new Set<string>()

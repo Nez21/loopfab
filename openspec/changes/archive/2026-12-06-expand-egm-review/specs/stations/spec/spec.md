@@ -41,6 +41,15 @@ The station SHALL run independent post-draft review only when requested. The rev
 
 ## ADDED Requirements
 
+### Requirement: Explain why a final review failed
+
+A `review-failed` outcome SHALL name its reason: `repairs-exhausted`, `unanswerable-questions`, `invalid-dispatch`, `missing-prompt`, `missing-prior-report` or `incomplete-report`. The run record SHALL keep the reason and the reports of the current candidate, so the blocking findings stay readable after the run ends.
+
+#### Scenario: Findings left after the last repair
+
+- **WHEN** blocking findings remain on the candidate and no repairs are left
+- **THEN** the outcome is `review-failed` with reason `repairs-exhausted` and the recorded reviews hold those findings
+
 ### Requirement: Complete upstream brainstorming before drafting
 
 When the adapter requires brainstorming, the station SHALL require explicit user readiness before Goldfish dispatch and explicit user alignment on the synthesized brief before drafting. It SHALL preserve the brief and planning progress through the shared interview and SHALL require evidence that the skill's fresh reviewers completed. It SHALL stop with an actionable outcome if fresh collaboration is unavailable or incomplete rather than substituting a self-review or accepting a draft.

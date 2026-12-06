@@ -13,6 +13,17 @@ export interface SpecInput extends AttemptInput, InterviewInput {
     readonly finalReview?: boolean
 }
 
+export const REVIEW_FAILURES = [
+    'repairs-exhausted',
+    'unanswerable-questions',
+    'invalid-dispatch',
+    'missing-prompt',
+    'missing-prior-report',
+    'incomplete-report',
+] as const
+
+export type ReviewFailure = (typeof REVIEW_FAILURES)[number]
+
 export type SpecCheck = CheckResult & { readonly problems: readonly SpecProblem[] }
 
 type SpecDisposition =
@@ -20,7 +31,7 @@ type SpecDisposition =
     | { readonly _tag: 'agent-error'; readonly reason: AgentErrorReason; readonly exitCode?: number }
     | { readonly _tag: 'questions'; readonly questions: readonly Question[] }
     | { readonly _tag: 'check-failed'; readonly problems: readonly SpecProblem[] }
-    | { readonly _tag: 'review-failed' }
+    | { readonly _tag: 'review-failed'; readonly reason?: ReviewFailure }
     | { readonly _tag: 'branch-conflict' }
     | { readonly _tag: 'planning-failed' }
     | { readonly _tag: 'published'; readonly branch: string; readonly commit: string }

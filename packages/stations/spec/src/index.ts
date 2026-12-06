@@ -45,7 +45,8 @@ import { consolidateFindings, draftWorkspace, reviewWorkspace, runReview, validR
 
 export { loadRun } from './journal.ts'
 export type { RecordedRun } from './journal.ts'
-export type { SpecCheck, SpecInput, SpecOutcome } from './model.ts'
+export type { ReviewFailure, SpecCheck, SpecInput, SpecOutcome } from './model.ts'
+export { blockingFindings } from './review.ts'
 
 const DRAFT_DIRECTORY = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^/\0]+(?:\/[^/\0]+)*$/s
 
@@ -341,7 +342,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
             }
 
             if (dispatch._tag === 'invalid') {
-                return { _tag: 'review-failed' } as const
+                return { _tag: 'review-failed', reason: 'invalid-dispatch' } as const
             }
 
             const prompts = new Map(dispatch.assignments.map(({ id, prompt }) => [id, prompt]))
@@ -354,7 +355,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                 }
 
                 if (completed !== undefined) {
-                    return { _tag: 'review-failed' } as const
+                    return { _tag: 'review-failed', reason: 'incomplete-report' } as const
                 }
 
                 let view = workspace
@@ -372,7 +373,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     const report = reviews.get(id)
 
                     if (report?.result._tag !== 'complete') {
-                        return { _tag: 'review-failed' } as const
+                        return { _tag: 'review-failed', reason: 'missing-prior-report' } as const
                     }
 
                     prior.push(report)
@@ -381,7 +382,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                 const prompt = reviewer.prompt ?? prompts.get(reviewer.id)
 
                 if (prompt === undefined) {
-                    return { _tag: 'review-failed' } as const
+                    return { _tag: 'review-failed', reason: 'missing-prompt' } as const
                 }
 
                 const turn = runReview(input, directory, view, tree, { ...reviewer, prompt }, prior, {
@@ -417,7 +418,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                 progress = { ...progress, reviews: [...progress.reviews, reviewed.review] }
 
                 if (reviewed.review.result._tag === 'incomplete') {
-                    return { _tag: 'review-failed' } as const
+                    return { _tag: 'review-failed', reason: 'incomplete-report' } as const
                 }
 
                 yield* save('running', progress)
@@ -433,7 +434,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         }
 
         if (progress.checks.length > input.maxRepairs) {
-            return { _tag: 'review-failed' } as const
+            return { _tag: 'review-failed', reason: 'repairs-exhausted' } as const
         }
 
         const repair = [
@@ -456,7 +457,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         }
 
         if (questions.length > 10 || roundsLeft(policy, progress.interview) === 0) {
-            return { _tag: 'review-failed' } as const
+            return { _tag: 'review-failed', reason: 'unanswerable-questions' } as const
         }
 
         yield* keep(session, source, Option.some(commit))

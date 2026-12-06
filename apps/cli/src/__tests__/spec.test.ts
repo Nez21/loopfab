@@ -7,7 +7,7 @@ import type { Ask } from '../ask.ts'
 import type { SpecRequest } from '../request.ts'
 import { interviewSpec } from '../spec.ts'
 import type { SpecStation } from '../spec.ts'
-import { describeSpecOutcome, exitCode } from '../summary.ts'
+import { describeSpecOutcome, exitCode, findingLines } from '../summary.ts'
 
 import { repositoryFixture } from './fixture.ts'
 
@@ -182,5 +182,59 @@ describe('describeSpecOutcome', () => {
 
         expect(describeSpecOutcome(outcome)).toBe('check-failed: 2 problems after 1 repair')
         expect(exitCode({ _tag: 'finished', outcome })).toBe(4)
+    })
+})
+
+const finding = (severity: string, message: string, scopeQuestion?: string) => ({
+    severity,
+    location: 'spec.md:3',
+    message,
+    ...(scopeQuestion !== undefined && { scopeQuestion }),
+})
+
+describe('review failure output', () => {
+    const run = {
+        reviewCandidate: 'tree-2',
+        reviews: [
+            {
+                tree: 'tree-1',
+                reviewer: 'behavior',
+                result: { _tag: 'complete', findings: [finding('blocker', 'Superseded candidate.')] },
+            },
+            {
+                tree: 'tree-2',
+                reviewer: 'behavior',
+                result: {
+                    _tag: 'complete',
+                    findings: [
+                        finding('major', 'Say how replay works.', 'Is replay in scope?'),
+                        finding('nit', 'Shorter heading.'),
+                    ],
+                },
+            },
+        ],
+    } as unknown as Parameters<typeof findingLines>[0]
+
+    it('names the reason', () => {
+        expect(
+            describeSpecOutcome({
+                ...run,
+                checks: [],
+                _tag: 'review-failed',
+                reason: 'repairs-exhausted',
+            } as unknown as SpecOutcome),
+        ).toBe('review-failed: repairs-exhausted')
+    })
+
+    it('lists blocking findings of the current candidate only', () => {
+        expect(findingLines(run)).toEqual([
+            'blocking findings on the current candidate:',
+            '- [major; behavior#1] spec.md:3: Say how replay works.',
+            '  scope question: Is replay in scope?',
+        ])
+    })
+
+    it('prints nothing without blocking findings', () => {
+        expect(findingLines({ ...run, reviewCandidate: undefined })).toEqual([])
     })
 })

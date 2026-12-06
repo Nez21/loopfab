@@ -19,6 +19,7 @@ import {
     exitCode,
     failureDetails,
     planningLines,
+    findingLines,
     problemLines,
     questionLines,
     summary,
@@ -222,6 +223,11 @@ export const makeCli = (stations: Stations) => {
 
                 case 'check-failed': {
                     yield* printAll(Console.log, problemLines(outcome.problems))
+                    break
+                }
+
+                case 'review-failed': {
+                    yield* printAll(Console.log, findingLines(outcome))
                     break
                 }
 

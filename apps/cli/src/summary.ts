@@ -1,4 +1,5 @@
 import type { BuildOutcome, StageFailure } from '@loopfab/build'
+import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
 
 export type RunResult =
@@ -114,10 +115,30 @@ const specDisposition = (outcome: SpecOutcome) => {
             return `check-failed: ${outcome.problems.length} ${outcome.problems.length === 1 ? 'problem' : 'problems'}`
         }
 
+        case 'review-failed': {
+            return outcome.reason === undefined ? outcome._tag : `review-failed: ${outcome.reason}`
+        }
+
         default: {
             return outcome._tag
         }
     }
+}
+
+export const findingLines = (run: Parameters<typeof blockingFindings>[0]): string[] => {
+    const findings = blockingFindings(run)
+
+    if (findings.length === 0) {
+        return []
+    }
+
+    return [
+        'blocking findings on the current candidate:',
+        ...findings.flatMap(({ severity, sources, location, message, scopeQuestion }) => [
+            `- [${severity}; ${sources.join(', ')}] ${location}: ${message}`,
+            ...(scopeQuestion === undefined ? [] : [`  scope question: ${scopeQuestion}`]),
+        ]),
+    ]
 }
 
 export const planningLines = (planning: SpecOutcome['planning']): string[] =>

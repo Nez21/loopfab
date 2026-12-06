@@ -12,6 +12,7 @@ import { AgentErrorReason } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
+import { REVIEW_FAILURES } from './model.ts'
 import type { PlanningProgress, ReviewStageProgress, SpecCheck, SpecOutcome } from './model.ts'
 import { Review } from './review.ts'
 
@@ -37,6 +38,7 @@ const Ended = Schema.Union([
         reason: AgentErrorReason,
         exitCode: Schema.optionalKey(Schema.Int),
     }),
+    Schema.Struct({ _tag: Schema.Literal('review-failed'), reason: Schema.Literals(REVIEW_FAILURES) }),
     Schema.Struct({ _tag: Schema.Literal('published'), branch: Schema.String, commit: Schema.String }),
 ])
 type Ended = typeof Ended.Type
@@ -107,6 +109,12 @@ const ending = (outcome: SpecOutcome): Ended => {
 
         case 'published': {
             return { _tag: outcome._tag, branch: outcome.branch, commit: outcome.commit }
+        }
+
+        case 'review-failed': {
+            return outcome.reason === undefined
+                ? { _tag: outcome._tag }
+                : { _tag: outcome._tag, reason: outcome.reason }
         }
 
         default: {

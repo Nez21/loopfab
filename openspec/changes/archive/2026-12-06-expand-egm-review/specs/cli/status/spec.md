@@ -2,7 +2,7 @@
 
 ### Requirement: Show recorded runs
 
-`loopfab status` SHALL list each recorded run of every stage with its stage, ID, status and outcome summary. `loopfab status <id>` SHALL show every stage's run with that ID: its status, base, checkpoint, checks and outcome, the Git commands that show its history and check output, and for a spec run its planning progress, pending questions, and any final review results. An ID with no run in any stage SHALL exit 1.
+`loopfab status` SHALL list each recorded run of every stage with its stage, ID, status and outcome summary. `loopfab status <id>` SHALL show every stage's run with that ID: its status, base, checkpoint, checks and outcome, the Git commands that show its history and check output, and for a spec run its planning progress, pending questions, any final review results, and the blocker and major findings left on the current candidate. An ID with no run in any stage SHALL exit 1.
 
 #### Scenario: List runs
 
@@ -27,6 +27,12 @@
 - **GIVEN** a spec run paused during final review
 - **WHEN** the user runs `loopfab status a` for that run
 - **THEN** it shows the candidate and completed and pending stages, distinct from reports on older candidates
+
+#### Scenario: Failed final review
+
+- **GIVEN** a spec run that ended `review-failed` with a major finding on its last candidate
+- **WHEN** the user runs `loopfab status a`
+- **THEN** it shows the finding's severity, reviewers, location and message, and omits nits and findings on older candidates
 
 #### Scenario: Unknown run
 

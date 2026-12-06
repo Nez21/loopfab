@@ -24,3 +24,12 @@
 
 - **WHEN** the user invokes the command with `--review full` or `--review default` as a flag with a value
 - **THEN** the CLI does not accept it as review selection
+
+### Requirement: Explain a failed final review
+
+When a spec run ends `review-failed`, the command SHALL print the reason and every blocker and major finding left on the current candidate, with its reviewers, location, message and any scope question.
+
+#### Scenario: Repairs exhausted
+
+- **WHEN** final review still finds a major issue after the last repair
+- **THEN** the command prints `review-failed: repairs-exhausted`, lists the finding, and exits 4

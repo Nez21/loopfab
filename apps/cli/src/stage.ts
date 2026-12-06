@@ -5,7 +5,7 @@ import { loadRun as loadSpecRun } from '@loopfab/spec'
 import type { RecordedRun as SpecRun } from '@loopfab/spec'
 import { Effect, Option } from 'effect'
 
-import { describeOutcome, describeSpecOutcome, planningLines, questionLines } from './summary.ts'
+import { describeOutcome, describeSpecOutcome, findingLines, planningLines, questionLines } from './summary.ts'
 
 export type StageName = 'build' | 'spec'
 
@@ -111,7 +111,7 @@ const reviewLines = (run: SpecRun): string[] => {
         }
     }
 
-    return lines
+    return [...lines, ...findingLines(run)]
 }
 
 const recorded = (run: BuildRun | SpecRun, outcome: Option.Option<string>): Recorded => ({

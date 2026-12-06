@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Option } from 'effect'
 
-import { loadRun, runSpec } from '../index.ts'
+import { blockingFindings, loadRun, runSpec } from '../index.ts'
 
 import { session, specFixture } from './fixture.ts'
 
@@ -56,7 +56,7 @@ describe('Goldfish review', () => {
         Effect.gen(function* () {
             const run = specFixture(context, [{ files: draft }], { review: { reviewers, turns: [turn, turn, clean] } })
             const outcome = yield* runSpec(run.input).pipe(Effect.provide(run.layer))
-            expect(outcome._tag).toBe('review-failed')
+            expect(outcome).toMatchObject({ _tag: 'review-failed', reason: 'incomplete-report' })
             expect(run.git('branch', '--list', 'loopfab/spec/fixture')).toBe('')
             expect((yield* record).reviews).toMatchObject([
                 { reviewer: 'behavior', result: { _tag: 'incomplete', reason: 'report' } },
@@ -168,16 +168,29 @@ describe('Goldfish review', () => {
     )
 
     it.effect.each([
-        ['repair budget', { maxRepairs: 0 }, blocker],
-        ['interview budget', { maxQuestionRounds: 0 }, { ...blocker, scopeQuestion: 'What scope is allowed?' }],
-    ] as const)('returns unresolved findings at the %s limit', ([, limits, finding], context) =>
+        ['repair budget', { maxRepairs: 0 }, blocker, 'repairs-exhausted'],
+        [
+            'interview budget',
+            { maxQuestionRounds: 0 },
+            { ...blocker, scopeQuestion: 'What scope is allowed?' },
+            'unanswerable-questions',
+        ],
+    ] as const)('returns unresolved findings at the %s limit', ([, limits, finding, reason], context) =>
         Effect.gen(function* () {
             const run = specFixture(context, [{ files: draft }], {
                 review: { reviewers, turns: [report(finding), clean] },
             })
             const outcome = yield* runSpec({ ...run.input, ...limits }).pipe(Effect.provide(run.layer))
-            expect(outcome).toMatchObject({ _tag: 'review-failed', reviews: [{ result: { findings: [finding] } }, {}] })
+            expect(outcome).toMatchObject({
+                _tag: 'review-failed',
+                reason,
+                reviews: [{ result: { findings: [finding] } }, {}],
+            })
+            expect(blockingFindings(outcome)).toEqual([{ ...finding, sources: ['behavior#1'] }])
             expect(run.git('branch', '--list', 'loopfab/spec/fixture')).toBe('')
+            const recorded = yield* record
+            expect(Option.getOrThrow(recorded.outcome)).toMatchObject({ _tag: 'review-failed', reason })
+            expect(blockingFindings(recorded)).toEqual([{ ...finding, sources: ['behavior#1'] }])
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 })
