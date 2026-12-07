@@ -47,7 +47,7 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         sections.push(workflow.value.lines)
 
         for (const step of workflow.value.steps) {
-            if (step.stage === 'approval' || step.namespace === undefined) {
+            if ((step.stage !== 'spec' && step.stage !== 'build') || step.namespace === undefined) {
                 continue
             }
 

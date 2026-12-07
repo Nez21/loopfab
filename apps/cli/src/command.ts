@@ -16,6 +16,7 @@ import type { SpecStation } from './spec.ts'
 import { showStatus } from './status.ts'
 import {
     describeSpecOutcome,
+    archiveOutputLines,
     describeStepRun,
     exitCode,
     failureDetails,
@@ -27,11 +28,12 @@ import {
     workflowExitCode,
 } from './summary.ts'
 import { runWorkflow } from './workflow-run.ts'
-import type { WorkflowResult } from './workflow-run.ts'
+import type { Archive, WorkflowResult } from './workflow-run.ts'
 
 export interface Stations {
     readonly build: Build
     readonly spec: SpecStation
+    readonly archive: Archive
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
 
@@ -152,6 +154,10 @@ const stepDetails = (result: WorkflowResult, command: string): string[] => {
     }
 
     const last = found.value
+
+    if (last.stage === 'archive') {
+        return [describeStepRun(last), ...archiveOutputLines(last.outcome)]
+    }
 
     if (last.stage !== 'spec') {
         return [describeStepRun(last)]
@@ -340,7 +346,7 @@ export const makeCli = (stations: Stations) => {
                     check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
                     answers,
                 },
-                { build: stations.build, spec: stations.spec },
+                { build: stations.build, spec: stations.spec, archive: stations.archive },
                 stations.ask,
             ).pipe(
                 Effect.catchTags({

@@ -10,4 +10,5 @@
 - `.loopfab/config.yaml` in the repository sets the model, images, check command, timeouts and limits; flags and environment variables override it. A build candidate that touches `.loopfab/` ends as `gate-changed`.
 - `loopfab build openspec/changes/<id>` builds a merged spec change by working through its tasks; only `tasks.md` in the change folder may change.
 - `loopfab run <workflow> <issue.md>` runs a workflow of spec and build steps routed by outcome. The built-in `feature` workflow drafts a spec, builds it, and revises the spec when the build check keeps failing; `fix` only builds. `workflows:` in `.loopfab/config.yaml` defines or replaces workflows.
+- Workflows end by archiving the built spec change (`tool: archive`): `openspec archive` runs in an offline microVM and the archive commit lands on `loopfab/build/<id>`, so one merge brings the code and the updated specs.
 - Workflows can pause at an approval gate (`gate: approval`) until you approve the published spec or build with `yes`, or reject it with reasons that feed a spec revision.

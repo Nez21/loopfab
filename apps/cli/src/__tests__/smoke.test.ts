@@ -213,7 +213,9 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         }
 
         expect(result.stderr).toBe('')
-        expect(result.stdout).toMatch(/^step build \(build\): published loopfab\/build\/add-farewell at [0-9a-f]{40}/m)
+        expect(result.stdout).toMatch(
+            /^step archive \(archive\): archived loopfab\/build\/add-farewell at [0-9a-f]{40}/m,
+        )
         expect(result.stdout).toMatch(/^workflow feature done$/m)
         expect(result.status).toBe(0)
         expect(git('merge-base', '--is-ancestor', 'loopfab/spec/add-farewell', 'loopfab/build/add-farewell')).toBe('')
@@ -221,6 +223,13 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
             '\n',
         )
         expect(touched).toContain('greet.mjs')
+        expect(git('log', '-1', '--format=%s', 'loopfab/build/add-farewell')).toBe('loopfab archive: add-farewell')
+        const files = git('ls-tree', '-r', '--name-only', 'loopfab/build/add-farewell', 'openspec').split('\n')
+        expect(files.some((path) => path.startsWith('openspec/changes/add-farewell/'))).toBe(false)
+        expect(files.some((path) => /^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-add-farewell\//.test(path))).toBe(
+            true,
+        )
+        expect(files.some((path) => /^openspec\/specs\/[^/]+\/spec\.md$/.test(path))).toBe(true)
 
         const status = loopfab(repository, ['status', 'add-farewell'])
         expect(status.status).toBe(0)

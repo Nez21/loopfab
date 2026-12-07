@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure } from '@loopfab/build'
 import type { BuildInput, BuildOutcome } from '@loopfab/build'
 import { RunState } from '@loopfab/contracts'
@@ -10,7 +11,7 @@ import type { Ask } from '../ask.ts'
 import type { Build } from '../run.ts'
 import type { SpecStation } from '../spec.ts'
 import { showStatus } from '../status.ts'
-import { describeStepRun, workflowExitCode } from '../summary.ts'
+import { archiveOutputLines, describeStepRun, workflowExitCode } from '../summary.ts'
 import { runWorkflow } from '../workflow-run.ts'
 import type { WorkflowRequest, WorkflowStations } from '../workflow-run.ts'
 
@@ -19,6 +20,7 @@ import { repositoryFixture, write } from './fixture.ts'
 const sandbox = makeSandboxFake().layer
 const SPEC_COMMIT = (round: number) => String(round).repeat(40)
 const BUILD_COMMIT = 'b'.repeat(40)
+const ARCHIVE_COMMIT = 'a'.repeat(40)
 
 const mark = (id: string) =>
     Effect.gen(function* () {
@@ -33,9 +35,17 @@ const mark = (id: string) =>
 
 type Reply = object | ((call: number) => object | StageFailure)
 
-function stations(spec: Reply, build: Reply, shouldMark = true) {
+const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT }
+
+interface FakeOptions {
+    readonly shouldMark?: boolean
+    readonly archive?: Reply
+}
+
+function stations(spec: Reply, build: Reply, { shouldMark = true, archive = archived }: FakeOptions = {}) {
     const specInputs: SpecInput[] = []
     const buildInputs: BuildInput[] = []
+    const archiveInputs: ArchiveInput[] = []
     const reply = (respond: Reply, call: number) => (typeof respond === 'function' ? respond(call) : respond)
 
     const specStation: SpecStation = (input) =>
@@ -78,7 +88,24 @@ function stations(spec: Reply, build: Reply, shouldMark = true) {
             return { id: input.workItem.id, base: input.base, checks: [], ...answer } as unknown as BuildOutcome
         })
 
-    return { stations: { spec: specStation, build: buildStation }, specInputs, buildInputs }
+    const archiveStation: WorkflowStations['archive'] = (input) =>
+        Effect.gen(function* () {
+            archiveInputs.push(input)
+            const answer = reply(archive, archiveInputs.length)
+
+            if (answer instanceof StageFailure) {
+                return yield* answer
+            }
+
+            return answer as ArchiveOutcome
+        })
+
+    return {
+        stations: { spec: specStation, build: buildStation, archive: archiveStation },
+        specInputs,
+        buildInputs,
+        archiveInputs,
+    }
 }
 
 const specPublished = (round: number) => ({
@@ -125,7 +152,7 @@ describe('runWorkflow', () => {
 
             const result = yield* runAll(request, fake.stations, none)
 
-            expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'build' }) })
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'archive' }) })
             expect(fake.specInputs[0]).toMatchObject({
                 base,
                 feedback: Option.none(),
@@ -161,8 +188,19 @@ describe('runWorkflow', () => {
                         outcome: 'published',
                         commit: BUILD_COMMIT,
                     },
+                    { step: 'archive', stage: 'archive', outcome: 'archived', commit: ARCHIVE_COMMIT },
                 ],
             })
+            expect(fake.archiveInputs).toEqual([
+                expect.objectContaining({
+                    id: 'fix-widget',
+                    base: BUILD_COMMIT,
+                    branch: 'loopfab/build/fix-widget',
+                    image: request.agentImage.pipe(Option.getOrThrow),
+                    timeoutMs: 300_000,
+                    message: 'loopfab archive: fix-widget',
+                }),
+            ])
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -226,7 +264,7 @@ describe('runWorkflow', () => {
             expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
             expect(fake.specInputs).toHaveLength(1)
             expect(fake.buildInputs.map((input) => input.base)).toEqual([SPEC_COMMIT(1), SPEC_COMMIT(1)])
-            expect(record().steps).toHaveLength(2)
+            expect(record().steps).toHaveLength(3)
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -280,6 +318,7 @@ describe('runWorkflow', () => {
             expect(record().steps.map((step: { namespace: string }) => step.namespace)).toEqual([
                 'feature-spec-1',
                 'feature-build-1',
+                undefined,
             ])
         }).pipe(Effect.provide(sandbox)),
     )
@@ -369,7 +408,7 @@ describe('workflow status and exit codes', () => {
     it.effect('lists and shows a paused workflow run', (context) =>
         Effect.gen(function* () {
             const { request, repository, base } = workflowFixture(context)
-            const fake = stations(specPublished(1), { _tag: 'quota' }, false)
+            const fake = stations(specPublished(1), { _tag: 'quota' }, { shouldMark: false })
             yield* runAll(request, fake.stations)
 
             expect(yield* showStatus(repository, Option.none())).toEqual(['workflow\tfix-widget\tpaused\tat build'])
@@ -507,7 +546,7 @@ describe('approval gates', () => {
     it.effect('shows a waiting gate in status', (context) =>
         Effect.gen(function* () {
             const { request, repository } = reviewedFixture(context)
-            yield* runAll(request, stations(specPublished(1), buildPublished, false).stations, none)
+            yield* runAll(request, stations(specPublished(1), buildPublished, { shouldMark: false }).stations, none)
 
             expect(yield* showStatus(repository, Option.none())).toEqual(['workflow\tfix-widget\tpaused\tat approve'])
             expect(yield* showStatus(repository, Option.some('fix-widget'))).toContain(
@@ -523,5 +562,108 @@ describe('approval gates', () => {
         expect(describeStepRun({ step: 'approve', stage: 'approval', outcome: decision })).toBe(
             'step approve (approval): rejected loopfab/spec/a at c',
         )
+    })
+})
+
+const archiveFailed = {
+    _tag: 'archive-failed',
+    check: { _tag: 'exited', exitCode: 1, stdout: 'Task status: 1/2 tasks', stderr: '1 of 2 tasks are not done' },
+}
+
+const archiveStep = (outcome: object) =>
+    describeStepRun({ step: 'archive', stage: 'archive', outcome: outcome as ArchiveOutcome })
+
+describe('archive steps', () => {
+    it.effect('ends the fix workflow done when the build has no change folder', (context) =>
+        Effect.gen(function* () {
+            const { request, base, record } = workflowFixture(context, 'fix')
+            const fake = stations(specPublished(1), buildPublished, { archive: { _tag: 'skipped' } })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'done',
+                last: Option.some({ step: 'archive', stage: 'archive', outcome: { _tag: 'skipped' } }),
+            })
+            expect(fake.buildInputs[0]!.base).toBe(base)
+            expect(fake.archiveInputs[0]!.base).toBe(BUILD_COMMIT)
+            expect(record().steps.at(-1)).toEqual({ step: 'archive', stage: 'archive', outcome: 'skipped' })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops the feature workflow when the archive fails', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished, { archive: archiveFailed })
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'stop', last: Option.some({ step: 'archive' }) })
+            expect(workflowExitCode(result)).toBe(4)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('retries an archive that failed on rerun without rebuilding', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const failure = new StageFailure({ phase: 'capture', operation: 'create-vm' })
+            const fake = stations(specPublished(1), buildPublished, {
+                archive: (call: number) => (call === 1 ? failure : archived),
+            })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'failed', step: 'archive' })
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.buildInputs).toHaveLength(1)
+            expect(fake.archiveInputs).toHaveLength(2)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops when nothing was built and keeps archive steps out of the budget', (context) =>
+        Effect.gen(function* () {
+            const config =
+                'version: 1\nworkflows:\n  reviewed:\n    start: spec\n    maxSteps: 2\n    steps:\n' +
+                '      spec: { stage: spec, on: { published: build, no-changes: archive } }\n' +
+                '      build: { stage: build, on: { published: archive } }\n' +
+                '      archive: { tool: archive, on: { archived: done } }\n'
+            const built = reviewedFixture(context, config)
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(built.request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.archiveInputs).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops at an archive step with no published build', (context) =>
+        Effect.gen(function* () {
+            const config =
+                'version: 1\nworkflows:\n  reviewed:\n    start: spec\n    steps:\n' +
+                '      spec: { stage: spec, on: { no-changes: archive } }\n' +
+                '      archive: { tool: archive, on: { archived: done } }\n'
+            const { request } = reviewedFixture(context, config)
+            const fake = stations({ _tag: 'no-changes' }, buildPublished)
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'stop',
+                note: 'step archive has no published build to archive',
+            })
+            expect(fake.archiveInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it('describes archive outcomes and shows the output of a failed archive', () => {
+        expect(archiveStep(archived)).toBe(
+            `step archive (archive): archived loopfab/build/fix-widget at ${ARCHIVE_COMMIT}`,
+        )
+        expect(archiveStep({ _tag: 'skipped' })).toBe(
+            'step archive (archive): skipped: the build has no change folder to archive',
+        )
+        expect(archiveStep(archiveFailed)).toBe('step archive (archive): archive-failed: the archive command exited 1')
+        expect(archiveStep({ _tag: 'invalid-candidate', path: 'src/app.js' })).toBe(
+            'step archive (archive): invalid-candidate: src/app.js',
+        )
+        expect(archiveOutputLines(archiveFailed as ArchiveOutcome)).toEqual([
+            '  1 of 2 tasks are not done',
+            '  Task status: 1/2 tasks',
+        ])
+        expect(archiveOutputLines(archived as ArchiveOutcome)).toEqual([])
     })
 })

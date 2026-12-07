@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node'
+import { runArchive } from '@loopfab/archive'
 import { runBuild } from '@loopfab/build'
 import { SandboxLive } from '@loopfab/sandbox'
 import { runSpec } from '@loopfab/spec'
@@ -11,7 +12,12 @@ import { makeCli } from './command.ts'
 
 const interactive = process.stdin.isTTY && process.stdout.isTTY
 
-makeCli({ build: runBuild, spec: runSpec, ask: interactive ? Option.some(askInTerminal) : Option.none() }).pipe(
+makeCli({
+    build: runBuild,
+    spec: runSpec,
+    archive: runArchive,
+    ask: interactive ? Option.some(askInTerminal) : Option.none(),
+}).pipe(
     Command.run({ version: '0.0.0' }),
     Effect.provide(Layer.mergeAll(NodeServices.layer, SandboxLive)),
     NodeRuntime.runMain,

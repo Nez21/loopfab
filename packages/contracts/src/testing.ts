@@ -81,4 +81,5 @@ export const makeSpecFake = (
         problems: (item, output) => problems(item, output.stdout),
         repairPrompt: (item, list) => `Fix specs/${item.id}:\n${listProblems(list)}`,
         implementation: (id) => ({ directory: `specs/${id}`, prompt: `Implement specs/${id}`, editable: ['tasks.md'] }),
+        archive: (id) => ({ directory: `specs/${id}`, command: `archive-spec ${id}`, paths: ['specs/'] }),
     })

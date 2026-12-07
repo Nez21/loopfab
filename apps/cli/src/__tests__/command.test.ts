@@ -38,6 +38,7 @@ describe('loopfab spec', () => {
             const cli = Command.runWith(
                 makeCli({
                     build: () => Effect.die('not a build'),
+                    archive: () => Effect.die('not an archive'),
                     spec: (input) => {
                         inputs.push(input)
 

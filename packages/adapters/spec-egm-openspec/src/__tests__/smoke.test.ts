@@ -10,7 +10,11 @@ const image = process.env['LOOPFAB_SPEC_SMOKE_IMAGE'] ?? ''
 const item = { id: 'add-widget', body: 'Add a widget.\n' }
 const change = 'openspec/changes/add-widget'
 
-const DELTA = `## ADDED Requirements
+const DELTA = `## Purpose
+
+Show a widget on the page so that visitors can see the current state.
+
+## ADDED Requirements
 
 ### Requirement: Widget
 
@@ -81,6 +85,20 @@ describe.skipIf(!isEnabled)('OpenSpec and EGM in an offline microVM', () => {
                 expect(yield* problems).toEqual([
                     { path: `${change}/brief.md`, message: 'not an artifact declared by the OpenSpec schema' },
                 ])
+
+                const archive = spec.archive(item.id)
+                const unfinished = yield* shell(`rm ${change}/brief.md && ${archive.command}`)
+                expect(unfinished.exitCode).not.toBe(0)
+                expect(unfinished.stderr).toContain('1 of 1 tasks are not done')
+                expect((yield* shell(`test -d ${change}`)).exitCode).toBe(0)
+
+                const archived = yield* shell(`sed -i 's/- \\[ \\]/- [x]/' ${change}/tasks.md && ${archive.command}`)
+                expect(archived.exitCode, archived.stderr).toBe(0)
+                const moved = yield* shell(
+                    `test ! -e ${change} && test -f openspec/specs/widget/spec.md && ls openspec/changes/archive`,
+                )
+                expect(moved.exitCode, moved.stderr).toBe(0)
+                expect(moved.stdout).toMatch(/^\d{4}-\d{2}-\d{2}-add-widget$/m)
             }).pipe(Effect.scoped, Effect.provide(Layer.merge(makeOpenSpec(), SandboxLive))),
         180_000,
     )

@@ -102,6 +102,26 @@ describe('workflow config', () => {
             'workflows.w.steps.g',
         ],
         [
+            'an archive step as the start step',
+            '  w:\n    start: z\n    steps:\n      z: { tool: archive, on: { archived: done } }\n',
+            'workflows.w.start: an archive step needs an earlier build',
+        ],
+        [
+            'an archive route that is not an archive outcome',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build, on: { published: z } }\n      z: { tool: archive, on: { published: done } }\n',
+            'workflows.w.steps.z.on.published: not an outcome of the archive step',
+        ],
+        [
+            'feedback on an archive step',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build, on: { published: z } }\n      z: { tool: archive, feedback: true }\n',
+            'workflows.w.steps.z',
+        ],
+        [
+            'an unknown tool',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build, on: { published: z } }\n      z: { tool: merge }\n',
+            'workflows.w.steps.z',
+        ],
+        [
             'a zero step budget',
             '  w:\n    start: a\n    maxSteps: 0\n    steps:\n      a: { stage: build }\n',
             'workflows.w.maxSteps',
@@ -127,6 +147,31 @@ describe('workflow config', () => {
             })
         }),
     )
+
+    it.effect('decodes an archive step after a build', () =>
+        Effect.gen(function* () {
+            const decoded = yield* decodeConfig(
+                config(
+                    '  shipped:\n    start: a\n    steps:\n      a: { stage: build, on: { published: z } }\n' +
+                        '      z: { tool: archive, on: { archived: done, skipped: done, archive-failed: stop } }\n',
+                ),
+            )
+
+            expect(workflowsOf(decoded)['shipped']!.steps['z']).toEqual({
+                tool: 'archive',
+                on: { archived: 'done', skipped: 'done', 'archive-failed': 'stop' },
+            })
+        }),
+    )
+
+    it('archives in the built-in workflows', () => {
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'archive' })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['archive']).toEqual({ tool: 'archive', on: { archived: 'done' } })
+        expect(BUILT_IN_WORKFLOWS['fix']!.steps['archive']).toEqual({
+            tool: 'archive',
+            on: { archived: 'done', skipped: 'done' },
+        })
+    })
 
     it('routes unlisted outcomes to stop', () => {
         const feature = BUILT_IN_WORKFLOWS['feature']!

@@ -211,6 +211,24 @@ describe('OpenSpec implementation', () => {
     )
 })
 
+describe('OpenSpec archive', () => {
+    it.effect('archives the change only under openspec after its tasks are done', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+            const archive = spec.archive('add-farewell')
+
+            expect(archive.directory).toBe('openspec/changes/add-farewell')
+            expect(archive.paths).toEqual(['openspec/'])
+            expect(archive.command).toContain("openspec instructions apply --change 'add-farewell' --json")
+            expect(archive.command).toContain("openspec archive 'add-farewell' --yes")
+            expect(archive.command).toContain('openspec validate --specs --strict')
+            expect(archive.command.indexOf('instructions apply')).toBeLessThan(archive.command.indexOf('archive '))
+            expect(spec.draft({ id: 'add-farewell', body: 'x' }).prompt).toContain('## Purpose')
+            expect(spec.revise({ id: 'add-farewell', body: 'x' }, 'y').prompt).toContain('## Purpose')
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+})
+
 describe('OpenSpec check output', () => {
     it.effect('passes a valid and complete change', () =>
         Effect.gen(function* () {

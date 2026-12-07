@@ -11,6 +11,8 @@ export interface AttemptInput {
     readonly bindAgent: (vm: Vm) => Layer.Layer<Agent>
 }
 
+export type CommitInput = Pick<AttemptInput, 'base' | 'identity' | 'message'>
+
 export interface InterviewInput {
     readonly maxQuestionRounds: number
     readonly answers: Option.Option<string>

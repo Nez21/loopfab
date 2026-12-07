@@ -120,6 +120,8 @@ const planningGuidance = `Read the issue and relevant specs and code before deci
 
 When brainstorming is necessary, follow \`${EGM}/skills/egm-brainstorm/SKILL.md\`. Use the Loopfab interview for decision-changing questions, explicit readiness on an anchored hypothesis before fresh Goldfish, and explicit alignment on the synthesized brief. Stop brainstorming once the brief states the problem, scope, observable success, and agreed direction, and the user has resolved or explicitly accepted all consequential objections. Reopen only if new evidence changes the direction. Exhausting the interview budget is not approval. Keep the working brief private; carry its settled decisions into the native OpenSpec artifacts.`
 
+const NEW_CAPABILITY = `- A spec delta that creates a capability starts with a \`## Purpose\` of at least one full sentence (50 characters or more) saying what the capability is for; archiving copies it into the new spec, and a missing Purpose fails the archive.`
+
 const draftPrompt = (item: WorkItem) => {
     const directory = directoryOf(item)
 
@@ -133,6 +135,7 @@ Loopfab integration:
 - Follow the OpenSpec skill for artifact instructions and use the repository's configured schema. Write only under \`${directory}/\`; record EGM decisions in those artifacts, not in a separate brief, design draft, or review log.
 - Use the interview instructions supplied by Loopfab for questions and scope decisions, not the skills' chat or section-approval steps. Carry the user's answers into the OpenSpec artifacts.
 - Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
+${NEW_CAPABILITY}
 - Before handing the draft back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Issue:
@@ -152,6 +155,7 @@ ${planningGuidance}
 Loopfab integration:
 - Write only under \`${directory}/\`; record decisions in those artifacts.
 - Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
+${NEW_CAPABILITY}
 - Before handing the revision back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Feedback:
@@ -248,6 +252,17 @@ Read its proposal, design, spec deltas and tasks, and run \`openspec instruction
 
 Do not change any other file in the change folder, and do not archive the change.`
 
+const PROGRESS_CHECK = `const { progress } = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); if (progress && progress.remaining > 0) { console.error(progress.remaining + ' of ' + progress.total + ' tasks are not done'); process.exit(1) }`
+
+const archiveCommand = (id: string) =>
+    [
+        'set -e',
+        `progress=$(openspec instructions apply --change '${id}' --json --no-color)`,
+        `printf '%s' "$progress" | node -e "${PROGRESS_CHECK}"`,
+        `openspec archive '${id}' --yes --no-color`,
+        'openspec validate --specs --strict --no-interactive --no-color',
+    ].join('\n')
+
 export const makeOpenSpec = (): Layer.Layer<Spec> =>
     Layer.succeed(Spec, {
         draft: (item) => ({
@@ -270,5 +285,10 @@ export const makeOpenSpec = (): Layer.Layer<Spec> =>
             directory: `openspec/changes/${id}`,
             prompt: implementationPrompt(id),
             editable: ['tasks.md'],
+        }),
+        archive: (id) => ({
+            directory: `openspec/changes/${id}`,
+            command: archiveCommand(id),
+            paths: ['openspec/'],
         }),
     })

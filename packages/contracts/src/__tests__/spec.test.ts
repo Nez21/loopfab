@@ -46,6 +46,11 @@ describe('Spec fake', () => {
                 prompt: 'Implement specs/fix-widget',
                 editable: ['tasks.md'],
             })
+            expect(spec.archive('fix-widget')).toEqual({
+                directory: 'specs/fix-widget',
+                command: 'archive-spec fix-widget',
+                paths: ['specs/'],
+            })
         }).pipe(
             Effect.provide(
                 makeSpecFake((_, stdout) =>

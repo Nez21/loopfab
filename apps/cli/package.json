@@ -18,6 +18,7 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@loopfab/agent-codex": "workspace:*",
+    "@loopfab/archive": "workspace:*",
     "@loopfab/build": "workspace:*",
     "@loopfab/contracts": "workspace:*",
     "@loopfab/sandbox": "workspace:*",

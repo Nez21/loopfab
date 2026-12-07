@@ -1,0 +1,288 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+import { describe, expect, it } from '@effect/vitest'
+import { CANDIDATE_REF } from '@loopfab/attempt'
+import { makeSpecFake } from '@loopfab/contracts/testing'
+import { CommandTimeout, Sandbox } from '@loopfab/sandbox'
+import type { Command, ExecResult } from '@loopfab/sandbox'
+import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import { Effect, Layer, Stream } from 'effect'
+import type { TestContext } from 'vitest'
+
+import { runArchive } from '../index.ts'
+import type { ArchiveInput } from '../index.ts'
+
+const IMAGE = `fixture@sha256:${'0'.repeat(64)}`
+const BRANCH = 'loopfab/build/fixture'
+
+type Files = Readonly<Record<string, string | undefined>>
+
+const FIXTURE_FILES: Files = { 'specs/fixture/proposal.md': 'why\n' }
+
+function repositoryFixture(context: TestContext, files = FIXTURE_FILES) {
+    const repository = mkdtempSync(join(tmpdir(), 'loopfab-archive-test-'))
+    context.onTestFinished(() => rmSync(repository, { force: true, recursive: true }))
+
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim()
+    git('init', '--quiet', '--initial-branch=main', '--template=')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.test')
+    git('config', 'commit.gpgSign', 'false')
+
+    const apply = (changes: Files) => {
+        for (const [path, contents] of Object.entries(changes)) {
+            const target = join(repository, path)
+
+            if (contents === undefined) {
+                rmSync(target, { force: true })
+            } else {
+                mkdirSync(dirname(target), { recursive: true })
+                writeFileSync(target, contents)
+            }
+        }
+
+        git('add', '--all')
+        git('commit', '--quiet', '--allow-empty', '-m', 'change')
+
+        return git('rev-parse', 'HEAD')
+    }
+
+    apply({ 'src/app.js': 'app\n', ...files })
+    const base = git('rev-parse', 'HEAD')
+    git('branch', BRANCH, base)
+
+    const candidate = (changes: Files) => {
+        const commit = apply(changes)
+        const path = join(repository, '.git', 'candidate.bundle')
+        git('update-ref', CANDIDATE_REF, commit)
+        git('bundle', 'create', '--quiet', path, CANDIDATE_REF, `^${base}`)
+        git('update-ref', '-d', CANDIDATE_REF)
+        git('reset', '--quiet', '--hard', base)
+
+        return { commit, bytes: readFileSync(path) }
+    }
+
+    const input: ArchiveInput = {
+        repository,
+        base,
+        id: 'fixture',
+        branch: BRANCH,
+        image: IMAGE,
+        timeoutMs: 1000,
+        message: 'loopfab archive: fixture',
+        identity: { name: 'Loopfab', email: 'loopfab@example.test', timestamp: 1_800_000_000 },
+    }
+
+    return { repository, base, git, candidate, input }
+}
+
+const ARCHIVED: Files = {
+    'specs/fixture/proposal.md': undefined,
+    'specs/archive/2026-12-07-fixture/proposal.md': 'why\n',
+    'specs/main/spec.md': 'spec\n',
+}
+
+function sandboxFixture(
+    base: string,
+    candidate?: { readonly commit: string; readonly bytes: Buffer },
+    run: (command: Command) => Effect.Effect<ExecResult, CommandTimeout> = () =>
+        Effect.succeed({ exitCode: 0, stdout: 'archived', stderr: '', stdoutTruncated: false, stderrTruncated: false }),
+) {
+    const fake = makeSandboxFake({
+        scripts: [
+            {
+                argv: ['git'],
+                reply: (command) => {
+                    const args = command.args ?? []
+
+                    if (args.includes('write-tree')) {
+                        return { stdout: candidate?.commit ?? base }
+                    }
+
+                    if (args.includes('log')) {
+                        return { stdout: base }
+                    }
+
+                    return candidate && args.includes('commit-tree') ? { stdout: candidate.commit } : {}
+                },
+            },
+            { argv: ['true'], reply: {} },
+            { argv: ['rm'], reply: {} },
+            { argv: ['sh'], reply: {} },
+        ],
+    })
+    const commands: Command[] = []
+    const sandbox = Layer.succeed(Sandbox, {
+        ...fake.service,
+        create: (spec) =>
+            fake.service.create(spec).pipe(
+                Effect.map((vm) => ({
+                    ...vm,
+                    exec: (command: Command) => {
+                        if (command.cmd !== 'sh' || command.cwd !== '/work') {
+                            return vm.exec(command)
+                        }
+
+                        commands.push(command)
+
+                        return run(command)
+                    },
+                    listDirectory: (path: string) =>
+                        candidate && path === '/tmp/loopfab'
+                            ? Effect.succeed([
+                                  { name: 'candidate.bundle', size: candidate.bytes.length, kind: 'file' as const },
+                              ])
+                            : vm.listDirectory(path),
+                    readFile: (path: string) =>
+                        candidate && path === '/tmp/loopfab/candidate.bundle'
+                            ? Stream.make(candidate.bytes)
+                            : vm.readFile(path),
+                })),
+            ),
+    })
+
+    return { layer: Layer.merge(sandbox, makeSpecFake()), events: fake.events, commands }
+}
+
+describe('archive station', () => {
+    it.effect('archives the change and moves the build branch onto the archive commit', (context) =>
+        Effect.gen(function* () {
+            const { base, git, candidate, input } = repositoryFixture(context)
+            const sandbox = sandboxFixture(base, candidate(ARCHIVED))
+            const outcome = yield* runArchive(input).pipe(Effect.provide(sandbox.layer))
+
+            expect(outcome._tag).toBe('archived')
+            const head = git('rev-parse', BRANCH)
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head })
+            expect(git('rev-parse', `${head}^`)).toBe(base)
+            expect(git('log', '-1', '--format=%an <%ae>|%s', head)).toBe(
+                'Loopfab <loopfab@example.test>|loopfab archive: fixture',
+            )
+            expect(
+                git('diff', '--name-only', '--no-renames', base, head)
+                    .split('\n')
+                    .toSorted((left, right) => left.localeCompare(right)),
+            ).toEqual([
+                'specs/archive/2026-12-07-fixture/proposal.md',
+                'specs/fixture/proposal.md',
+                'specs/main/spec.md',
+            ])
+            expect(sandbox.commands).toEqual([
+                expect.objectContaining({ args: ['-c', 'archive-spec fixture'], cwd: '/work', timeoutMs: 1000 }),
+            ])
+            expect(sandbox.events).toContainEqual(
+                expect.objectContaining({ _tag: 'Created', spec: expect.objectContaining({ label: 'archive' }) }),
+            )
+            expect(sandbox.events).toContainEqual(
+                expect.objectContaining({
+                    _tag: 'Created',
+                    spec: expect.objectContaining({ allow: [], secret: undefined }),
+                }),
+            )
+        }),
+    )
+
+    it.effect('skips a build commit without the change folder and starts no VM', (context) =>
+        Effect.gen(function* () {
+            const { base, git, input } = repositoryFixture(context, {})
+            const sandbox = sandboxFixture(base)
+
+            expect(yield* runArchive(input).pipe(Effect.provide(sandbox.layer))).toEqual({ _tag: 'skipped' })
+            expect(sandbox.events).toEqual([])
+            expect(git('rev-parse', BRANCH)).toBe(base)
+        }),
+    )
+
+    it.effect.each([
+        [
+            'exits non-zero',
+            () =>
+                Effect.succeed({
+                    exitCode: 1,
+                    stdout: '',
+                    stderr: '1 of 2 tasks are not done',
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                }),
+        ],
+        [
+            'times out',
+            (command: Command) =>
+                Effect.fail(
+                    new CommandTimeout({
+                        vm: 'archive',
+                        command: command.cmd,
+                        timeoutMs: 1000,
+                        stdout: '',
+                        stderr: 'slow',
+                    }),
+                ),
+        ],
+    ] as const)('reports a command that %s as archive-failed', ([, run], context) =>
+        Effect.gen(function* () {
+            const { base, git, input } = repositoryFixture(context)
+            const outcome = yield* runArchive(input).pipe(Effect.provide(sandboxFixture(base, undefined, run).layer))
+
+            expect(outcome._tag).toBe('archive-failed')
+            expect(git('rev-parse', BRANCH)).toBe(base)
+        }),
+    )
+
+    it.effect.each([
+        ['changes a path outside the prefixes', { ...ARCHIVED, 'src/app.js': 'hacked\n' }, 'src/app.js'],
+        ['leaves the change folder', { 'specs/main/spec.md': 'spec\n' }, 'specs/fixture'],
+    ] as const)('refuses an archive that %s', ([, changes, path], context) =>
+        Effect.gen(function* () {
+            const { base, git, candidate, input } = repositoryFixture(context)
+            const outcome = yield* runArchive(input).pipe(
+                Effect.provide(sandboxFixture(base, candidate(changes)).layer),
+            )
+
+            expect(outcome).toEqual({ _tag: 'invalid-candidate', path })
+            expect(git('rev-parse', BRANCH)).toBe(base)
+        }),
+    )
+
+    it.effect('refuses an archive that changes nothing', (context) =>
+        Effect.gen(function* () {
+            const { base, input } = repositoryFixture(context)
+
+            expect(yield* runArchive(input).pipe(Effect.provide(sandboxFixture(base).layer))).toEqual({
+                _tag: 'invalid-candidate',
+            })
+        }),
+    )
+
+    it.effect('reports a build branch that moved as branch-conflict', (context) =>
+        Effect.gen(function* () {
+            const { base, git, candidate, input } = repositoryFixture(context)
+            const archived = candidate(ARCHIVED)
+            git('commit', '--quiet', '--allow-empty', '-m', 'moved')
+            const moved = git('rev-parse', 'HEAD')
+            git('update-ref', `refs/heads/${BRANCH}`, moved)
+            const outcome = yield* runArchive(input).pipe(Effect.provide(sandboxFixture(base, archived).layer))
+
+            expect(outcome).toEqual({ _tag: 'branch-conflict' })
+            expect(git('rev-parse', BRANCH)).toBe(moved)
+        }),
+    )
+
+    it.effect.each([
+        ['id', { id: 'Bad Id' }, 'validate-id'],
+        ['base', { base: 'main' }, 'validate-base'],
+        ['timeout', { timeoutMs: 0 }, 'validate-timeout'],
+    ] as const)('rejects an invalid %s', ([, override, operation], context) =>
+        Effect.gen(function* () {
+            const { base, input } = repositoryFixture(context)
+            const failure = yield* runArchive({ ...input, ...override }).pipe(
+                Effect.provide(sandboxFixture(base).layer),
+                Effect.flip,
+            )
+
+            expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'input', operation })
+        }),
+    )
+})

@@ -5,13 +5,13 @@ import { Effect, Option } from 'effect'
 
 import { fromSandbox, stageFailure } from './failure.ts'
 import { BASE_REF, fetchArgs, git, initBare, runGit } from './git.ts'
-import type { AttemptInput, CheckResult, CheckSpec } from './model.ts'
+import type { AttemptInput, CheckResult, CheckSpec, CommitInput } from './model.ts'
 
 const MAX_CHECK_OUTPUT_BYTES = 64 * 1024
 
 export const makeCommit = Effect.fnUntraced(function* (
     phase: 'check' | 'publish',
-    input: AttemptInput,
+    input: CommitInput,
     source: string,
     tree: string,
     message: string,
@@ -78,7 +78,7 @@ export const runCheck = Effect.fnUntraced(function* (
 })
 
 export const publishTree = Effect.fnUntraced(function* (
-    input: AttemptInput,
+    input: CommitInput,
     repository: string,
     source: string,
     tree: string,

@@ -1,13 +1,15 @@
 import { resolve } from 'node:path'
 
+import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure, issueDigest } from '@loopfab/build'
 import type { BuildOutcome, FixedDirectory } from '@loopfab/build'
 import { RunState, Spec } from '@loopfab/contracts'
 import type { WorkItem } from '@loopfab/contracts'
+import type { Sandbox } from '@loopfab/sandbox'
 import type { SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Console, Effect, Layer, Option, Schema } from 'effect'
+import { Clock, Console, Effect, Layer, Option, Schema } from 'effect'
 
 import { attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
@@ -32,12 +34,13 @@ import { buildSettings, specSettings } from './settings.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
-import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, kindOf, routeOf } from './workflow.ts'
+import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, kindOf, routeOf } from './workflow.ts'
 import type { StageStep, Workflow } from './workflow.ts'
 
 export const WORKFLOW_NAMESPACE = 'workflow'
 const RECORD_FILE = 'workflow.json'
 const FEEDBACK_TAIL_BYTES = 8 * 1024
+const ARCHIVE_TIMEOUT_MS = 300_000
 
 export interface WorkflowRequest extends AgentRequest {
     readonly workflow: string
@@ -48,14 +51,17 @@ export interface WorkflowRequest extends AgentRequest {
     readonly answers: Option.Option<string>
 }
 
+export type Archive = (input: ArchiveInput) => Effect.Effect<ArchiveOutcome, StageFailure, Sandbox | Spec>
+
 export interface WorkflowStations {
     readonly build: Build
     readonly spec: SpecStation
+    readonly archive: Archive
 }
 
 const StepRecord = Schema.Struct({
     step: Schema.String,
-    stage: Schema.Literals(['spec', 'build', 'approval']),
+    stage: Schema.Literals(['spec', 'build', 'approval', 'archive']),
     namespace: Schema.optionalKey(Schema.String),
     outcome: Schema.optionalKey(Schema.String),
     branch: Schema.optionalKey(Schema.String),
@@ -88,6 +94,7 @@ export type StepRun =
     | { readonly step: string; readonly stage: 'build'; readonly outcome: BuildOutcome }
     | { readonly step: string; readonly stage: 'spec'; readonly outcome: SpecOutcome }
     | { readonly step: string; readonly stage: 'approval'; readonly outcome: Decision }
+    | { readonly step: string; readonly stage: 'archive'; readonly outcome: ArchiveOutcome }
 
 export type WorkflowResult =
     | {
@@ -130,6 +137,12 @@ const loadWorkflowRun = Effect.fnUntraced(function* (id: string) {
 
 const latestSpecCommit = (steps: readonly StepRecord[]) =>
     Option.fromNullishOr(steps.findLast((step) => step.stage === 'spec' && step.commit !== undefined)?.commit)
+
+const latestBuildCommit = (steps: readonly StepRecord[]) =>
+    Option.fromNullishOr(
+        steps.findLast((step) => (step.stage === 'build' || step.stage === 'archive') && step.commit !== undefined)
+            ?.commit,
+    )
 
 const latestPublished = (id: string, steps: readonly StepRecord[]) =>
     Option.fromNullishOr(steps.findLast((step) => step.stage !== 'approval' && step.commit !== undefined)).pipe(
@@ -273,6 +286,27 @@ const runBuildStep = Effect.fnUntraced(function* (
         .pipe(Effect.provide(makeGitRunState(prepared.repository, namespace)))
 })
 
+const runArchiveStep = Effect.fnUntraced(function* (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    steps: readonly StepRecord[],
+) {
+    const { prepared } = context
+    const settings = Option.getOrThrow(context.build)
+    const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+
+    return yield* stations.archive({
+        repository: prepared.repository,
+        id: prepared.workItem.id,
+        base: Option.getOrThrow(latestBuildCommit(steps)),
+        branch: branchOf('build', prepared.workItem.id),
+        image: settings.agent.agentImage,
+        timeoutMs: ARCHIVE_TIMEOUT_MS,
+        message: `loopfab archive: ${prepared.workItem.id}`,
+        identity: { ...prepared.author, timestamp: seconds },
+    })
+})
+
 const runSpecStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
     stations: WorkflowStations,
@@ -313,7 +347,8 @@ type Next =
 
 const ending = (end: WorkflowEnd, note?: string): Next => ({ _tag: 'end', end, ...(note !== undefined && { note }) })
 
-const stageRuns = (steps: readonly StepRecord[]) => steps.filter((step) => step.stage !== 'approval').length
+const stageRuns = (steps: readonly StepRecord[]) =>
+    steps.filter((step) => step.stage === 'spec' || step.stage === 'build').length
 
 const nextStep = (name: string, id: string, workflow: Workflow, record: WorkflowRecord): Next => {
     const last = record.steps.at(-1)
@@ -334,6 +369,12 @@ const nextStep = (name: string, id: string, workflow: Workflow, record: Workflow
             onNone: () => ending('stop', `step ${target} has nothing to approve`),
             onSome: (subject) => ({ _tag: 'step', step: { step: target, stage: 'approval', ...subject } }),
         })
+    }
+
+    if (isTool(definition)) {
+        return Option.isNone(latestBuildCommit(record.steps))
+            ? ending('stop', `step ${target} has no published build to archive`)
+            : { _tag: 'step', step: { step: target, stage: 'archive' } }
     }
 
     if (stageRuns(record.steps) >= (workflow.maxSteps ?? DEFAULT_MAX_STEPS)) {
@@ -370,7 +411,8 @@ const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): Workflo
     const finished: StepRecord = {
         ...current,
         outcome: run.outcome._tag,
-        ...(run.stage !== 'approval' && run.outcome._tag === 'published' && { commit: run.outcome.commit }),
+        ...((run.outcome._tag === 'published' || run.outcome._tag === 'archived') &&
+            run.stage !== 'approval' && { commit: run.outcome.commit }),
     }
     const feedback = feedbackOf(run, reply)
 
@@ -410,9 +452,10 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         prepared,
         workflow,
         name: request.workflow,
-        build: stages.has('build')
-            ? Option.some(yield* buildSettings({ ...request, maxRepairs: Option.none() }, prepared.config))
-            : Option.none(),
+        build:
+            stages.has('build') || stages.has('archive')
+                ? Option.some(yield* buildSettings({ ...request, maxRepairs: Option.none() }, prepared.config))
+                : Option.none(),
         spec: stages.has('spec')
             ? Option.some(
                   yield* specSettings(
@@ -523,15 +566,20 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             continue
         }
 
-        const ran = yield* (
+        const stageStep = (stage: StageStep) =>
             current.stage === 'build'
                 ? runBuildStep(context, stations, record.steps, current.namespace!).pipe(
                       Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
                   )
-                : runSpecStep(context, stations, record, definition, current.namespace!, stageAnswers).pipe(
+                : runSpecStep(context, stations, record, stage, current.namespace!, stageAnswers).pipe(
                       Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
                   )
-        ).pipe(
+        const step = isTool(definition)
+            ? runArchiveStep(context, stations, record.steps).pipe(
+                  Effect.map((outcome): StepRun => ({ step: current.step, stage: 'archive', outcome })),
+              )
+            : stageStep(definition)
+        const ran = yield* step.pipe(
             Effect.provide(makeOpenSpec()),
             Effect.map((success) => ({ _tag: 'ran', run: success }) as const),
             Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),

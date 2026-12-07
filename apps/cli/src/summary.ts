@@ -1,3 +1,4 @@
+import type { ArchiveOutcome } from '@loopfab/archive'
 import type { BuildOutcome, StageFailure } from '@loopfab/build'
 import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
@@ -166,6 +167,45 @@ export const formatAnswers = (questions: readonly SpecQuestion[], replies: reado
         .map((question, index) => `${index + 1}. ${question.question}\nAnswer: ${replies[index] ?? ''}`)
         .join('\n\n')
 
+const ARCHIVE_OUTPUT_LINES = 20
+
+const describeArchiveOutcome = (outcome: ArchiveOutcome): string => {
+    switch (outcome._tag) {
+        case 'archived': {
+            return `archived ${outcome.branch} at ${outcome.commit}`
+        }
+
+        case 'skipped': {
+            return 'skipped: the build has no change folder to archive'
+        }
+
+        case 'archive-failed': {
+            return outcome.check._tag === 'exited'
+                ? `archive-failed: the archive command exited ${outcome.check.exitCode}`
+                : `archive-failed: the archive command timed out after ${outcome.check.timeoutMs} ms`
+        }
+
+        case 'invalid-candidate': {
+            return outcome.path === undefined ? 'invalid-candidate' : `invalid-candidate: ${outcome.path}`
+        }
+
+        case 'branch-conflict': {
+            return 'branch-conflict: the build branch moved'
+        }
+    }
+}
+
+export const archiveOutputLines = (outcome: ArchiveOutcome): string[] =>
+    outcome._tag === 'archive-failed'
+        ? [outcome.check.stderr, outcome.check.stdout]
+              .join('\n')
+              .trim()
+              .split('\n')
+              .filter((line) => line !== '')
+              .slice(-ARCHIVE_OUTPUT_LINES)
+              .map((line) => `  ${line}`)
+        : []
+
 const describeRun = (run: StepRun): string => {
     switch (run.stage) {
         case 'build': {
@@ -178,6 +218,10 @@ const describeRun = (run: StepRun): string => {
 
         case 'approval': {
             return `${run.outcome._tag} ${run.outcome.branch} at ${run.outcome.commit}`
+        }
+
+        case 'archive': {
+            return describeArchiveOutcome(run.outcome)
         }
     }
 }

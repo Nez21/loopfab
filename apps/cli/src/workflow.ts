@@ -1,3 +1,4 @@
+import type { ArchiveOutcome } from '@loopfab/archive'
 import type { BuildOutcome } from '@loopfab/build'
 import { WorkItemId } from '@loopfab/contracts'
 import type { SpecOutcome } from '@loopfab/spec'
@@ -26,12 +27,21 @@ const BUILD_ROUTES: Record<Routable<BuildOutcome>, true> = {
     'branch-conflict': true,
 }
 
+const ARCHIVE_ROUTES: Record<ArchiveOutcome['_tag'], true> = {
+    archived: true,
+    skipped: true,
+    'archive-failed': true,
+    'invalid-candidate': true,
+    'branch-conflict': true,
+}
+
 const GATE_OUTCOMES = ['approved', 'rejected'] as const
 
 const OUTCOMES = {
     spec: Object.keys(SPEC_ROUTES),
     build: Object.keys(BUILD_ROUTES),
     approval: GATE_OUTCOMES,
+    archive: Object.keys(ARCHIVE_ROUTES),
 } as const satisfies Record<string, readonly string[]>
 
 export const DONE = 'done'
@@ -51,7 +61,12 @@ const GateStep = Schema.Struct({
     on: Schema.optionalKey(Routes),
 })
 
-const Step = Schema.Union([StageStep, GateStep])
+const ToolStep = Schema.Struct({
+    tool: Schema.Literal('archive'),
+    on: Schema.optionalKey(Routes),
+})
+
+const Step = Schema.Union([StageStep, GateStep, ToolStep])
 
 export const Workflow = Schema.Struct({
     start: Schema.String,
@@ -65,7 +80,25 @@ export type StageStep = typeof StageStep.Type
 
 export const isGate = (step: WorkflowStep): step is typeof GateStep.Type => 'gate' in step
 
-export const kindOf = (step: WorkflowStep) => (isGate(step) ? step.gate : step.stage)
+export const isTool = (step: WorkflowStep): step is typeof ToolStep.Type => 'tool' in step
+
+const isStage = (step: WorkflowStep): step is StageStep => 'stage' in step
+
+export const kindOf = (step: WorkflowStep) => {
+    if (isGate(step)) {
+        return step.gate
+    }
+
+    return isTool(step) ? step.tool : step.stage
+}
+
+const describeKind = (step: WorkflowStep) => {
+    if (isGate(step)) {
+        return 'an approval gate'
+    }
+
+    return isTool(step) ? `the ${step.tool} step` : `the ${step.stage} stage`
+}
 
 export const Workflows = Schema.Record(Schema.String, Workflow)
 
@@ -74,13 +107,17 @@ export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
         start: 'spec',
         steps: {
             spec: { stage: 'spec', on: { published: 'build' } },
-            build: { stage: 'build', on: { published: DONE, 'check-failed': 'revise' } },
+            build: { stage: 'build', on: { published: 'archive', 'check-failed': 'revise' } },
             revise: { stage: 'spec', feedback: true, on: { published: 'build' } },
+            archive: { tool: 'archive', on: { archived: DONE } },
         },
     },
     fix: {
         start: 'build',
-        steps: { build: { stage: 'build', on: { published: DONE } } },
+        steps: {
+            build: { stage: 'build', on: { published: 'archive' } },
+            archive: { tool: 'archive', on: { archived: DONE, skipped: DONE } },
+        },
     },
 }
 
@@ -91,7 +128,7 @@ const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowSt
 
     const kind = kindOf(step)
 
-    if (!isGate(step) && step.feedback === true && step.stage !== 'spec') {
+    if (isStage(step) && step.feedback === true && step.stage !== 'spec') {
         problems.push(`${path}.feedback: only spec steps take feedback`)
     }
 
@@ -103,7 +140,7 @@ const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowSt
         if (outcome === 'quota' || outcome === 'questions') {
             problems.push(`${route}: ${outcome} pauses the workflow and cannot be routed`)
         } else if (!(OUTCOMES[kind] as readonly string[]).includes(outcome)) {
-            problems.push(`${route}: not an outcome of ${isGate(step) ? 'an approval gate' : `the ${kind} stage`}`)
+            problems.push(`${route}: not an outcome of ${describeKind(step)}`)
         }
 
         if (target !== DONE && target !== STOP && !names.has(target)) {
@@ -134,6 +171,8 @@ export const workflowProblems = (workflows: Readonly<Record<string, Workflow>>):
             problems.push(`${path}.start: no step named ${workflow.start}`)
         } else if (isGate(start)) {
             problems.push(`${path}.start: an approval gate needs an earlier step to approve`)
+        } else if (isTool(start)) {
+            problems.push(`${path}.start: an archive step needs an earlier build`)
         }
 
         for (const [stepName, step] of Object.entries(workflow.steps)) {
