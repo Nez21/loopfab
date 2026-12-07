@@ -1,16 +1,21 @@
 import { describe, expect, it } from '@effect/vitest'
-import { runBuild } from '@loopfab/build'
+import { StageFailure, runBuild } from '@loopfab/build'
 import { Quota } from '@loopfab/contracts'
 import { makeAgentFake } from '@loopfab/contracts/testing'
+import { runReview } from '@loopfab/review'
+import type { Finding, ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect } from 'effect'
+import { Effect, Option, Redacted } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { previewReview } from '../review.ts'
+import type { ReviewRequest } from '../request.ts'
+import { previewReview, reviewExitCode, reviewOutputLines, reviewWork } from '../review.ts'
+import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
 import { runIssue } from '../run.ts'
+import { showStatus } from '../status.ts'
 
-import { repositoryFixture, write } from './fixture.ts'
+import { IMAGE, repositoryFixture, write } from './fixture.ts'
 
 const sandbox = makeSandboxFake({
     scripts: [
@@ -149,5 +154,212 @@ describe('loopfab review --preview', () => {
 
             expect(refusal).toMatchObject({ reason: '../x is not a valid work item id' })
         }),
+    )
+})
+
+const FINDING: Finding = {
+    path: 'src/app.ts',
+    code: 'two',
+    severity: 'high',
+    category: 'bug',
+    message: 'Two is off by one.',
+    suggestion: 'Use one.\nOr three.',
+    startLine: 2,
+    endLine: 2,
+}
+
+const outcomeOf = (
+    input: ReviewInput,
+    tag: ReviewOutcome['_tag'],
+    findings: readonly Finding[] = [],
+): ReviewOutcome => ({
+    _tag: tag,
+    base: input.base,
+    head: input.head,
+    grouping: 'fixed',
+    groups: [
+        { files: ['src/app.ts'], rules: [], rounds: [], done: tag !== 'quota' },
+        { files: ['src/b.ts'], rules: [], rounds: [], done: false },
+    ],
+    findings,
+    unanchored: 0,
+    incompleteGroups: tag === 'incomplete' ? [2] : [],
+})
+
+const reviewRequest = (cwd: string, overrides: Partial<ReviewRequest> = {}): ReviewRequest => ({
+    cwd,
+    id: 'fix-widget',
+    baseUrl: 'https://api.example/v1',
+    key: Option.some(Redacted.make('secret-key')),
+    model: Option.some('model-a'),
+    agentImage: Option.some(IMAGE),
+    agentTimeoutSeconds: Option.none(),
+    dns: Option.none(),
+    dnsAllowPrivate: false,
+    rounds: Option.none(),
+    ...overrides,
+})
+
+const recordingReview = (reply: (input: ReviewInput) => ReturnType<Review>) => {
+    const inputs: ReviewInput[] = []
+
+    const review: Review = (input) => {
+        inputs.push(input)
+
+        return reply(input)
+    }
+
+    return { inputs, review }
+}
+
+describe('loopfab review', () => {
+    it.effect('reviews the recorded base against the build branch and prints the findings', (context) =>
+        Effect.gen(function* () {
+            const { repository, base, publish } = yield* recordedFixture(context)
+            const head = publish({ 'src/app.ts': 'one\ntwo\n' })
+            const { inputs, review } = recordingReview((input) =>
+                Effect.succeed(outcomeOf(input, 'findings', [FINDING])),
+            )
+
+            const result = yield* reviewWork(reviewRequest(repository), review)
+
+            expect(inputs).toHaveLength(1)
+            expect(inputs[0]).toMatchObject({
+                repository,
+                id: 'fix-widget',
+                base,
+                head,
+                rounds: 2,
+                agentVm: { label: 'agent', image: IMAGE, allow: [{ host: 'api.example', port: 443 }] },
+            })
+            expect(reviewOutputLines(result.id, result.outcome)).toEqual([
+                'review fix-widget: 1 finding(s), 2 group(s)',
+                '- [high bug] src/app.ts:2: Two is off by one.',
+                '  suggestion:',
+                '    Use one.',
+                '    Or three.',
+            ])
+            expect(reviewExitCode(result.outcome)).toBe(4)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('takes the rounds from the flag, then the config', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, {
+                '.loopfab/config.yaml': 'version: 1\nreview:\n  rounds: 1\n',
+            })
+            publish({ 'src/app.ts': 'one\n' })
+            const { inputs, review } = recordingReview((input) => Effect.succeed(outcomeOf(input, 'clean')))
+
+            yield* reviewWork(reviewRequest(repository), review)
+            yield* reviewWork(reviewRequest(repository, { rounds: Option.some(3) }), review)
+
+            expect(inputs.map((input) => input.rounds)).toEqual([1, 3])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each([
+        { $name: 'clean', tag: 'clean', line: 'review fix-widget: clean, 2 group(s)', code: 0 },
+        {
+            $name: 'incomplete',
+            tag: 'incomplete',
+            line: 'review fix-widget: incomplete, 0 finding(s), groups 2 of 2 not finished',
+            code: 4,
+        },
+        { $name: 'quota', tag: 'quota', line: 'review fix-widget: quota, 0 of 2 group(s) done', code: 3 },
+    ] as const)('reports a $name review', ({ tag, line, code }, context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context)
+            publish({ 'src/app.ts': 'one\n' })
+            const { review } = recordingReview((input) => Effect.succeed(outcomeOf(input, tag)))
+
+            const result = yield* reviewWork(reviewRequest(repository), review)
+
+            expect(reviewOutputLines(result.id, result.outcome)).toEqual([line])
+            expect(reviewExitCode(result.outcome)).toBe(code)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('prints how many findings were dropped as unanchored', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+
+            expect(reviewOutputLines('a', { ...outcomeOf(input, 'clean'), unanchored: 2 })).toEqual([
+                'review a: clean, 2 group(s)',
+                'dropped 2 finding(s) not anchored to a changed line',
+            ])
+        }),
+    )
+
+    it.effect.each([
+        { $name: 'no API key', overrides: { key: Option.none() }, reason: 'set OPENAI_API_KEY to the API key' },
+        {
+            $name: 'no model',
+            overrides: { model: Option.none() },
+            reason: 'set the model with --model, LOOPFAB_MODEL or agent.model in .loopfab/config.yaml',
+        },
+        {
+            $name: 'an insecure base URL',
+            overrides: { baseUrl: 'http://api.example/v1' },
+            reason: 'the base URL must use https and carry no credentials',
+        },
+    ])('refuses $name before reviewing', ({ overrides, reason }, context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context)
+            publish({ 'src/app.ts': 'one\n' })
+            const { inputs, review } = recordingReview((input) => Effect.succeed(outcomeOf(input, 'clean')))
+
+            const refusal = yield* reviewWork(reviewRequest(repository, overrides), review).pipe(Effect.flip)
+
+            expect(refusal).toMatchObject({ _tag: 'Refused', reason })
+            expect(inputs).toEqual([])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('passes a stage failure through', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context)
+            publish({ 'src/app.ts': 'one\n' })
+            const failure = new StageFailure({ phase: 'check', operation: 'create-review-vm' })
+            const { review } = recordingReview(() => Effect.fail(failure))
+
+            const error = yield* reviewWork(reviewRequest(repository), review).pipe(Effect.flip)
+
+            expect(error).toBe(failure)
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+const paused: Review = (input) =>
+    runReview({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) })
+
+describe('loopfab status for reviews', () => {
+    it.effect('lists and shows a review paused on quota', (context) =>
+        Effect.gen(function* () {
+            const { repository, base, publish } = yield* recordedFixture(context)
+            const head = publish({ 'src/app.ts': 'one\n' })
+            const result = yield* reviewWork(reviewRequest(repository), paused)
+
+            expect(result.outcome._tag).toBe('quota')
+
+            const list = yield* showStatus(repository, Option.none())
+
+            expect(list).toContain('review\tfix-widget\tpaused\tquota')
+
+            const shown = yield* showStatus(repository, Option.some('fix-widget'))
+            const start = shown.indexOf('stage: review') - 1
+
+            expect(shown.slice(start, start + 9)).toEqual([
+                'run: fix-widget',
+                'stage: review',
+                'status: paused',
+                `base: ${base}`,
+                `head: ${head}`,
+                'grouping: fixed',
+                'outcome: quota, 0 of 1 group(s) done',
+                'group 1: pending, 0 round(s), files: src/app.ts',
+                'history: git log refs/loopfab/runs/review/fix-widget',
+            ])
+        }).pipe(Effect.provide(sandbox)),
     )
 })

@@ -78,6 +78,20 @@ const outcomeOf = (progress: Progress): ReviewOutcome => {
     return { _tag: summary.findings.length > 0 ? 'findings' : 'clean', ...summary }
 }
 
+export interface ReviewRun {
+    readonly status: 'running' | 'paused' | 'finished'
+    readonly outcome: ReviewOutcome
+}
+
+export const loadReviewRun = Effect.fnUntraced(function* (id: string) {
+    const recorded = yield* loadReview(id)
+
+    return Option.map(recorded, ({ status, progress }): ReviewRun => ({
+        status,
+        outcome: status === 'paused' ? { _tag: 'quota', ...summarize(progress) } : outcomeOf(progress),
+    }))
+})
+
 const fileList = (files: readonly string[]) => files.map((path) => `- ${path}`).join('\n')
 
 const groupingPrompt = () =>

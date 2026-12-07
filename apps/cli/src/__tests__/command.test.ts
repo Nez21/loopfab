@@ -27,14 +27,13 @@ describe('loopfab status', () => {
 })
 
 describe('loopfab review', () => {
-    it('refuses without --preview', (context) => {
+    it('refuses to review without an API key before any VM starts', (context) => {
         const { repository } = repositoryFixture(context)
-        const result = spawnSync('node', [MAIN, 'review', 'fix-widget'], { cwd: repository, encoding: 'utf8' })
+        const { OPENAI_API_KEY: _key, ...env } = process.env
+        const result = spawnSync('node', [MAIN, 'review', 'fix-widget'], { cwd: repository, encoding: 'utf8', env })
 
         expect(result.status).toBe(2)
-        expect(result.stderr).toBe(
-            'refused: only the preview is available: run `loopfab review fix-widget --preview`\n',
-        )
+        expect(result.stderr).toBe('refused: set OPENAI_API_KEY to the API key\n')
     })
 
     it('exits 2 when nothing was built', (context) => {
@@ -62,6 +61,7 @@ describe('loopfab spec', () => {
                 makeCli({
                     build: () => Effect.die('not a build'),
                     archive: () => Effect.die('not an archive'),
+                    review: () => Effect.die('not a review'),
                     spec: (input) => {
                         inputs.push(input)
 

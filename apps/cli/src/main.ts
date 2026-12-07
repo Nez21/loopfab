@@ -2,6 +2,7 @@
 import { NodeRuntime, NodeServices } from '@effect/platform-node'
 import { runArchive } from '@loopfab/archive'
 import { runBuild } from '@loopfab/build'
+import { runReview } from '@loopfab/review'
 import { SandboxLive } from '@loopfab/sandbox'
 import { runSpec } from '@loopfab/spec'
 import { Effect, Layer, Option } from 'effect'
@@ -16,6 +17,7 @@ makeCli({
     build: runBuild,
     spec: runSpec,
     archive: runArchive,
+    review: runReview,
     ask: interactive ? Option.some(askInTerminal) : Option.none(),
 }).pipe(
     Command.run({ version: '0.0.0' }),

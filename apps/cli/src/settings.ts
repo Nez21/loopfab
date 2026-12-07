@@ -2,7 +2,7 @@ import { Effect, Option } from 'effect'
 
 import { CONFIG_PATH, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
-import type { AgentRequest, RunRequest, SpecRequest } from './request.ts'
+import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest } from './request.ts'
 
 export const DEFAULTS = {
     agentTimeoutSeconds: 1800,
@@ -10,6 +10,7 @@ export const DEFAULTS = {
     specCheckTimeoutSeconds: 300,
     maxRepairs: 2,
     maxQuestionRounds: 3,
+    reviewRounds: 2,
 } as const
 
 export interface AgentSettings {
@@ -50,9 +51,10 @@ const resolve = <A>(flag: Option.Option<A>, config: A | undefined, fallback: A):
     )
 
 const agentSettings = Effect.fnUntraced(function* (
-    request: AgentRequest,
+    request: Pick<AgentRequest, 'model' | 'agentImage' | 'agentTimeoutSeconds'> &
+        Partial<Pick<AgentRequest, 'checkImage'>>,
     config: RepositoryConfig,
-    checkImage: string | undefined,
+    checkImage?: string,
 ) {
     const model = yield* required(
         [request.model, configured(config.agent?.model)],
@@ -68,7 +70,7 @@ const agentSettings = Effect.fnUntraced(function* (
         agentImage,
         agentTimeoutMs:
             resolve(request.agentTimeoutSeconds, config.agent?.timeoutSeconds, DEFAULTS.agentTimeoutSeconds) * 1000,
-        checkImage: resolve(request.checkImage, checkImage, agentImage),
+        checkImage: resolve(request.checkImage ?? Option.none(), checkImage, agentImage),
     } satisfies AgentSettings
 })
 
@@ -99,4 +101,11 @@ export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, c
         maxRepairs: resolve(request.maxRepairs, spec?.maxRepairs, DEFAULTS.maxRepairs),
         maxQuestionRounds: resolve(request.maxQuestionRounds, spec?.maxQuestionRounds, DEFAULTS.maxQuestionRounds),
     } satisfies SpecSettings
+})
+
+export const reviewSettings = Effect.fnUntraced(function* (request: ReviewRequest, config: RepositoryConfig) {
+    return {
+        agent: yield* agentSettings(request, config),
+        rounds: resolve(request.rounds, config.review?.rounds, DEFAULTS.reviewRounds),
+    }
 })

@@ -8,7 +8,8 @@ import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
-import { previewReview } from './review.ts'
+import { previewReview, reviewExitCode, reviewOutputLines, reviewWork } from './review.ts'
+import type { Review } from './review.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
 import { DEFAULTS } from './settings.ts'
@@ -35,6 +36,7 @@ export interface Stations {
     readonly build: Build
     readonly spec: SpecStation
     readonly archive: Archive
+    readonly review: Review
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
 
@@ -423,19 +425,60 @@ export const makeCli = (stations: Stations) => {
                 Flag.withDescription('Print the review plan without running a reviewer'),
                 Flag.withDefault(false),
             ),
+            rounds: Flag.Int('rounds').pipe(
+                Flag.withSchema(Seconds),
+                Flag.withDescription(`Review rounds per group (default ${DEFAULTS.reviewRounds})`),
+                Flag.optional,
+            ),
+            agentTimeout: agentFlags.agentTimeout,
+            baseUrl: agentFlags.baseUrl,
+            model: agentFlags.model,
+            agentImage: agentFlags.agentImage,
+            dns: agentFlags.dns,
+            dnsAllowPrivate: agentFlags.dnsAllowPrivate,
         },
-        Effect.fn(function* ({ id, preview }) {
-            if (!preview) {
-                return yield* endRefused(
-                    new Refused({ reason: `only the preview is available: run \`loopfab review ${id} --preview\`` }),
-                )
+        Effect.fn(function* (flags) {
+            if (flags.preview) {
+                const lines = yield* previewReview(process.cwd(), flags.id).pipe(Effect.catchTag('Refused', endRefused))
+
+                return yield* printAll(Console.log, lines)
             }
 
-            const lines = yield* previewReview(process.cwd(), id).pipe(Effect.catchTag('Refused', endRefused))
+            const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
+            const result = yield* reviewWork(
+                {
+                    cwd: process.cwd(),
+                    id: flags.id,
+                    baseUrl: flags.baseUrl,
+                    key,
+                    model: flags.model,
+                    agentImage: flags.agentImage,
+                    agentTimeoutSeconds: flags.agentTimeout,
+                    dns: flags.dns,
+                    dnsAllowPrivate: flags.dnsAllowPrivate,
+                    rounds: flags.rounds,
+                },
+                stations.review,
+            ).pipe(
+                Effect.catchTags({
+                    Refused: endRefused,
+                    StageFailure: (failure) =>
+                        printAll(Console.error, [
+                            ...failureDetails('review', failure),
+                            `rerun \`loopfab review ${flags.id}\` to continue`,
+                        ]).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1 })))),
+                }),
+            )
 
-            yield* printAll(Console.log, lines)
+            yield* printAll(Console.log, reviewOutputLines(result.id, result.outcome))
+
+            if (result.outcome._tag === 'quota') {
+                yield* Console.log(`paused: rerun \`loopfab review ${result.id}\` to continue`)
+            }
+
+            yield* finish(result.id, reviewExitCode(result.outcome))
         }),
-    ).pipe(Command.withDescription('Plan the code review of a published build'))
+    ).pipe(Command.withDescription('Review the code of a published build, or preview the review plan'))
 
     return Command.make('loopfab').pipe(Command.withSubcommands([run, build, spec, review, status]))
 }

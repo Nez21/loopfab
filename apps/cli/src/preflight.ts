@@ -16,7 +16,7 @@ import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { API_KEY_ENV } from './request.ts'
-import type { AgentRequest } from './request.ts'
+import type { AgentRequest, HostRequest } from './request.ts'
 import { branchOf, runReferenceOf } from './stage.ts'
 import type { Recorded, Stage } from './stage.ts'
 
@@ -151,7 +151,7 @@ const endpointUrl = (value: string) => {
     return url?.protocol === 'https:' && !url.username && !url.password ? Option.some(url) : Option.none()
 }
 
-export const checkHost = Effect.fnUntraced(function* (request: AgentRequest) {
+export const checkHost = Effect.fnUntraced(function* (request: HostRequest) {
     const endpoint = endpointUrl(request.baseUrl)
 
     if (Option.isNone(endpoint)) {

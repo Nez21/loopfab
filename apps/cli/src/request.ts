@@ -16,6 +16,8 @@ export interface AgentRequest {
     readonly dnsAllowPrivate: boolean
 }
 
+export type HostRequest = Pick<AgentRequest, 'baseUrl' | 'key' | 'dns' | 'dnsAllowPrivate'>
+
 export interface RunRequest extends AgentRequest {
     readonly check: {
         readonly command: Option.Option<string>
@@ -30,4 +32,13 @@ export interface SpecRequest extends AgentRequest {
     readonly maxQuestionRounds: Option.Option<number>
     readonly finalReview?: true
     readonly answers: Option.Option<string>
+}
+
+export interface ReviewRequest extends HostRequest {
+    readonly cwd: string
+    readonly id: string
+    readonly model: Option.Option<string>
+    readonly agentImage: Option.Option<string>
+    readonly agentTimeoutSeconds: Option.Option<number>
+    readonly rounds: Option.Option<number>
 }

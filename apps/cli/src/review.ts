@@ -1,15 +1,30 @@
+import type { StageFailure } from '@loopfab/build'
 import { WorkItemId } from '@loopfab/contracts'
+import type { RunState } from '@loopfab/contracts'
 import { DEFAULT_MAX_FILE_LINES, planReview } from '@loopfab/review'
-import type { FileDecision, ReviewPlan, SelectionSettings } from '@loopfab/review'
+import type {
+    FileDecision,
+    Finding,
+    ReviewInput,
+    ReviewOutcome,
+    ReviewPlan,
+    ReviewRefused,
+    ReviewRun,
+    SelectionSettings,
+} from '@loopfab/review'
+import type { Sandbox } from '@loopfab/sandbox'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 
+import { agentAccess } from './agent.ts'
 import { loadConfig } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
-import { refuse, repositoryOf } from './preflight.ts'
-import { STAGES, branchOf } from './stage.ts'
+import { checkHost, checkSandbox, refuse, repositoryOf } from './preflight.ts'
+import type { ReviewRequest } from './request.ts'
+import { reviewSettings } from './settings.ts'
+import { STAGES, branchOf, runReferenceOf } from './stage.ts'
 
 const isWorkItemId = (id: string) => Schema.is(WorkItemId)(id)
 
@@ -56,7 +71,7 @@ const planLines = (id: string, plan: ReviewPlan, maxFileLines: number): string[]
 const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
     new Refused({ reason: `cannot plan the review: ${failure.detail ?? failure.operation}` })
 
-export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
+const reviewScope = Effect.fnUntraced(function* (cwd: string, id: string) {
     if (!isWorkItemId(id)) {
         return yield* refuse(`${id} is not a valid work item id`)
     }
@@ -78,18 +93,131 @@ export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: str
     }
 
     const config = yield* loadConfig(repository, recorded.value.base)
-    const selection = selectionOf(config)
-    const plan = yield* planReview({
-        repository,
-        base: recorded.value.base,
-        head: head.stdout.trim(),
-        selection,
-    }).pipe(
+
+    return { repository, base: recorded.value.base, head: head.stdout.trim(), config, selection: selectionOf(config) }
+})
+
+const refusedPlan = <A, R>(effect: Effect.Effect<A, ReviewRefused | StageFailure, R>) =>
+    effect.pipe(
         Effect.catchTags({
             ReviewRefused: (refused) => refuse(refused.reason),
             StageFailure: (failure) => Effect.fail(unreadable(failure)),
         }),
     )
 
+export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
+    const { repository, base, head, selection } = yield* reviewScope(cwd, id)
+    const plan = yield* refusedPlan(planReview({ repository, base, head, selection }))
+
     return planLines(id, plan, selection.maxFileLines)
 })
+
+export type Review = (
+    input: ReviewInput,
+) => Effect.Effect<ReviewOutcome, StageFailure | ReviewRefused, Sandbox | RunState>
+
+interface ReviewResult {
+    readonly id: string
+    readonly outcome: ReviewOutcome
+}
+
+export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequest, review: Review) {
+    const access = yield* checkHost(request)
+    const scope = yield* reviewScope(request.cwd, request.id)
+    const settings = yield* reviewSettings(request, scope.config)
+    yield* checkSandbox
+
+    const outcome = yield* review({
+        repository: scope.repository,
+        id: request.id,
+        base: scope.base,
+        head: scope.head,
+        selection: scope.selection,
+        rounds: settings.rounds,
+        ...agentAccess(request, settings.agent, access),
+    }).pipe(
+        Effect.catchTag('ReviewRefused', (refused) => refuse(refused.reason)),
+        Effect.provide(makeGitRunState(scope.repository, 'review')),
+    )
+
+    return { id: request.id, outcome } satisfies ReviewResult
+})
+
+const lineRange = (finding: Finding) =>
+    finding.startLine === finding.endLine ? `${finding.startLine}` : `${finding.startLine}-${finding.endLine}`
+
+const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
+
+const reviewFindingLines = (findings: readonly Finding[]): string[] =>
+    findings.flatMap((finding) => [
+        `- [${finding.severity} ${finding.category}] ${finding.path}:${lineRange(finding)}: ${finding.message}`,
+        ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(finding.suggestion)]),
+    ])
+
+const describeReview = (outcome: ReviewOutcome) => {
+    const groups = `${outcome.groups.length} group(s)`
+
+    switch (outcome._tag) {
+        case 'clean': {
+            return `clean, ${groups}`
+        }
+
+        case 'findings': {
+            return `${outcome.findings.length} finding(s), ${groups}`
+        }
+
+        case 'incomplete': {
+            return `incomplete, ${outcome.findings.length} finding(s), groups ${outcome.incompleteGroups.join(', ')} of ${outcome.groups.length} not finished`
+        }
+
+        case 'quota': {
+            return `quota, ${outcome.groups.filter((group) => group.done).length} of ${outcome.groups.length} group(s) done`
+        }
+    }
+}
+
+export const reviewOutputLines = (id: string, outcome: ReviewOutcome): string[] => [
+    `review ${id}: ${describeReview(outcome)}`,
+    ...reviewFindingLines(outcome.findings),
+    ...(outcome.unanchored === 0 ? [] : [`dropped ${outcome.unanchored} finding(s) not anchored to a changed line`]),
+]
+
+export const reviewExitCode = (outcome: ReviewOutcome) => {
+    switch (outcome._tag) {
+        case 'clean': {
+            return 0
+        }
+
+        case 'quota': {
+            return 3
+        }
+
+        case 'findings':
+
+        case 'incomplete': {
+            return 4
+        }
+    }
+}
+
+export const reviewOutcomeOf = (run: ReviewRun) => (run.status === 'running' ? 'in progress' : run.outcome._tag)
+
+export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
+    const { outcome } = run
+
+    return [
+        `run: ${id}`,
+        'stage: review',
+        `status: ${run.status}`,
+        `base: ${outcome.base}`,
+        `head: ${outcome.head}`,
+        `grouping: ${outcome.grouping}`,
+        `outcome: ${run.status === 'running' ? 'in progress' : describeReview(outcome)}`,
+        ...outcome.groups.map(
+            (group, index) =>
+                `group ${index + 1}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
+        ),
+        ...reviewFindingLines(outcome.findings),
+        `history: git log ${runReferenceOf('review', id)}`,
+    ]
+}

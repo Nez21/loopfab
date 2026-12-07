@@ -86,6 +86,7 @@ describe('decodeConfig', () => {
         ['agent:\n  model: m\n', 'version'],
         ['version: 1\nbuild:\n  maxRepairs: -1\n', 'build.maxRepairs'],
         ['version: 1\nagent:\n  timeoutSeconds: 0\n', 'agent.timeoutSeconds'],
+        ['version: 1\nreview:\n  rounds: 0\n', 'review.rounds'],
         ['version: 1\nagent:\n  model: ""\n', 'agent.model'],
         ['version: 1\nversion: 1\n', 'Map keys must be unique'],
         ['version: 1\nagent: [\n', 'line'],

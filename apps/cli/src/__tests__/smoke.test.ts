@@ -236,3 +236,43 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         expect(status.stdout).toContain('workflow: feature')
     }, 3_600_000)
 })
+
+describe.skipIf(!isEnabled)('loopfab review against real microVMs', () => {
+    it('reports a seeded bug in a published build', (context) => {
+        requireApi()
+        const { repository, git } = fixture(context)
+        const recorded = loopfab(repository, ['build', 'answer.md', '--check', 'node --test', ...QUOTA_URL], QUOTA_API)
+
+        expect(recorded.status).toBe(3)
+
+        git('switch', '--quiet', '-c', 'loopfab/build/answer')
+        write(
+            repository,
+            'src/total.mjs',
+            `export const total = (items) => {
+    let sum = 0
+    for (let index = 0; index <= items.length; index++) {
+        sum += items[index].price
+    }
+    return sum
+}
+`,
+        )
+        git('add', '.')
+        git('commit', '-m', 'add total')
+        git('switch', '--quiet', '-')
+
+        const reviewed = loopfab(repository, ['review', 'answer', ...dnsFlags()])
+
+        expect(reviewed.stderr).toBe('')
+        expect(reviewed.status).toBe(4)
+        expect(reviewed.stdout).toMatch(/^review answer: \d+ finding\(s\), 1 group\(s\)\n/m)
+        expect(reviewed.stdout).toMatch(/^- \[\w+ \w+\] src\/total\.mjs:\d+(-\d+)?: /m)
+
+        const again = loopfab(repository, ['review', 'answer', ...dnsFlags()])
+
+        expect(again.status).toBe(4)
+        expect(again.stdout).toBe(reviewed.stdout)
+        expect(loopfab(repository, ['status', 'answer']).stdout).toContain('stage: review\nstatus: finished\n')
+    }, 1_800_000)
+})

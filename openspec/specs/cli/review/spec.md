@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Let a user preview the review plan of a published build: which files are reviewed or skipped and why, which rules apply, and how files are grouped.
+Let a user review a published build with the agent and read anchored findings, or preview the plan first: which files are reviewed or skipped and why, which rules apply, and how files are grouped.
 
 ## Requirements
 
-### Requirement: Preview the review of a built work item
+### Requirement: Preview the review plan
 
-`loopfab review <id> --preview` SHALL plan the review of the build run's recorded base against the tip of `loopfab/build/<id>` and print the frozen commits, each changed file with its decision and rules, and the groups, without starting an agent or a VM. It SHALL exit 2 when the work item has no build record or no build branch, when the plan is refused, or when `--preview` is missing.
+`loopfab review <id> --preview` SHALL plan the review of the build run's recorded base against the tip of `loopfab/build/<id>` and print the frozen commits, each changed file with its decision and rules, and the groups, without checking the host or starting an agent or a VM. It SHALL exit 2 when the work item has no build record or no build branch, or when the plan is refused.
 
 #### Scenario: Preview
 
@@ -20,7 +20,32 @@ Let a user preview the review plan of a published build: which files are reviewe
 - **WHEN** the work item has no build branch
 - **THEN** the CLI exits 2 and says the work item has no published build
 
-#### Scenario: Review without preview
+### Requirement: Run the review of a built work item
 
-- **WHEN** the user runs `loopfab review <id>` without `--preview`
-- **THEN** the CLI exits 2 and says only the preview is available
+`loopfab review <id>` SHALL review the same scope as the preview with the configured agent, record it under `refs/loopfab/runs/review/<id>`, and print each anchored finding's severity, category, path, line range, message and any suggestion. It SHALL exit 0 when clean, 4 with findings or incomplete groups, 3 on quota, 1 on a stage failure, and 2 before any VM starts when the review can't be supported. It SHALL NOT need a clean worktree or a git identity.
+
+#### Scenario: Findings
+
+- **GIVEN** a published build with a seeded bug
+- **WHEN** the user runs `loopfab review <id>` and the reviewer reports the bug
+- **THEN** the CLI prints the finding with its line range and exits 4
+
+#### Scenario: Clean review
+
+- **WHEN** no reviewer reports a finding
+- **THEN** the CLI says the review is clean and exits 0
+
+#### Scenario: Missing key
+
+- **WHEN** `OPENAI_API_KEY` is not set
+- **THEN** the CLI exits 2 before any VM starts
+
+### Requirement: Continue a paused review
+
+Running `loopfab review <id>` again SHALL continue a review paused on quota, reviewing only unfinished groups, and SHALL print a finished review of the same head without starting a VM. When the build branch has moved, the review SHALL start over on the new head.
+
+#### Scenario: Quota then rerun
+
+- **GIVEN** a review paused on quota after one of two groups
+- **WHEN** the user runs `loopfab review <id>` again
+- **THEN** only the unfinished group is reviewed

@@ -2,29 +2,50 @@ import { makeCodexAgent } from '@loopfab/agent-codex'
 import type { BuildInput } from '@loopfab/build'
 import type { SandboxSpec } from '@loopfab/sandbox'
 import { Clock, Effect, Option } from 'effect'
+import type { Redacted } from 'effect'
 
 import type { Prepared } from './preflight.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest } from './request.ts'
 import type { AgentSettings } from './settings.ts'
 
-const agentVm = (request: AgentRequest, settings: AgentSettings, prepared: Prepared): Omit<SandboxSpec, 'mounts'> => {
-    const host = prepared.endpoint.hostname
-    const port = prepared.endpoint.port === '' ? 443 : Number(prepared.endpoint.port)
+export type GuestNetwork = Pick<AgentRequest, 'dns' | 'dnsAllowPrivate'>
+
+export interface Endpoint {
+    readonly endpoint: URL
+    readonly key: Redacted.Redacted<string>
+}
+
+type Agent = Pick<AgentSettings, 'model' | 'agentImage' | 'agentTimeoutMs'>
+
+const agentVm = (network: GuestNetwork, settings: Agent, access: Endpoint): Omit<SandboxSpec, 'mounts'> => {
+    const host = access.endpoint.hostname
+    const port = access.endpoint.port === '' ? 443 : Number(access.endpoint.port)
 
     return {
         label: 'agent',
         image: settings.agentImage,
         allow: [{ host, port }],
-        secret: { env: API_KEY_ENV, value: prepared.key, host },
-        ...Option.match(request.dns, {
+        secret: { env: API_KEY_ENV, value: access.key, host },
+        ...Option.match(network.dns, {
             onNone: () => ({}),
             onSome: (nameserver) => ({
-                dns: { nameservers: [nameserver], rebindProtection: !request.dnsAllowPrivate },
+                dns: { nameservers: [nameserver], rebindProtection: !network.dnsAllowPrivate },
             }),
         }),
     }
 }
+
+export const agentAccess = (network: GuestNetwork, settings: Agent, access: Endpoint) => ({
+    agentVm: agentVm(network, settings, access),
+    bindAgent: (vm: Parameters<BuildInput['bindAgent']>[0]) =>
+        makeCodexAgent(vm, {
+            baseUrl: access.endpoint.href,
+            model: settings.model,
+            secretEnv: API_KEY_ENV,
+            timeoutMs: settings.agentTimeoutMs,
+        }),
+})
 
 export const attemptInput = Effect.fnUntraced(function* (
     request: AgentRequest,
@@ -40,14 +61,7 @@ export const attemptInput = Effect.fnUntraced(function* (
         workItem: prepared.workItem,
         identity: { ...prepared.author, timestamp: seconds },
         message,
-        agentVm: agentVm(request, settings, prepared),
-        bindAgent: (vm: Parameters<BuildInput['bindAgent']>[0]) =>
-            makeCodexAgent(vm, {
-                baseUrl: prepared.endpoint.href,
-                model: settings.model,
-                secretEnv: API_KEY_ENV,
-                timeoutMs: settings.agentTimeoutMs,
-            }),
+        ...agentAccess(request, settings, prepared),
         checkImage: settings.checkImage,
     }
 })

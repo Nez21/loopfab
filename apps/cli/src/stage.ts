@@ -25,7 +25,7 @@ export interface Stage {
 
 export const branchOf = (stage: StageName, id: string) => `loopfab/${stage}/${id}`
 
-export const runReferenceOf = (stage: StageName, id: string) => `refs/loopfab/runs/${stage}/${id}`
+export const runReferenceOf = (stage: StageName | 'review', id: string) => `refs/loopfab/runs/${stage}/${id}`
 
 const describeCheck = (check: CheckResult) =>
     check._tag === 'exited' ? `exited ${check.exitCode}` : `timed out after ${check.timeoutMs} ms`

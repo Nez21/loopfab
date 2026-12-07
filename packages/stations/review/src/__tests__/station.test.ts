@@ -1,8 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
-import { Effect, Layer } from 'effect'
+import { Effect, Layer, Option } from 'effect'
 
-import { GROUPS_FILE, REPORT_FILE, runReview } from '../index.ts'
+import { GROUPS_FILE, REPORT_FILE, loadReviewRun, runReview } from '../index.ts'
+import type { ReviewRun } from '../index.ts'
 
 import { lines } from './fixture.ts'
 import { stationFixture } from './station-fixture.ts'
@@ -20,6 +21,8 @@ const finding = (path: string, code: string, extra: Record<string, unknown> = {}
 const report = (...findings: unknown[]): Reply => ({ report: { findings } })
 
 const isGrouping = (turn: Turn) => turn.label === 'review-grouping'
+
+const statusOf = (run: ReviewRun) => [run.status, run.outcome._tag]
 
 const FOUR_FILES = {
     'src/a.ts': 'const a = 1\n',
@@ -286,6 +289,7 @@ describe('review record', () => {
 
             expect(paused._tag).toBe('quota')
             expect(paused.groups.map((group) => group.done)).toEqual([true, false])
+            expect(Option.map(yield* loadReviewRun('fix-widget'), statusOf)).toEqual(Option.some(['paused', 'quota']))
 
             isQuota = false
             turns.length = 0
@@ -293,6 +297,8 @@ describe('review record', () => {
 
             expect(resumed._tag).toBe('clean')
             expect(turns.map((turn) => turn.label)).toEqual(['review-g2-r1'])
+            expect(Option.map(yield* loadReviewRun('fix-widget'), statusOf)).toEqual(Option.some(['finished', 'clean']))
+            expect(yield* loadReviewRun('other')).toEqual(Option.none())
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
 

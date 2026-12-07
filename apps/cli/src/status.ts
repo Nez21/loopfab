@@ -1,9 +1,11 @@
 import { RunState } from '@loopfab/contracts'
+import { loadReviewRun } from '@loopfab/review'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { reviewOutcomeOf, reviewStatusLines } from './review.ts'
 import { STAGES } from './stage.ts'
 import { WORKFLOW_NAMESPACE, showWorkflowRun } from './workflow-run.ts'
 
@@ -25,6 +27,8 @@ const unreadable = (failure: { readonly operation: string; readonly detail?: str
 
 const stages = Object.values(STAGES)
 
+const REVIEW_STAGE = 'review'
+
 const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
     const sections: string[][] = []
 
@@ -36,6 +40,15 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         if (Option.isSome(shown)) {
             sections.push(shown.value)
         }
+    }
+
+    const review = yield* loadReviewRun(id).pipe(
+        Effect.mapError(unreadable),
+        Effect.provide(makeGitRunState(repository, REVIEW_STAGE)),
+    )
+
+    if (Option.isSome(review)) {
+        sections.push(reviewStatusLines(id, review.value))
     }
 
     const workflow = yield* showWorkflowRun(id).pipe(
@@ -86,6 +99,17 @@ const listRuns = Effect.fnUntraced(function* (repository: string) {
             }
         }).pipe(Effect.provide(makeGitRunState(repository, stage.name)))
     }
+
+    yield* Effect.gen(function* () {
+        const state = yield* RunState
+        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+
+        for (const summary of runs) {
+            const run = yield* loadReviewRun(summary.id).pipe(Effect.mapError(unreadable))
+            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: reviewOutcomeOf })
+            lines.push(`${REVIEW_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
+        }
+    }).pipe(Effect.provide(makeGitRunState(repository, REVIEW_STAGE)))
 
     yield* Effect.gen(function* () {
         const state = yield* RunState

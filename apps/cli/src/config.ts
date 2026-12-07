@@ -45,6 +45,7 @@ const ReviewConfig = Schema.Struct({
     include: Schema.optionalKey(Schema.Array(Text)),
     exclude: Schema.optionalKey(Schema.Array(Text)),
     maxFileLines: Schema.optionalKey(Seconds),
+    rounds: Schema.optionalKey(Seconds),
 })
 
 export const RepositoryConfig = Schema.Struct({
