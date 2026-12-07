@@ -6,7 +6,7 @@ import { makeAgentFake } from '@loopfab/contracts/testing'
 import { CreateFailed, Sandbox } from '@loopfab/sandbox'
 import type { SandboxSpec, Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Layer, Redacted, Stream } from 'effect'
+import { Effect, Layer, Option, Redacted, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
 import type { ReviewInput } from '../index.ts'
@@ -57,9 +57,15 @@ const encoder = new TextEncoder()
 
 const keepAll = (): Reply => ({ report: { dropped: [] } })
 
+const conforms = (): Reply => ({ report: { findings: [] } })
+
 const reportName = (vm: string) => {
     if (vm.startsWith('review-grouping')) {
         return 'loopfab-groups.json'
+    }
+
+    if (vm.startsWith('review-conformance')) {
+        return 'loopfab-conformance.json'
     }
 
     return /^review-g\d+-filter-/.test(vm) ? 'loopfab-filter.json' : 'loopfab-review.json'
@@ -71,12 +77,14 @@ export function stationFixture(
         readonly base?: Files
         readonly reply: (turn: Turn, index: number) => Reply
         readonly filter?: (turn: Turn, index: number) => Reply
+        readonly conformance?: (turn: Turn, index: number) => Reply
         readonly unavailable?: boolean
     },
 ) {
     const fixture = repositoryFixture(context, { 'README.md': 'readme\n', ...options.base })
     const turns: Turn[] = []
     const filters: Turn[] = []
+    const conformances: Turn[] = []
     const reports = new Map<string, string>()
     const fake = makeSandboxFake({ scripts: [{ argv: [], reply: {} }] })
     const withReport = (vm: Vm): Vm => ({
@@ -109,6 +117,19 @@ export function stationFixture(
                 ? Effect.fail(new CreateFailed({ vm: spec.label, message: 'no capacity' }))
                 : fake.service.create(spec).pipe(Effect.map(withReport)),
     })
+
+    const routeOf = (label: string): [Turn[], (turn: Turn, index: number) => Reply] => {
+        if (/^review-g\d+-filter$/.test(label)) {
+            return [filters, options.filter ?? keepAll]
+        }
+
+        if (label === 'review-conformance') {
+            return [conformances, options.conformance ?? conforms]
+        }
+
+        return [turns, options.reply]
+    }
+
     const bindAgent = (vm: Vm) =>
         makeAgentFake((prompt) =>
             Effect.suspend((): Effect.Effect<void, Quota | AgentError> => {
@@ -119,10 +140,8 @@ export function stationFixture(
                     mounts: vm.mounts,
                     inputs: inputs === undefined ? {} : readTree(inputs.host),
                 }
-                const isFilter = /^review-g\d+-filter$/.test(turn.label)
-                const log = isFilter ? filters : turns
+                const [log, respond] = routeOf(turn.label)
                 log.push(turn)
-                const respond = isFilter ? (options.filter ?? keepAll) : options.reply
                 const reply = respond(turn, log.length - 1)
 
                 if (reply === 'quota') {
@@ -144,10 +163,11 @@ export function stationFixture(
         ...fixture.input(head),
         id: 'fix-widget',
         rounds: 1,
+        conformance: Option.none(),
         agentVm: AGENT_VM,
         bindAgent,
         ...overrides,
     })
 
-    return { ...fixture, turns, filters, sandbox, events: fake.events, reviewInput }
+    return { ...fixture, turns, filters, conformances, sandbox, events: fake.events, reviewInput }
 }

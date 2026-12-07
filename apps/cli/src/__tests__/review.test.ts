@@ -268,6 +268,7 @@ describe('loopfab review', () => {
                 base,
                 head,
                 rounds: 2,
+                conformance: Option.some({ directory: 'openspec/changes/fix-widget' }),
                 agentVm: { label: 'agent', image: IMAGE, allow: [{ host: 'api.example', port: 443 }] },
             })
             expect(reviewOutputLines(result.id, result.outcome)).toEqual([
@@ -316,6 +317,65 @@ describe('loopfab review', () => {
             expect(reviewOutputLines(result.id, result.outcome)).toEqual([line])
             expect(reviewExitCode(result.outcome)).toBe(code)
         }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('prints spec conformance findings after the code findings', () =>
+        Effect.sync(() => {
+            const input = { base: 'b'.repeat(40), head: 'c'.repeat(40) } as ReviewInput
+            const outcome: ReviewOutcome = {
+                ...outcomeOf(input, 'findings', [reviewFinding('Two is off by one.')]),
+                conformance: {
+                    status: 'complete',
+                    unanchored: 1,
+                    findings: [
+                        {
+                            dimension: 'completeness',
+                            severity: 'high',
+                            requirement: 'Show the name',
+                            message: 'The name is never shown.',
+                        },
+                        {
+                            dimension: 'correctness',
+                            severity: 'medium',
+                            requirement: 'Total every item',
+                            message: 'The first item is skipped.',
+                            path: 'src/total.ts',
+                            startLine: 3,
+                            endLine: 4,
+                            suggestion: 'Start at zero.',
+                        },
+                    ],
+                },
+            }
+
+            expect(reviewOutputLines('a', outcome)).toEqual([
+                'review a: 3 finding(s), 2 group(s)',
+                '- [high bug] src/app.ts:4: Two is off by one.',
+                'conformance:',
+                '- [high completeness] Show the name: The name is never shown.',
+                '- [medium correctness] Total every item: The first item is skipped.',
+                '  at: src/total.ts:3-4',
+                '  suggestion:',
+                '    Start at zero.',
+                'dropped 1 conformance finding(s) whose code was not found',
+            ])
+            expect(reviewStatusLines('a', { status: 'finished', outcome })).toContain('conformance: complete')
+        }),
+    )
+
+    it.effect('names an unchecked spec conformance in an incomplete review', () =>
+        Effect.sync(() => {
+            const input = { base: 'b'.repeat(40), head: 'c'.repeat(40) } as ReviewInput
+            const outcome: ReviewOutcome = {
+                ...outcomeOf(input, 'incomplete'),
+                incompleteGroups: [],
+                conformance: { status: 'incomplete', reason: 'report', findings: [], unanchored: 0 },
+            }
+
+            expect(reviewOutputLines('a', outcome)[0]).toBe(
+                'review a: incomplete, 0 finding(s), spec conformance not checked',
+            )
+        }),
     )
 
     it.effect('prints how many findings were dropped as unanchored', () =>

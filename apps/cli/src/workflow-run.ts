@@ -30,7 +30,7 @@ import {
 } from './preflight.ts'
 import type { Prepared } from './preflight.ts'
 import type { AgentRequest } from './request.ts'
-import { reviewFindingLines, selectionOf } from './review.ts'
+import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
 import { buildSettings, reviewSettings, specSettings } from './settings.ts'
@@ -179,11 +179,9 @@ type SpecSettings = Effect.Success<ReturnType<typeof specSettings>>
 type ReviewSettings = Effect.Success<ReturnType<typeof reviewSettings>>
 
 const reviewFeedback = (outcome: ReviewOutcome) =>
-    [
-        `The code review of the build at ${outcome.head} found these problems:`,
-        '',
-        ...reviewFindingLines(outcome.findings),
-    ].join('\n')
+    [`The code review of the build at ${outcome.head} found these problems:`, '', ...reviewResultLines(outcome)].join(
+        '\n',
+    )
 
 const withFeedback = (prompt: string, feedback: string) =>
     `${prompt}\n\nAddress this feedback on the current build:\n\n${feedback}`
@@ -316,6 +314,7 @@ const runReviewStep = Effect.fnUntraced(function* (
 ) {
     const { request, prepared } = context
     const settings = Option.getOrThrow(context.review)
+    const spec = yield* Spec
 
     return yield* stations
         .review({
@@ -325,6 +324,7 @@ const runReviewStep = Effect.fnUntraced(function* (
             head: Option.getOrThrow(latestBuildCommit(steps)),
             selection: selectionOf(prepared.config),
             rounds: settings.rounds,
+            conformance: Option.some(spec.conformance(prepared.workItem.id)),
             ...agentAccess(request, settings.agent, prepared),
         })
         .pipe(

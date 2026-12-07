@@ -235,6 +235,8 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         expect(status.status).toBe(0)
         expect(status.stdout).toContain('workflow: feature')
         expect(status.stdout).toMatch(/^step 3: review \(review\) (clean|findings|incomplete);/m)
+        const progress = JSON.parse(git('show', 'refs/loopfab/runs/feature-review-1/add-farewell:files/progress.json'))
+        expect(progress.conformance).toMatchObject({ status: 'complete' })
     }, 3_600_000)
 })
 

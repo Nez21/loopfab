@@ -15,6 +15,7 @@ export { PROBLEM_LIMIT, PROBLEM_MESSAGE_LIMIT, Spec, SpecError, listProblems } f
 export type {
     CheckOutput,
     SpecDraft,
+    SpecConformance,
     SpecImplementation,
     SpecProblem,
     SpecReviewAssignment,

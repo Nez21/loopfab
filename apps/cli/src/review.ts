@@ -1,8 +1,9 @@
 import type { StageFailure } from '@loopfab/build'
-import { WorkItemId } from '@loopfab/contracts'
+import { Spec, WorkItemId } from '@loopfab/contracts'
 import type { RunState } from '@loopfab/contracts'
 import { DEFAULT_MAX_FILE_LINES, planReview } from '@loopfab/review'
 import type {
+    Conformance,
     DroppedFinding,
     FileDecision,
     Finding,
@@ -14,6 +15,7 @@ import type {
     SelectionSettings,
 } from '@loopfab/review'
 import type { Sandbox } from '@loopfab/sandbox'
+import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 
@@ -128,6 +130,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
     const settings = yield* reviewSettings(request, scope.config)
     yield* checkSandbox
 
+    const spec = yield* Spec.pipe(Effect.provide(makeOpenSpec()))
     const outcome = yield* review({
         repository: scope.repository,
         id: request.id,
@@ -135,6 +138,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
         head: scope.head,
         selection: scope.selection,
         rounds: settings.rounds,
+        conformance: Option.some(spec.conformance(request.id)),
         ...agentAccess(request, settings.agent, access),
     }).pipe(
         Effect.catchTag('ReviewRefused', (refused) => refuse(refused.reason)),
@@ -149,11 +153,45 @@ const lineRange = (finding: Pick<Finding, 'startLine' | 'endLine'>) =>
 
 const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
 
-export const reviewFindingLines = (findings: readonly Finding[]): string[] =>
+const reviewFindingLines = (findings: readonly Finding[]): string[] =>
     findings.flatMap((finding) => [
         `- [${finding.severity} ${finding.category}] ${finding.path}:${lineRange(finding)}: ${finding.message}`,
         ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(finding.suggestion)]),
     ])
+
+const conformanceLines = (conformance: Conformance | undefined): string[] =>
+    conformance === undefined || conformance.findings.length === 0
+        ? []
+        : [
+              'conformance:',
+              ...conformance.findings.flatMap((finding) => [
+                  `- [${finding.severity} ${finding.dimension}] ${finding.requirement}: ${finding.message}`,
+                  ...(finding.path === undefined
+                      ? []
+                      : [
+                            `  at: ${finding.path}` +
+                                (finding.startLine === undefined || finding.endLine === undefined
+                                    ? ''
+                                    : `:${lineRange({ startLine: finding.startLine, endLine: finding.endLine })}`),
+                        ]),
+                  ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(finding.suggestion)]),
+              ]),
+          ]
+
+export const reviewResultLines = (outcome: ReviewOutcome): string[] => [
+    ...reviewFindingLines(outcome.findings),
+    ...conformanceLines(outcome.conformance),
+]
+
+const findingCount = (outcome: ReviewOutcome) =>
+    `${outcome.findings.length + (outcome.conformance?.findings.length ?? 0)} finding(s)`
+
+const unfinished = (outcome: ReviewOutcome) => [
+    ...(outcome.incompleteGroups.length === 0
+        ? []
+        : [`groups ${outcome.incompleteGroups.join(', ')} of ${outcome.groups.length} not finished`]),
+    ...(outcome.conformance?.status === 'incomplete' ? ['spec conformance not checked'] : []),
+]
 
 export const describeReview = (outcome: ReviewOutcome) => {
     const groups = `${outcome.groups.length} group(s)`
@@ -164,11 +202,11 @@ export const describeReview = (outcome: ReviewOutcome) => {
         }
 
         case 'findings': {
-            return `${outcome.findings.length} finding(s), ${groups}`
+            return `${findingCount(outcome)}, ${groups}`
         }
 
         case 'incomplete': {
-            return `incomplete, ${outcome.findings.length} finding(s), groups ${outcome.incompleteGroups.join(', ')} of ${outcome.groups.length} not finished`
+            return ['incomplete', findingCount(outcome), ...unfinished(outcome)].join(', ')
         }
 
         case 'quota': {
@@ -191,8 +229,11 @@ const droppedFindingLines = (dropped: readonly DroppedFinding[]): string[] =>
 
 export const reviewOutputLines = (id: string, outcome: ReviewOutcome): string[] => [
     `review ${id}: ${describeReview(outcome)}`,
-    ...reviewFindingLines(outcome.findings),
+    ...reviewResultLines(outcome),
     ...(outcome.unanchored === 0 ? [] : [`dropped ${outcome.unanchored} finding(s) not anchored to a changed line`]),
+    ...((outcome.conformance?.unanchored ?? 0) === 0
+        ? []
+        : [`dropped ${outcome.conformance?.unanchored} conformance finding(s) whose code was not found`]),
     ...filterSummaryLines(outcome),
 ]
 
@@ -231,7 +272,8 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
             (group, index) =>
                 `group ${index + 1}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
         ),
-        ...reviewFindingLines(outcome.findings),
+        ...(outcome.conformance === undefined ? [] : [`conformance: ${outcome.conformance.status}`]),
+        ...reviewResultLines(outcome),
         ...filterSummaryLines(outcome),
         ...droppedFindingLines(outcome.dropped),
         `history: git log ${runReferenceOf('review', id)}`,

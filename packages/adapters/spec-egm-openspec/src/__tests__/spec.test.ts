@@ -211,6 +211,21 @@ describe('OpenSpec implementation', () => {
     )
 })
 
+describe('OpenSpec conformance', () => {
+    it.effect('checks the change for completeness, correctness and coherence without changing it', () =>
+        Effect.gen(function* () {
+            const conformance = (yield* Spec).conformance('add-farewell')
+
+            expect(conformance.directory).toBe('openspec/changes/add-farewell')
+            expect(conformance.prompt).toContain('openspec/changes/add-farewell/')
+            expect(conformance.prompt).toContain('completeness:')
+            expect(conformance.prompt).toContain('correctness:')
+            expect(conformance.prompt).toContain('coherence:')
+            expect(conformance.prompt).toContain('Do not run `openspec archive` or change any file.')
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+})
+
 describe('OpenSpec archive', () => {
     it.effect('archives the change only under openspec after its tasks are done', () =>
         Effect.gen(function* () {

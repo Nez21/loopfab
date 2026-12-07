@@ -133,3 +133,12 @@ The OpenSpec draft and revision prompts SHALL ask that a delta creating a capabi
 
 - **WHEN** a change whose delta creates a capability with a `## Purpose` is archived
 - **THEN** the new spec carries that Purpose and passes strict validation
+
+### Requirement: Check an implementation against its OpenSpec change
+
+The OpenSpec adapter SHALL describe conformance for `openspec/changes/<id>/`, asking the reviewer to read the proposal, design, spec deltas and tasks and to report unfinished tasks and unimplemented requirements (completeness), code that contradicts a requirement or scenario (correctness), and departures from the design (coherence), without changing files.
+
+#### Scenario: OpenSpec conformance guidance
+
+- **WHEN** conformance is described for `add-widget`
+- **THEN** the folder is `openspec/changes/add-widget` and the prompt names completeness, correctness and coherence

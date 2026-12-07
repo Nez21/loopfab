@@ -46,6 +46,10 @@ describe('Spec fake', () => {
                 prompt: 'Implement specs/fix-widget',
                 editable: ['tasks.md'],
             })
+            expect(spec.conformance('fix-widget')).toEqual({
+                directory: 'specs/fix-widget',
+                prompt: 'Compare the code with specs/fix-widget',
+            })
             expect(spec.archive('fix-widget')).toEqual({
                 directory: 'specs/fix-widget',
                 command: 'archive-spec fix-widget',

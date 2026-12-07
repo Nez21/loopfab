@@ -718,6 +718,18 @@ const reviewFinding = {
     message: 'The total skips the last item.',
 }
 const reviewFindings = { _tag: 'findings', findings: [reviewFinding] }
+const CONFORMANCE = {
+    status: 'complete',
+    unanchored: 0,
+    findings: [
+        {
+            dimension: 'completeness',
+            severity: 'high',
+            requirement: 'Show the name',
+            message: 'The name is never shown.',
+        },
+    ],
+}
 const buildThenFix = (call: number) => (call === 1 ? buildPublished : { ...buildPublished, commit: FIX_COMMIT })
 
 const customWorkflow = (fixture: ReturnType<typeof workflowFixture>, yaml: string) => {
@@ -731,12 +743,19 @@ describe('review steps', () => {
         Effect.gen(function* () {
             const { request, record } = workflowFixture(context)
             const fake = stations(specPublished(1), buildThenFix, {
-                review: (call) => (call === 1 ? reviewFindings : reviewClean),
+                review: (call) => (call === 1 ? { ...reviewFindings, conformance: CONFORMANCE } : reviewClean),
             })
 
             const result = yield* runAll(request, fake.stations, none)
 
             expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'archive' }) })
+            expect(fake.reviewInputs.map((input) => input.conformance)).toEqual([
+                Option.some(expect.objectContaining({ directory: 'openspec/changes/fix-widget' })),
+                Option.some(expect.objectContaining({ directory: 'openspec/changes/fix-widget' })),
+            ])
+            expect(fake.buildInputs[1]?.workItem.body).toContain(
+                'conformance:\n- [high completeness] Show the name: The name is never shown.',
+            )
             expect(fake.buildInputs.map((input) => [input.base, input.revision])).toEqual([
                 [SPEC_COMMIT(1), false],
                 [BUILD_COMMIT, true],

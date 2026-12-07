@@ -252,6 +252,16 @@ Read its proposal, design, spec deltas and tasks, and run \`openspec instruction
 
 Do not change any other file in the change folder, and do not archive the change.`
 
+const conformancePrompt = (id: string) =>
+    `Check whether the code at the reviewed commit implements the OpenSpec change \`${id}\` in \`openspec/changes/${id}/\`.
+
+Read its proposal, design, spec deltas (\`specs/**/spec.md\`) and \`tasks.md\`, then the code they concern. Report:
+- completeness: tasks not ticked or ticked but not done, requirements or scenarios with no implementation, and scenarios with no test where the change asks for one;
+- correctness: code that contradicts a requirement or scenario, or handles a scenario's WHEN differently from its THEN;
+- coherence: departures from decisions in \`design.md\` or from the change's stated scope.
+
+Use "critical" or "high" only when a requirement, scenario or task is unmet; "medium" for a partial or doubtful implementation; "low" for suggestions. Do not report code style or problems unrelated to the change. Do not run \`openspec archive\` or change any file.`
+
 const PROGRESS_CHECK = `const { progress } = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); if (progress && progress.remaining > 0) { console.error(progress.remaining + ' of ' + progress.total + ' tasks are not done'); process.exit(1) }`
 
 const archiveCommand = (id: string) =>
@@ -285,6 +295,10 @@ export const makeOpenSpec = (): Layer.Layer<Spec> =>
             directory: `openspec/changes/${id}`,
             prompt: implementationPrompt(id),
             editable: ['tasks.md'],
+        }),
+        conformance: (id) => ({
+            directory: `openspec/changes/${id}`,
+            prompt: conformancePrompt(id),
         }),
         archive: (id) => ({
             directory: `openspec/changes/${id}`,

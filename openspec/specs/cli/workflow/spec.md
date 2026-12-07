@@ -126,3 +126,12 @@ A build step with `feedback: true` SHALL start from the latest published build c
 
 - **WHEN** a feedback build step publishes after a review with findings
 - **THEN** `loopfab/build/<id>` points at a commit whose parent is the reviewed build commit
+
+### Requirement: Send conformance findings to the build
+
+A workflow review step SHALL pass the spec adapter's conformance description, and a `findings` outcome SHALL list conformance findings in the workflow feedback after the code findings.
+
+#### Scenario: Conformance feedback
+
+- **WHEN** a review step finds an unfinished task and routes to a feedback build step
+- **THEN** that build's prompt names the task

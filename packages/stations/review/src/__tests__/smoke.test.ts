@@ -3,9 +3,9 @@ import { AgentError } from '@loopfab/contracts'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { SandboxLive, WORK } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
-import { Effect, Layer } from 'effect'
+import { Effect, Layer, Option } from 'effect'
 
-import { FILTER_FILE, REPORT_FILE, runReview } from '../index.ts'
+import { CONFORMANCE_FILE, FILTER_FILE, REPORT_FILE, runReview } from '../index.ts'
 
 import { repositoryFixture } from './fixture.ts'
 
@@ -49,6 +49,26 @@ const FILTER = JSON.stringify({
     ],
 })
 
+const CONFORMANCE = JSON.stringify({
+    findings: [
+        {
+            dimension: 'correctness',
+            severity: 'high',
+            requirement: 'Total every item',
+            path: 'src/total.mjs',
+            code: 'for (let index = 1; index <= items.length; index++) {',
+            message: 'The total skips the first item that the spec says is counted.',
+        },
+    ],
+})
+
+const CHECK_CONFORMANCE = [
+    'grep -q "^+.*index <= items.length" /tmp/loopfab-review-input/diff.patch',
+    'grep -q "src/total.mjs" /tmp/loopfab-review-input/files.json',
+    'grep -q "SHALL count every item" /work/specs/total/spec.md',
+    `printf '%s' '${CONFORMANCE}' > ${CONFORMANCE_FILE}`,
+].join(' && ')
+
 const REVIEW = [
     'grep -q "^+.*index <= items.length" /tmp/loopfab-review-input/diff.patch',
     'grep -q "index <= items.length" /work/src/total.mjs',
@@ -59,11 +79,11 @@ const CHECK_FINDINGS = 'grep -q "items may not be an array" /tmp/loopfab-review-
 
 const TURN = [
     'if touch /work/written 2>/dev/null; then exit 3; fi',
-    `if [ -f /tmp/loopfab-review-input/findings.json ]; then ${CHECK_FINDINGS} && printf '%s' '${FILTER}' > ${FILTER_FILE}; else ${REVIEW}; fi`,
+    `if [ -f /tmp/loopfab-review-input/files.json ]; then ${CHECK_CONFORMANCE}; elif [ -f /tmp/loopfab-review-input/findings.json ]; then ${CHECK_FINDINGS} && printf '%s' '${FILTER}' > ${FILTER_FILE}; else ${REVIEW}; fi`,
 ].join('; ')
 
 it.live.skipIf(!isEnabled)(
-    'reviews a seeded bug in real read-only microVMs, anchors it and filters a disproved finding',
+    'reviews a seeded bug in real read-only microVMs, anchors it, filters a disproved finding and checks the spec',
     (context) =>
         Effect.gen(function* () {
             const image = process.env['LOOPFAB_REVIEW_SMOKE_IMAGE']
@@ -72,7 +92,9 @@ it.live.skipIf(!isEnabled)(
                 throw new Error('Set LOOPFAB_REVIEW_SMOKE_IMAGE to a cached compatible image digest')
             }
 
-            const fixture = repositoryFixture(context)
+            const fixture = repositoryFixture(context, {
+                'specs/total/spec.md': '# Total\n\nThe total SHALL count every item.\n',
+            })
             const head = fixture.commit({
                 'src/total.mjs': [
                     'export const total = (items) => {',
@@ -91,6 +113,7 @@ it.live.skipIf(!isEnabled)(
                 ...fixture.input(head),
                 id: 'smoke',
                 rounds: 1,
+                conformance: Option.some({ directory: 'specs/total', prompt: 'Compare the code with specs/total' }),
                 agentVm: { label: 'review-agent', image },
                 bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, TURN)),
             })
@@ -109,6 +132,11 @@ it.live.skipIf(!isEnabled)(
                     },
                 ],
                 rejectedDrops: 0,
+                conformance: {
+                    status: 'complete',
+                    unanchored: 0,
+                    findings: [{ dimension: 'correctness', path: 'src/total.mjs', startLine: 4, endLine: 4 }],
+                },
             })
         }).pipe(Effect.provide(Layer.merge(SandboxLive, makeRunStateFake()))),
     180_000,

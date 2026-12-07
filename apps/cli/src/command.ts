@@ -8,7 +8,7 @@ import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
-import { previewReview, reviewExitCode, reviewFindingLines, reviewOutputLines, reviewWork } from './review.ts'
+import { previewReview, reviewExitCode, reviewOutputLines, reviewResultLines, reviewWork } from './review.ts'
 import type { Review } from './review.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
@@ -163,7 +163,7 @@ const stepDetails = (result: WorkflowResult, command: string): string[] => {
     }
 
     if (last.stage === 'review') {
-        return [describeStepRun(last), ...reviewFindingLines(last.outcome.findings)]
+        return [describeStepRun(last), ...reviewResultLines(last.outcome)]
     }
 
     if (last.stage !== 'spec') {

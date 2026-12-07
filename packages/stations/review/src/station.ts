@@ -1,9 +1,17 @@
 import { git, runGit, scratchDirectory, stageFailure } from '@loopfab/attempt'
 import type { StageFailure } from '@loopfab/attempt'
 import { WorkItemId } from '@loopfab/contracts'
-import type { RunState } from '@loopfab/contracts'
+import type { RunState, SpecConformance } from '@loopfab/contracts'
 import { Effect, Option, Schema, Semaphore } from 'effect'
 
+import {
+    CONFORMANCE_FILE,
+    ConformanceReport,
+    conformancePrompt,
+    incompleteConformance,
+    locateConformance,
+} from './conformance.ts'
+import type { Conformance } from './conformance.ts'
 import { FILTER_FILE, FilterReport, SKIPPED_FILTER, acceptDrops } from './filter.ts'
 import type { Filter } from './filter.ts'
 import { Report, addedRanges, anchorQuote, isDuplicate, sortFindings } from './finding.ts'
@@ -23,6 +31,7 @@ export const GROUP_CONCURRENCY = 3
 export interface ReviewInput extends ReviewPlanInput, TurnInput {
     readonly id: string
     readonly rounds: number
+    readonly conformance: Option.Option<SpecConformance>
 }
 
 export interface DroppedFinding extends Finding {
@@ -40,6 +49,7 @@ export interface ReviewSummary {
     readonly rejectedDrops: number
     readonly unanchored: number
     readonly incompleteGroups: readonly number[]
+    readonly conformance?: Conformance
 }
 
 export type ReviewOutcome = ReviewSummary & { readonly _tag: 'clean' | 'findings' | 'incomplete' | 'quota' }
@@ -101,17 +111,20 @@ const summarize = (progress: Progress): ReviewSummary => {
         incompleteGroups: progress.groups.flatMap((group, index) =>
             group.rounds.some((round) => round.status === 'incomplete') ? index + 1 : [],
         ),
+        ...(progress.conformance !== undefined && { conformance: progress.conformance }),
     }
 }
 
 const outcomeOf = (progress: Progress): ReviewOutcome => {
     const summary = summarize(progress)
 
-    if (summary.incompleteGroups.length > 0) {
+    if (summary.incompleteGroups.length > 0 || summary.conformance?.status === 'incomplete') {
         return { _tag: 'incomplete', ...summary }
     }
 
-    return { _tag: summary.findings.length > 0 ? 'findings' : 'clean', ...summary }
+    const found = summary.findings.length + (summary.conformance?.findings.length ?? 0)
+
+    return { _tag: found > 0 ? 'findings' : 'clean', ...summary }
 }
 
 export interface ReviewRun {
@@ -220,8 +233,10 @@ const reviewScope = Effect.fnUntraced(function* (
     journal: ReturnType<typeof makeReviewJournal>,
 ) {
     const reviewed = reviewedFiles(plan.files)
+    const conformance = yield* conformanceOf(input, plan)
+    const needsConformance = Option.isSome(conformance) && start.conformance === undefined
 
-    if (reviewed.length === 0) {
+    if (!needsConformance && reviewed.length === 0) {
         const progress: Progress = { ...start, grouping: 'none', groups: [] }
         yield* journal('finished', progress)
 
@@ -232,7 +247,9 @@ const reviewScope = Effect.fnUntraced(function* (
     const workspace = yield* prepareWorkspace(input.repository, directory, plan.head)
     let progress = start
 
-    if (progress.grouping === undefined) {
+    if (reviewed.length === 0) {
+        progress = { ...progress, grouping: 'none', groups: [] }
+    } else if (progress.grouping === undefined) {
         const grouped = yield* groupFilesOf(input, plan, directory, workspace)
 
         if (grouped === 'quota') {
@@ -251,15 +268,17 @@ const reviewScope = Effect.fnUntraced(function* (
 
     const lock = yield* Semaphore.make(1)
     const files = makeFileCache(input.repository, plan)
-    const update = (index: number, group: GroupProgress) =>
+    const save = (change: (current: Progress) => Progress) =>
         lock.withPermit(
             Effect.suspend(() => {
-                progress = { ...progress, groups: progress.groups.with(index, group) }
+                progress = change(progress)
 
                 return journal('running', progress)
             }),
         )
-    const results = yield* Effect.forEach(
+    const update = (index: number, group: GroupProgress) =>
+        save((current) => ({ ...current, groups: current.groups.with(index, group) }))
+    const groups = Effect.forEach(
         progress.groups
             .entries()
             .filter(([, group]) => !isGroupFinished(group))
@@ -267,8 +286,18 @@ const reviewScope = Effect.fnUntraced(function* (
         ([index, group]) => reviewGroup(input, plan, directory, workspace, files, index, group, update),
         { concurrency: GROUP_CONCURRENCY },
     )
+    const checked = needsConformance
+        ? checkConformance(input, plan, directory, workspace, files, Option.getOrThrow(conformance)).pipe(
+              Effect.flatMap((result) =>
+                  result === 'quota'
+                      ? Effect.succeed('quota' as const)
+                      : save((current) => ({ ...current, conformance: result })).pipe(Effect.as('reviewed' as const)),
+              ),
+          )
+        : Effect.succeed('reviewed' as const)
+    const [results, conformed] = yield* Effect.all([groups, checked], { concurrency: 'unbounded' })
 
-    if (results.includes('quota')) {
+    if (conformed === 'quota' || results.includes('quota')) {
         yield* journal('paused', progress)
 
         return { _tag: 'quota', ...summarize(progress) } satisfies ReviewOutcome
@@ -277,6 +306,77 @@ const reviewScope = Effect.fnUntraced(function* (
     yield* journal('finished', progress)
 
     return outcomeOf(progress)
+})
+
+const conformanceOf = Effect.fnUntraced(function* (input: ReviewInput, plan: ReviewPlan) {
+    if (Option.isNone(input.conformance)) {
+        return Option.none<SpecConformance>()
+    }
+
+    const listed = yield* git('check', input.repository, 'find-spec-change', [
+        '--literal-pathspecs',
+        'ls-tree',
+        '-d',
+        '--full-tree',
+        plan.head,
+        '--',
+        input.conformance.value.directory,
+    ])
+
+    return listed.toString('utf8').startsWith('040000 tree ') ? input.conformance : Option.none<SpecConformance>()
+})
+
+const checkConformance = Effect.fnUntraced(function* (
+    input: ReviewInput,
+    plan: ReviewPlan,
+    directory: string,
+    workspace: string,
+    files: FileCache,
+    conformance: SpecConformance,
+) {
+    const shown = plan.files.filter((decision) => decision._tag === 'reviewed' || decision.reason !== 'secret')
+    const inputs = yield* prepareInput(
+        directory,
+        new Map([
+            [
+                'diff.patch',
+                shown.length === 0
+                    ? ''
+                    : yield* files.diff(
+                          shown.map(({ file }) => file.path),
+                          3,
+                      ),
+            ],
+            ['files.json', JSON.stringify(plan.files.map(({ file }) => ({ path: file.path, status: file.status })))],
+        ]),
+    )
+    const turn = yield* agentTurn(input, {
+        label: 'review-conformance',
+        directory,
+        workspace,
+        inputs,
+        prompt: conformancePrompt(conformance.prompt),
+        reportFile: CONFORMANCE_FILE,
+        schema: ConformanceReport,
+    })
+
+    switch (turn._tag) {
+        case 'quota': {
+            return 'quota' as const
+        }
+
+        case 'reported': {
+            return yield* locateConformance(turn.value.findings, files.contentsOf)
+        }
+
+        case 'missing': {
+            return incompleteConformance('report')
+        }
+
+        case 'agent-error': {
+            return incompleteConformance('agent')
+        }
+    }
 })
 
 const groupFilesOf = Effect.fnUntraced(function* (

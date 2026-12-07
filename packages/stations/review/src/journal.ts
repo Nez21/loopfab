@@ -1,6 +1,7 @@
 import { loadRecord, makeRecordSaver, recordReader, recordWriter } from '@loopfab/attempt'
 import { Effect, Option, Schema } from 'effect'
 
+import { Conformance } from './conformance.ts'
 import { Filter } from './filter.ts'
 import { Finding } from './finding.ts'
 
@@ -32,6 +33,7 @@ export const Progress = Schema.Struct({
     head: Schema.String,
     grouping: Schema.optionalKey(Grouping),
     groups: Schema.Array(GroupProgress),
+    conformance: Schema.optionalKey(Conformance),
 })
 export type Progress = typeof Progress.Type
 
