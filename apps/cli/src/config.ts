@@ -41,11 +41,18 @@ const SpecConfig = Schema.Struct({
     maxQuestionRounds: Schema.optionalKey(Count),
 })
 
+const ReviewConfig = Schema.Struct({
+    include: Schema.optionalKey(Schema.Array(Text)),
+    exclude: Schema.optionalKey(Schema.Array(Text)),
+    maxFileLines: Schema.optionalKey(Seconds),
+})
+
 export const RepositoryConfig = Schema.Struct({
     version: Schema.Literal(1),
     agent: Schema.optionalKey(AgentConfig),
     build: Schema.optionalKey(BuildConfig),
     spec: Schema.optionalKey(SpecConfig),
+    review: Schema.optionalKey(ReviewConfig),
     workflows: Schema.optionalKey(Workflows),
 })
 

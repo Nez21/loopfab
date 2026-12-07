@@ -8,6 +8,7 @@ import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
+import { previewReview } from './review.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
 import { DEFAULTS } from './settings.ts'
@@ -414,5 +415,27 @@ export const makeCli = (stations: Stations) => {
         }),
     ).pipe(Command.withDescription('Show recorded runs of every stage'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run, build, spec, status]))
+    const review = Command.make(
+        'review',
+        {
+            id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a published build')),
+            preview: Flag.Boolean('preview').pipe(
+                Flag.withDescription('Print the review plan without running a reviewer'),
+                Flag.withDefault(false),
+            ),
+        },
+        Effect.fn(function* ({ id, preview }) {
+            if (!preview) {
+                return yield* endRefused(
+                    new Refused({ reason: `only the preview is available: run \`loopfab review ${id} --preview\`` }),
+                )
+            }
+
+            const lines = yield* previewReview(process.cwd(), id).pipe(Effect.catchTag('Refused', endRefused))
+
+            yield* printAll(Console.log, lines)
+        }),
+    ).pipe(Command.withDescription('Plan the code review of a published build'))
+
+    return Command.make('loopfab').pipe(Command.withSubcommands([run, build, spec, review, status]))
 }

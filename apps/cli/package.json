@@ -21,6 +21,7 @@
     "@loopfab/archive": "workspace:*",
     "@loopfab/build": "workspace:*",
     "@loopfab/contracts": "workspace:*",
+    "@loopfab/review": "workspace:*",
     "@loopfab/sandbox": "workspace:*",
     "@loopfab/spec": "workspace:*",
     "@loopfab/spec-egm-openspec": "workspace:*",

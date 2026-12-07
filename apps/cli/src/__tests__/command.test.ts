@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 
 import { NodeServices } from '@effect/platform-node'
@@ -23,6 +23,29 @@ describe('loopfab status', () => {
         const { repository } = repositoryFixture(context)
 
         expect(execFileSync('node', [MAIN, 'status'], { cwd: repository, encoding: 'utf8' })).toBe('no runs recorded\n')
+    })
+})
+
+describe('loopfab review', () => {
+    it('refuses without --preview', (context) => {
+        const { repository } = repositoryFixture(context)
+        const result = spawnSync('node', [MAIN, 'review', 'fix-widget'], { cwd: repository, encoding: 'utf8' })
+
+        expect(result.status).toBe(2)
+        expect(result.stderr).toBe(
+            'refused: only the preview is available: run `loopfab review fix-widget --preview`\n',
+        )
+    })
+
+    it('exits 2 when nothing was built', (context) => {
+        const { repository } = repositoryFixture(context)
+        const result = spawnSync('node', [MAIN, 'review', 'fix-widget', '--preview'], {
+            cwd: repository,
+            encoding: 'utf8',
+        })
+
+        expect(result.status).toBe(2)
+        expect(result.stderr).toBe('refused: no build run recorded for fix-widget\n')
     })
 })
 
