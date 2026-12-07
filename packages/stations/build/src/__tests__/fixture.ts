@@ -54,6 +54,7 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
         check: { command: 'node --test', timeoutMs: 1000 },
         maxRepairs: 0,
         fixed: Option.none(),
+        revision: false,
     }
 
     const bundle = (reference = CANDIDATE_REF, commit = git('rev-parse', 'HEAD')) => {

@@ -128,22 +128,35 @@ review:
 # Two workflows are built in. Writing a workflow with the same name here
 # replaces the built-in one.
 #
-#   feature: spec -> build -> archive. A build whose check fails goes back to a
-#            `revise` spec step with the failure as feedback, then builds again.
-#   fix:     build -> archive (archive is skipped when there is no spec change).
+#   feature: spec -> build -> review -> archive. A build whose check fails goes
+#            back to a `revise` spec step with the failure as feedback, then
+#            builds again. Review findings go to a `fix` build step with the
+#            findings as feedback, then the fix is reviewed again. An
+#            incomplete review still archives.
+#   fix:     build -> review -> archive (archive is skipped when there is no
+#            spec change). Review findings go to a `repair` build step.
 #
 # Each workflow has:
-#   start     the first step. It can't be an approval gate or an archive step.
-#   maxSteps  spec and build steps allowed per run (gates and archive steps
-#             don't count). When it runs out the workflow ends as
+#   start     the first step. It can't be an approval gate, an archive step or
+#             a review step.
+#   maxSteps  spec, build and review steps allowed per run (gates and archive
+#             steps don't count). When it runs out the workflow ends as
 #             `budget-exhausted`. Positive integer, default 6.
 #   steps     named steps. Names use lowercase letters, digits and single
 #             hyphens, and can't be `done` or `stop`.
 #
 # A step is exactly one of:
-#   stage: spec | build    run that stage. `feedback: true` (spec only) makes
-#                          the spec step revise the latest published spec with
-#                          the previous step's outcome and output.
+#   stage: spec | build | review
+#                          run that stage. `feedback: true` on a spec step
+#                          revises the latest published spec with the latest
+#                          feedback (a failed build's output, review findings or
+#                          a rejection). On a build step it revises the latest
+#                          published build with that feedback and moves the
+#                          build branch forward. Review steps take no feedback;
+#                          they review the latest build from the published spec
+#                          commit, or from the workflow base when there is no
+#                          spec, using the rules and `review:` settings of the
+#                          workflow base.
 #   gate: approval         wait for a person to approve the latest published
 #                          commit. A terminal asks; otherwise the run pauses
 #                          with exit code 6 and you rerun with --answers <file>
@@ -159,6 +172,7 @@ review:
 #             check-failed, review-failed, branch-conflict, planning-failed
 #   build:    published, no-changes, invalid-candidate, agent-error,
 #             gate-changed, check-failed, branch-conflict
+#   review:   clean, findings, incomplete
 #   approval: approved, rejected
 #   archive:  archived, skipped, archive-failed, invalid-candidate,
 #             branch-conflict
@@ -185,8 +199,19 @@ workflows:
       build:
         stage: build
         on:
-          published: archive
+          published: review
           check-failed: stop
+      review:
+        stage: review
+        on:
+          clean: archive
+          incomplete: archive
+          findings: fix
+      fix:
+        stage: build
+        feedback: true
+        on:
+          published: review
       archive:
         tool: archive
         on:

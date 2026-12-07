@@ -458,6 +458,39 @@ describe('check and publication', () => {
         }),
     )
 
+    it.effect('moves the build branch from the base for a revision', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            repository.git('branch', 'loopfab/build/fixture', repository.base)
+            writeCommit(repository, 'candidate.txt', 'candidate\n')
+            const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+            const outcome = yield* runBuild({ ...repository.input, revision: true }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('published')
+            expect(repository.git('rev-parse', 'loopfab/build/fixture^')).toBe(repository.base)
+        }),
+    )
+
+    it.effect('ends a revision as branch-conflict when the branch moved', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            repository.git('branch', 'loopfab/build/fixture', repository.base)
+            writeCommit(repository, 'candidate.txt', 'candidate\n')
+            const moved = repository.git('commit-tree', repository.base + '^{tree}', '-m', 'moved')
+            const vm = sandboxFixture(repository.base, repository.bundle(), () =>
+                Effect.sync(() => {
+                    repository.git('update-ref', 'refs/heads/loopfab/build/fixture', moved)
+
+                    return passed
+                }),
+            )
+            const outcome = yield* runBuild({ ...repository.input, revision: true }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('branch-conflict')
+            expect(repository.git('rev-parse', 'loopfab/build/fixture')).toBe(moved)
+        }),
+    )
+
     it.effect('interrupts an active check and does not publish', (context) =>
         Effect.gen(function* () {
             const repository = fixture(context)

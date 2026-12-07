@@ -3,11 +3,14 @@ import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure } from '@loopfab/build'
 import type { BuildInput, BuildOutcome } from '@loopfab/build'
 import { RunState } from '@loopfab/contracts'
+import { ReviewRefused } from '@loopfab/review'
+import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
 import { Effect, Option } from 'effect'
 
 import type { Ask } from '../ask.ts'
+import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
 import type { SpecStation } from '../spec.ts'
 import { showStatus } from '../status.ts'
@@ -33,16 +36,23 @@ const mark = (id: string) =>
         )
     }).pipe(Effect.orDie)
 
-type Reply = object | ((call: number) => object | StageFailure)
+type Reply = object | ((call: number) => object | StageFailure | ReviewRefused)
 
 const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT }
+const reviewClean = { _tag: 'clean' }
 
 interface FakeOptions {
     readonly shouldMark?: boolean
     readonly archive?: Reply
+    readonly review?: Reply
 }
 
-function stations(spec: Reply, build: Reply, { shouldMark = true, archive = archived }: FakeOptions = {}) {
+function stations(
+    spec: Reply,
+    build: Reply,
+    { shouldMark = true, archive = archived, review = reviewClean }: FakeOptions = {},
+) {
+    const reviewInputs: ReviewInput[] = []
     const specInputs: SpecInput[] = []
     const buildInputs: BuildInput[] = []
     const archiveInputs: ArchiveInput[] = []
@@ -100,8 +110,32 @@ function stations(spec: Reply, build: Reply, { shouldMark = true, archive = arch
             return answer as ArchiveOutcome
         })
 
+    const reviewStation: Review = (input) =>
+        Effect.gen(function* () {
+            reviewInputs.push(input)
+            const answer = reply(review, reviewInputs.length)
+
+            if (answer instanceof StageFailure || answer instanceof ReviewRefused) {
+                return yield* answer
+            }
+
+            return {
+                base: input.base,
+                head: input.head,
+                grouping: 'fixed',
+                groups: [],
+                findings: [],
+                unanchored: 0,
+                incompleteGroups: 0,
+                dropped: [],
+                rejectedDrops: 0,
+                ...answer,
+            } as unknown as ReviewOutcome
+        })
+
     return {
-        stations: { spec: specStation, build: buildStation, archive: archiveStation },
+        stations: { spec: specStation, build: buildStation, archive: archiveStation, review: reviewStation },
+        reviewInputs,
         specInputs,
         buildInputs,
         archiveInputs,
@@ -188,9 +222,13 @@ describe('runWorkflow', () => {
                         outcome: 'published',
                         commit: BUILD_COMMIT,
                     },
+                    { step: 'review', stage: 'review', namespace: 'feature-review-1', outcome: 'clean' },
                     { step: 'archive', stage: 'archive', outcome: 'archived', commit: ARCHIVE_COMMIT },
                 ],
             })
+            expect(fake.reviewInputs).toEqual([
+                expect.objectContaining({ id: 'fix-widget', base: SPEC_COMMIT(1), head: BUILD_COMMIT, rounds: 2 }),
+            ])
             expect(fake.archiveInputs).toEqual([
                 expect.objectContaining({
                     id: 'fix-widget',
@@ -264,7 +302,7 @@ describe('runWorkflow', () => {
             expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
             expect(fake.specInputs).toHaveLength(1)
             expect(fake.buildInputs.map((input) => input.base)).toEqual([SPEC_COMMIT(1), SPEC_COMMIT(1)])
-            expect(record().steps).toHaveLength(3)
+            expect(record().steps).toHaveLength(4)
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -318,6 +356,7 @@ describe('runWorkflow', () => {
             expect(record().steps.map((step: { namespace: string }) => step.namespace)).toEqual([
                 'feature-spec-1',
                 'feature-build-1',
+                'feature-review-1',
                 undefined,
             ])
         }).pipe(Effect.provide(sandbox)),
@@ -665,5 +704,164 @@ describe('archive steps', () => {
             '  Task status: 1/2 tasks',
         ])
         expect(archiveOutputLines(archived as ArchiveOutcome)).toEqual([])
+    })
+})
+
+const FIX_COMMIT = 'c'.repeat(40)
+const reviewFinding = {
+    path: 'src/widget.ts',
+    startLine: 3,
+    endLine: 3,
+    code: 'return total',
+    severity: 'high',
+    category: 'bug',
+    message: 'The total skips the last item.',
+}
+const reviewFindings = { _tag: 'findings', findings: [reviewFinding] }
+const buildThenFix = (call: number) => (call === 1 ? buildPublished : { ...buildPublished, commit: FIX_COMMIT })
+
+const customWorkflow = (fixture: ReturnType<typeof workflowFixture>, yaml: string) => {
+    write(fixture.repository, '.loopfab/config.yaml', `version: 1\nworkflows:\n${yaml}`)
+    fixture.git('add', '.loopfab')
+    fixture.git('commit', '-m', 'config')
+}
+
+describe('review steps', () => {
+    it.effect('sends review findings to a feedback build on the current build', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, {
+                review: (call) => (call === 1 ? reviewFindings : reviewClean),
+            })
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'archive' }) })
+            expect(fake.buildInputs.map((input) => [input.base, input.revision])).toEqual([
+                [SPEC_COMMIT(1), false],
+                [BUILD_COMMIT, true],
+            ])
+            expect(fake.buildInputs[1]).toMatchObject({
+                fixed: Option.some({ directory: 'openspec/changes/fix-widget', editable: ['tasks.md'] }),
+            })
+            expect(fake.buildInputs[1]?.workItem.body).toContain('openspec/changes/fix-widget')
+            expect(fake.buildInputs[1]?.workItem.body).toContain('Address this feedback on the current build:')
+            expect(fake.buildInputs[1]?.workItem.body).toContain(
+                '- [high bug] src/widget.ts:3: The total skips the last item.',
+            )
+            expect(fake.reviewInputs.map((input) => [input.base, input.head])).toEqual([
+                [SPEC_COMMIT(1), BUILD_COMMIT],
+                [SPEC_COMMIT(1), FIX_COMMIT],
+            ])
+            expect(fake.archiveInputs[0]).toMatchObject({ base: FIX_COMMIT })
+            expect(record().steps.map((step: { step: string }) => step.step)).toEqual([
+                'spec',
+                'build',
+                'review',
+                'fix',
+                'review',
+                'archive',
+            ])
+            expect(record().feedback).toContain(`The code review of the build at ${BUILD_COMMIT} found these problems:`)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('reviews the fix workflow from the workflow base', (context) =>
+        Effect.gen(function* () {
+            const { request, base } = workflowFixture(context, 'fix')
+            const fake = stations(specPublished(1), buildThenFix, {
+                review: (call) => (call === 1 ? reviewFindings : { _tag: 'incomplete' }),
+            })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.reviewInputs.map((input) => [input.base, input.head])).toEqual([
+                [base, BUILD_COMMIT],
+                [base, FIX_COMMIT],
+            ])
+            expect(fake.buildInputs[1]).toMatchObject({ base: BUILD_COMMIT, revision: true, fixed: Option.none() })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('counts reviews against the step budget', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context, 'fix')
+            const fake = stations(specPublished(1), buildThenFix, { review: reviewFindings })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'budget-exhausted',
+                note: 'next step: repair',
+            })
+            expect(fake.buildInputs).toHaveLength(3)
+            expect(fake.reviewInputs).toHaveLength(3)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('pauses a review on quota and continues it on rerun', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context, 'fix')
+            const fake = stations(specPublished(1), buildPublished, {
+                review: (call) => (call === 1 ? { _tag: 'quota' } : reviewClean),
+            })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'paused',
+                last: { stage: 'review' },
+            })
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.buildInputs).toHaveLength(1)
+            expect(fake.reviewInputs).toHaveLength(2)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('fails the step when the review plan is refused', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context, 'fix')
+            const fake = stations(specPublished(1), buildPublished, {
+                review: () => new ReviewRefused({ reason: 'rule broken.md has no paths' }),
+            })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'failed',
+                step: 'review',
+                failure: { phase: 'input', operation: 'plan-review', detail: 'rule broken.md has no paths' },
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each([
+        { $name: 'a review', yaml: '      a: { stage: review }\n', note: 'step a has no published build to review' },
+        {
+            $name: 'a feedback build',
+            yaml: '      a: { stage: build, feedback: true }\n',
+            note: 'step a has no published build and feedback',
+        },
+    ])('stops $name with nothing built', ({ yaml, note }, context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context, 'lone')
+            customWorkflow(
+                fixture,
+                `  lone:\n    start: s\n    steps:\n      s: { stage: spec, on: { published: a } }\n${yaml}`,
+            )
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(fixture.request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'stop',
+                note,
+            })
+            expect(fake.buildInputs).toHaveLength(0)
+            expect(fake.reviewInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it('describes a review step and its exit code', () => {
+        const run = {
+            step: 'review',
+            stage: 'review',
+            outcome: { _tag: 'findings', findings: [reviewFinding], groups: [{}] },
+        } as unknown as Parameters<typeof describeStepRun>[0]
+
+        expect(describeStepRun(run)).toBe('step review (review): 1 finding(s), 1 group(s)')
     })
 })

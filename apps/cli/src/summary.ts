@@ -3,6 +3,7 @@ import type { BuildOutcome, StageFailure } from '@loopfab/build'
 import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
 
+import { describeReview } from './review.ts'
 import type { StepRun, WorkflowResult } from './workflow-run.ts'
 
 export type RunResult =
@@ -222,6 +223,10 @@ const describeRun = (run: StepRun): string => {
 
         case 'archive': {
             return describeArchiveOutcome(run.outcome)
+        }
+
+        case 'review': {
+            return describeReview(run.outcome)
         }
     }
 }

@@ -234,6 +234,7 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         const status = loopfab(repository, ['status', 'add-farewell'])
         expect(status.status).toBe(0)
         expect(status.stdout).toContain('workflow: feature')
+        expect(status.stdout).toMatch(/^step 3: review \(review\) (clean|findings|incomplete);/m)
     }, 3_600_000)
 })
 

@@ -8,6 +8,7 @@ export interface BuildInput extends AttemptInput {
     readonly check: { readonly command: string; readonly timeoutMs: number }
     readonly maxRepairs: number
     readonly fixed: Option.Option<FixedDirectory>
+    readonly revision: boolean
 }
 
 export interface FixedDirectory {

@@ -65,9 +65,19 @@ describe('workflow config', () => {
             'workflows.w.steps.a.on.questions: questions pauses the workflow and cannot be routed',
         ],
         [
-            'feedback on a build step',
-            '  w:\n    start: a\n    steps:\n      a: { stage: build, feedback: true }\n',
-            'workflows.w.steps.a.feedback: only spec steps take feedback',
+            'feedback on a review step',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build }\n      r: { stage: review, feedback: true }\n',
+            'workflows.w.steps.r.feedback: review steps take no feedback',
+        ],
+        [
+            'a review as the start step',
+            '  w:\n    start: r\n    steps:\n      r: { stage: review }\n',
+            'workflows.w.start: a review needs an earlier build',
+        ],
+        [
+            'a review route that is not a review outcome',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build }\n      r: { stage: review, on: { published: done } }\n',
+            'workflows.w.steps.r.on.published: not an outcome of the review stage',
         ],
         [
             'a step named done',
@@ -164,8 +174,23 @@ describe('workflow config', () => {
         }),
     )
 
-    it('archives in the built-in workflows', () => {
-        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'archive' })
+    it('reviews and archives in the built-in workflows', () => {
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'review' })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['review']).toEqual({
+            stage: 'review',
+            on: { clean: 'archive', incomplete: 'archive', findings: 'fix' },
+        })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['fix']).toEqual({
+            stage: 'build',
+            feedback: true,
+            on: { published: 'review' },
+        })
+        expect(BUILT_IN_WORKFLOWS['fix']!.steps['build']!.on).toEqual({ published: 'review' })
+        expect(BUILT_IN_WORKFLOWS['fix']!.steps['repair']).toEqual({
+            stage: 'build',
+            feedback: true,
+            on: { published: 'review' },
+        })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['archive']).toEqual({ tool: 'archive', on: { archived: 'done' } })
         expect(BUILT_IN_WORKFLOWS['fix']!.steps['archive']).toEqual({
             tool: 'archive',

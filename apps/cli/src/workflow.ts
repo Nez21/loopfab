@@ -1,6 +1,7 @@
 import type { ArchiveOutcome } from '@loopfab/archive'
 import type { BuildOutcome } from '@loopfab/build'
 import { WorkItemId } from '@loopfab/contracts'
+import type { ReviewOutcome } from '@loopfab/review'
 import type { SpecOutcome } from '@loopfab/spec'
 import { Schema } from 'effect'
 
@@ -35,11 +36,18 @@ const ARCHIVE_ROUTES: Record<ArchiveOutcome['_tag'], true> = {
     'branch-conflict': true,
 }
 
+const REVIEW_ROUTES: Record<Routable<ReviewOutcome>, true> = {
+    clean: true,
+    findings: true,
+    incomplete: true,
+}
+
 const GATE_OUTCOMES = ['approved', 'rejected'] as const
 
 const OUTCOMES = {
     spec: Object.keys(SPEC_ROUTES),
     build: Object.keys(BUILD_ROUTES),
+    review: Object.keys(REVIEW_ROUTES),
     approval: GATE_OUTCOMES,
     archive: Object.keys(ARCHIVE_ROUTES),
 } as const satisfies Record<string, readonly string[]>
@@ -51,7 +59,7 @@ export const DEFAULT_MAX_STEPS = 6
 const Routes = Schema.Record(Schema.String, Schema.String)
 
 const StageStep = Schema.Struct({
-    stage: Schema.Literals(['spec', 'build']),
+    stage: Schema.Literals(['spec', 'build', 'review']),
     feedback: Schema.optionalKey(Schema.Literal(true)),
     on: Schema.optionalKey(Routes),
 })
@@ -107,7 +115,9 @@ export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
         start: 'spec',
         steps: {
             spec: { stage: 'spec', on: { published: 'build' } },
-            build: { stage: 'build', on: { published: 'archive', 'check-failed': 'revise' } },
+            build: { stage: 'build', on: { published: 'review', 'check-failed': 'revise' } },
+            review: { stage: 'review', on: { clean: 'archive', incomplete: 'archive', findings: 'fix' } },
+            fix: { stage: 'build', feedback: true, on: { published: 'review' } },
             revise: { stage: 'spec', feedback: true, on: { published: 'build' } },
             archive: { tool: 'archive', on: { archived: DONE } },
         },
@@ -115,7 +125,9 @@ export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
     fix: {
         start: 'build',
         steps: {
-            build: { stage: 'build', on: { published: 'archive' } },
+            build: { stage: 'build', on: { published: 'review' } },
+            review: { stage: 'review', on: { clean: 'archive', incomplete: 'archive', findings: 'repair' } },
+            repair: { stage: 'build', feedback: true, on: { published: 'review' } },
             archive: { tool: 'archive', on: { archived: DONE, skipped: DONE } },
         },
     },
@@ -128,8 +140,8 @@ const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowSt
 
     const kind = kindOf(step)
 
-    if (isStage(step) && step.feedback === true && step.stage !== 'spec') {
-        problems.push(`${path}.feedback: only spec steps take feedback`)
+    if (isStage(step) && step.feedback === true && step.stage === 'review') {
+        problems.push(`${path}.feedback: review steps take no feedback`)
     }
 
     const routes = Object.entries(step.on ?? {})
@@ -173,6 +185,8 @@ export const workflowProblems = (workflows: Readonly<Record<string, Workflow>>):
             problems.push(`${path}.start: an approval gate needs an earlier step to approve`)
         } else if (isTool(start)) {
             problems.push(`${path}.start: an archive step needs an earlier build`)
+        } else if (start.stage === 'review') {
+            problems.push(`${path}.start: a review needs an earlier build`)
         }
 
         for (const [stepName, step] of Object.entries(workflow.steps)) {

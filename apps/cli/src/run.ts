@@ -24,6 +24,7 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
         check: settings.check,
         maxRepairs: settings.maxRepairs,
         fixed: prepared.fixed,
+        revision: false,
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),

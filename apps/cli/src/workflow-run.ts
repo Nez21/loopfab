@@ -5,13 +5,14 @@ import { StageFailure, issueDigest } from '@loopfab/build'
 import type { BuildOutcome, FixedDirectory } from '@loopfab/build'
 import { RunState, Spec } from '@loopfab/contracts'
 import type { WorkItem } from '@loopfab/contracts'
+import type { ReviewOutcome } from '@loopfab/review'
 import type { Sandbox } from '@loopfab/sandbox'
 import type { SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { Clock, Console, Effect, Layer, Option, Schema } from 'effect'
 
-import { attemptInput } from './agent.ts'
+import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { loadConfig, workflowsOf } from './config.ts'
 import { Refused } from './errors.ts'
@@ -29,8 +30,10 @@ import {
 } from './preflight.ts'
 import type { Prepared } from './preflight.ts'
 import type { AgentRequest } from './request.ts'
+import { reviewFindingLines, selectionOf } from './review.ts'
+import type { Review } from './review.ts'
 import type { Build } from './run.ts'
-import { buildSettings, specSettings } from './settings.ts'
+import { buildSettings, reviewSettings, specSettings } from './settings.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
@@ -57,11 +60,12 @@ export interface WorkflowStations {
     readonly build: Build
     readonly spec: SpecStation
     readonly archive: Archive
+    readonly review: Review
 }
 
 const StepRecord = Schema.Struct({
     step: Schema.String,
-    stage: Schema.Literals(['spec', 'build', 'approval', 'archive']),
+    stage: Schema.Literals(['spec', 'build', 'review', 'approval', 'archive']),
     namespace: Schema.optionalKey(Schema.String),
     outcome: Schema.optionalKey(Schema.String),
     branch: Schema.optionalKey(Schema.String),
@@ -95,6 +99,7 @@ export type StepRun =
     | { readonly step: string; readonly stage: 'spec'; readonly outcome: SpecOutcome }
     | { readonly step: string; readonly stage: 'approval'; readonly outcome: Decision }
     | { readonly step: string; readonly stage: 'archive'; readonly outcome: ArchiveOutcome }
+    | { readonly step: string; readonly stage: 'review'; readonly outcome: ReviewOutcome }
 
 export type WorkflowResult =
     | {
@@ -171,6 +176,17 @@ const buildFeedback = (outcome: BuildOutcome): string => {
 
 type BuildSettings = Effect.Success<ReturnType<typeof buildSettings>>
 type SpecSettings = Effect.Success<ReturnType<typeof specSettings>>
+type ReviewSettings = Effect.Success<ReturnType<typeof reviewSettings>>
+
+const reviewFeedback = (outcome: ReviewOutcome) =>
+    [
+        `The code review of the build at ${outcome.head} found these problems:`,
+        '',
+        ...reviewFindingLines(outcome.findings),
+    ].join('\n')
+
+const withFeedback = (prompt: string, feedback: string) =>
+    `${prompt}\n\nAddress this feedback on the current build:\n\n${feedback}`
 
 interface WorkflowContext {
     readonly request: WorkflowRequest
@@ -179,6 +195,7 @@ interface WorkflowContext {
     readonly name: string
     readonly build: Option.Option<BuildSettings>
     readonly spec: Option.Option<SpecSettings>
+    readonly review: Option.Option<ReviewSettings>
 }
 
 const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: WorkflowRequest) {
@@ -257,19 +274,24 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
 const runBuildStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
     stations: WorkflowStations,
-    steps: readonly StepRecord[],
+    record: WorkflowRecord,
+    step: StageStep,
     namespace: string,
 ) {
     const { request, prepared } = context
+    const { steps } = record
     const settings = Option.getOrThrow(context.build)
+    const isRevision = step.feedback === true
     const spec = latestSpecCommit(steps)
     const implementation = Option.isSome(spec)
         ? Option.some((yield* Spec).implementation(prepared.workItem.id))
         : Option.none()
-    const workItem = Option.match(implementation, {
+    const planned = Option.match(implementation, {
         onNone: () => prepared.workItem,
         onSome: (found) => ({ id: prepared.workItem.id, body: found.prompt }),
     })
+    const workItem = isRevision ? { ...planned, body: withFeedback(planned.body, record.feedback ?? '') } : planned
+    const base = isRevision ? latestBuildCommit(steps) : spec
     const fixed: Option.Option<FixedDirectory> = Option.map(implementation, (found) => ({
         directory: found.directory,
         editable: found.editable,
@@ -277,13 +299,40 @@ const runBuildStep = Effect.fnUntraced(function* (
     const attempt = yield* attemptInput(
         request,
         settings.agent,
-        { ...prepared, base: Option.getOrElse(spec, () => prepared.base), workItem },
+        { ...prepared, base: Option.getOrElse(base, () => prepared.base), workItem },
         `loopfab: ${workItem.id}`,
     )
 
     return yield* stations
-        .build({ ...attempt, check: settings.check, maxRepairs: settings.maxRepairs, fixed })
+        .build({ ...attempt, check: settings.check, maxRepairs: settings.maxRepairs, fixed, revision: isRevision })
         .pipe(Effect.provide(makeGitRunState(prepared.repository, namespace)))
+})
+
+const runReviewStep = Effect.fnUntraced(function* (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    steps: readonly StepRecord[],
+    namespace: string,
+) {
+    const { request, prepared } = context
+    const settings = Option.getOrThrow(context.review)
+
+    return yield* stations
+        .review({
+            repository: prepared.repository,
+            id: prepared.workItem.id,
+            base: Option.getOrElse(latestSpecCommit(steps), () => prepared.base),
+            head: Option.getOrThrow(latestBuildCommit(steps)),
+            selection: selectionOf(prepared.config),
+            rounds: settings.rounds,
+            ...agentAccess(request, settings.agent, prepared),
+        })
+        .pipe(
+            Effect.catchTag('ReviewRefused', (refused) =>
+                Effect.fail(new StageFailure({ phase: 'input', operation: 'plan-review', detail: refused.reason })),
+            ),
+            Effect.provide(makeGitRunState(prepared.repository, namespace)),
+        )
 })
 
 const runArchiveStep = Effect.fnUntraced(function* (
@@ -347,8 +396,9 @@ type Next =
 
 const ending = (end: WorkflowEnd, note?: string): Next => ({ _tag: 'end', end, ...(note !== undefined && { note }) })
 
-const stageRuns = (steps: readonly StepRecord[]) =>
-    steps.filter((step) => step.stage === 'spec' || step.stage === 'build').length
+const COUNTED_STAGES: ReadonlySet<string> = new Set(['spec', 'build', 'review'])
+
+const stageRuns = (steps: readonly StepRecord[]) => steps.filter((step) => COUNTED_STAGES.has(step.stage)).length
 
 const nextStep = (name: string, id: string, workflow: Workflow, record: WorkflowRecord): Next => {
     const last = record.steps.at(-1)
@@ -381,11 +431,17 @@ const nextStep = (name: string, id: string, workflow: Workflow, record: Workflow
         return ending('budget-exhausted', `next step: ${target}`)
     }
 
-    if (
-        definition.feedback === true &&
-        (record.feedback === undefined || Option.isNone(latestSpecCommit(record.steps)))
-    ) {
-        return ending('stop', `step ${target} has no published spec and feedback`)
+    if (definition.stage === 'review' && Option.isNone(latestBuildCommit(record.steps))) {
+        return ending('stop', `step ${target} has no published build to review`)
+    }
+
+    if (definition.feedback === true) {
+        const isBuild = definition.stage === 'build'
+        const subject = isBuild ? latestBuildCommit(record.steps) : latestSpecCommit(record.steps)
+
+        if (record.feedback === undefined || Option.isNone(subject)) {
+            return ending('stop', `step ${target} has no published ${isBuild ? 'build' : 'spec'} and feedback`)
+        }
     }
 
     return {
@@ -399,6 +455,10 @@ const feedbackOf = (run: StepRun, reply: string): Option.Option<string> => {
         return run.outcome._tag === 'rejected'
             ? Option.some(`The reviewer rejected ${run.outcome.branch} at ${run.outcome.commit}:\n\n${reply}`)
             : Option.none()
+    }
+
+    if (run.stage === 'review') {
+        return run.outcome._tag === 'findings' ? Option.some(reviewFeedback(run.outcome)) : Option.none()
     }
 
     return run.stage === 'build' && run.outcome._tag !== 'published'
@@ -465,6 +525,14 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                           maxRepairs: Option.none(),
                           maxQuestionRounds: Option.none(),
                       },
+                      prepared.config,
+                  ),
+              )
+            : Option.none(),
+        review: stages.has('review')
+            ? Option.some(
+                  yield* reviewSettings(
+                      { ...request, id: prepared.workItem.id, rounds: Option.none() },
                       prepared.config,
                   ),
               )
@@ -566,14 +634,24 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             continue
         }
 
-        const stageStep = (stage: StageStep) =>
-            current.stage === 'build'
-                ? runBuildStep(context, stations, record.steps, current.namespace!).pipe(
-                      Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
-                  )
-                : runSpecStep(context, stations, record, stage, current.namespace!, stageAnswers).pipe(
-                      Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
-                  )
+        const stageStep = (stage: StageStep) => {
+            if (current.stage === 'build') {
+                return runBuildStep(context, stations, record, stage, current.namespace!).pipe(
+                    Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
+                )
+            }
+
+            if (current.stage === 'review') {
+                return runReviewStep(context, stations, record.steps, current.namespace!).pipe(
+                    Effect.map((outcome): StepRun => ({ step: current.step, stage: 'review', outcome })),
+                )
+            }
+
+            return runSpecStep(context, stations, record, stage, current.namespace!, stageAnswers).pipe(
+                Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
+            )
+        }
+
         const step = isTool(definition)
             ? runArchiveStep(context, stations, record.steps).pipe(
                   Effect.map((outcome): StepRun => ({ step: current.step, stage: 'archive', outcome })),

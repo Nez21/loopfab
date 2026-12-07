@@ -29,7 +29,7 @@ import { STAGES, branchOf, runReferenceOf } from './stage.ts'
 
 const isWorkItemId = (id: string) => Schema.is(WorkItemId)(id)
 
-const selectionOf = (config: RepositoryConfig): SelectionSettings => ({
+export const selectionOf = (config: RepositoryConfig): SelectionSettings => ({
     include: config.review?.include ?? [],
     exclude: config.review?.exclude ?? [],
     maxFileLines: config.review?.maxFileLines ?? DEFAULT_MAX_FILE_LINES,
@@ -149,13 +149,13 @@ const lineRange = (finding: Pick<Finding, 'startLine' | 'endLine'>) =>
 
 const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
 
-const reviewFindingLines = (findings: readonly Finding[]): string[] =>
+export const reviewFindingLines = (findings: readonly Finding[]): string[] =>
     findings.flatMap((finding) => [
         `- [${finding.severity} ${finding.category}] ${finding.path}:${lineRange(finding)}: ${finding.message}`,
         ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(finding.suggestion)]),
     ])
 
-const describeReview = (outcome: ReviewOutcome) => {
+export const describeReview = (outcome: ReviewOutcome) => {
     const groups = `${outcome.groups.length} group(s)`
 
     switch (outcome._tag) {
