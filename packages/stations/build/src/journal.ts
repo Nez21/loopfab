@@ -12,7 +12,7 @@ import { AgentErrorReason } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
-import type { BuildOutcome } from './model.ts'
+import type { BuildCandidate, BuildOutcome } from './model.ts'
 
 const PROGRESS = 'progress.json'
 
@@ -36,7 +36,7 @@ const Progress = Schema.Struct({
     issue: Schema.String,
     checks: Schema.Array(CheckSummary),
     pending: Schema.NullOr(Schema.String),
-    testRepairs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    candidates: Schema.Array(Schema.Struct({ commit: Schema.String, changedTests: Schema.Array(Schema.String) })),
     outcome: Schema.NullOr(Ended),
 })
 
@@ -47,7 +47,7 @@ export interface RecordedRun {
     readonly base: string
     readonly issue: string
     readonly checks: readonly CheckResult[]
-    readonly testRepairs: number
+    readonly candidates: readonly BuildCandidate[]
     readonly pending: Option.Option<string>
     readonly outcome: Option.Option<BuildOutcome>
     readonly checkpoint: Option.Option<string>
@@ -58,11 +58,13 @@ export interface RunProgress {
     readonly base: string
     readonly issue: string
     readonly checks: readonly CheckResult[]
-    readonly testRepairs: number
+    readonly candidates: readonly BuildCandidate[]
     readonly pending: Option.Option<string>
     readonly checkpoint: Option.Option<string>
     readonly session: Option.Option<AgentSession>
 }
+
+export const candidateReference = (id: string, commit: string) => `refs/loopfab/candidates/build/${id}/${commit}`
 
 const ending = (outcome: BuildOutcome): Ended => {
     switch (outcome._tag) {
@@ -100,6 +102,11 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
     const progress = yield* reader.json(PROGRESS, Progress)
     const checks = yield* reader.checks(progress.checks)
     const last = checks.at(-1)
+    const candidates = progress.candidates.map(({ commit, changedTests }) => ({
+        commit,
+        ref: candidateReference(id, commit),
+        changedTests,
+    }))
     let outcome = Option.none<BuildOutcome>()
 
     if (progress.outcome !== null) {
@@ -115,6 +122,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
             id,
             base: progress.base,
             checks,
+            candidates,
         } as BuildOutcome)
     }
 
@@ -125,7 +133,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
         base: progress.base,
         issue: progress.issue,
         checks,
-        testRepairs: progress.testRepairs ?? 0,
+        candidates,
         pending: Option.fromNullishOr(progress.pending),
         outcome,
         checkpoint,
@@ -144,7 +152,7 @@ export const makeJournal = (id: string, revision: Option.Option<string>) => {
             issue: progress.issue,
             checks: progress.checks.map((check) => summarizeCheck(check)),
             pending: Option.getOrNull(progress.pending),
-            ...(progress.testRepairs > 0 && { testRepairs: progress.testRepairs }),
+            candidates: progress.candidates.map(({ commit, changedTests }) => ({ commit, changedTests })),
             outcome: Option.getOrNull(Option.map(outcome, ending)),
         })
         writer.checks(progress.checks)

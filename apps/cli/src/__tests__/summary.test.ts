@@ -2,9 +2,9 @@ import { StageFailure } from '@loopfab/build'
 import { describe, expect, it } from 'vitest'
 
 import type { RunResult } from '../summary.ts'
-import { exitCode, summary } from '../summary.ts'
+import { candidateLines, exitCode, summary } from '../summary.ts'
 
-const context = { id: 'fix-widget', base: 'b'.repeat(40), checks: [] }
+const context = { id: 'fix-widget', base: 'b'.repeat(40), checks: [], candidates: [] }
 const exited = {
     _tag: 'exited',
     exitCode: 1,
@@ -25,6 +25,7 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
                 commit: 'c1',
                 check: { ...exited, exitCode: 0 },
                 checks: [{ ...exited, exitCode: 0 }],
+                candidates: [],
             },
         },
         0,
@@ -33,12 +34,22 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
     [
         {
             _tag: 'finished',
-            outcome: { ...context, _tag: 'check-failed', check: exited, checks: [exited, exited, exited] },
+            outcome: {
+                ...context,
+                _tag: 'check-failed',
+                check: exited,
+                checks: [exited, exited, exited],
+                candidates: [],
+            },
         },
         4,
         'check-failed: check exited 1 after 2 repairs',
     ],
-    [{ _tag: 'finished', outcome: { ...context, _tag: 'quota', checks: [exited] } }, 3, 'quota after 1 repair'],
+    [
+        { _tag: 'finished', outcome: { ...context, _tag: 'quota', checks: [exited], candidates: [] } },
+        3,
+        'quota after 1 repair',
+    ],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'quota' } }, 3, 'quota'],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'no-changes' } }, 4, 'no-changes'],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'invalid-candidate' } }, 4, 'invalid-candidate'],
@@ -81,5 +92,36 @@ describe('run result', () => {
     it.each(cases)('maps %j to exit %i', (result, code, line) => {
         expect(exitCode(result)).toBe(code)
         expect(summary(result)).toBe(line)
+    })
+})
+
+describe('candidate lines', () => {
+    const first = { commit: 'c1', ref: 'refs/loopfab/candidates/build/fix-widget/c1', changedTests: [] }
+    const last = {
+        commit: 'c2',
+        ref: 'refs/loopfab/candidates/build/fix-widget/c2',
+        changedTests: ['src/__tests__/widget.test.ts', 'test/old.js'],
+    }
+
+    it('lists the changed tests and the kept candidate of an unpublished build', () => {
+        expect(candidateLines([first, last], false)).toEqual([
+            'changed existing tests:',
+            '- src/__tests__/widget.test.ts',
+            '- test/old.js',
+            'candidate: refs/loopfab/candidates/build/fix-widget/c2',
+        ])
+    })
+
+    it('lists only the changed tests of a published build', () => {
+        expect(candidateLines([last], true)).toEqual([
+            'changed existing tests:',
+            '- src/__tests__/widget.test.ts',
+            '- test/old.js',
+        ])
+    })
+
+    it('prints nothing without candidates and the ref alone without changed tests', () => {
+        expect(candidateLines([], false)).toEqual([])
+        expect(candidateLines([first], false)).toEqual(['candidate: refs/loopfab/candidates/build/fix-widget/c1'])
     })
 })

@@ -4,6 +4,9 @@ import {
     COMMIT_ID,
     StageFailure,
     captureCandidate,
+    fetchArgs,
+    fetchCandidate,
+    git,
     issueDigest,
     keepCheckpoint,
     openSession,
@@ -18,16 +21,16 @@ import { WorkItem } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
 import { isValidFixed, validateCandidate } from './intake.ts'
-import { loadRun, makeJournal } from './journal.ts'
+import { candidateReference, loadRun, makeJournal } from './journal.ts'
 import type { RunProgress } from './journal.ts'
 import type { BuildInput, BuildOutcome } from './model.ts'
-import { repairPrompt, testRepairPrompt } from './repair.ts'
+import { repairPrompt } from './repair.ts'
 
 export { issueDigest, StageFailure } from '@loopfab/attempt'
 export type { CheckResult } from '@loopfab/attempt'
 export { loadRun } from './journal.ts'
 export type { RecordedRun } from './journal.ts'
-export type { BuildInput, BuildOutcome, FixedDirectory } from './model.ts'
+export type { BuildCandidate, BuildInput, BuildOutcome, FixedDirectory } from './model.ts'
 
 export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
     const workItem = yield* Schema.decodeUnknownEffect(WorkItem)(request.workItem, { onExcessProperty: 'error' }).pipe(
@@ -80,7 +83,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
             base: input.base,
             issue,
             checks: [],
-            testRepairs: 0,
+            candidates: [],
             pending: Option.some(workItem.body),
             checkpoint: Option.none(),
             session: Option.none(),
@@ -89,7 +92,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
             base: run.base,
             issue,
             checks: run.checks,
-            testRepairs: run.testRepairs,
+            candidates: run.candidates,
             pending: Option.orElse(run.pending, () => Option.some(workItem.body)),
             checkpoint: run.checkpoint,
             session: run.session,
@@ -101,7 +104,13 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
     }
 
     const ended = <Disposition extends object>(disposition: Disposition) =>
-        ({ id: workItem.id, base: input.base, checks: [...progress.checks], ...disposition }) as const
+        ({
+            id: workItem.id,
+            base: input.base,
+            checks: [...progress.checks],
+            candidates: [...progress.candidates],
+            ...disposition,
+        }) as const
 
     const attempt = (session: Session, prompt: string) =>
         Effect.scoped(
@@ -114,36 +123,28 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     return capture
                 }
 
-                const candidate = yield* validateCandidate(
-                    directory,
-                    source,
-                    input.base,
-                    capture.bundle.hostPath,
-                    capture.bundle.commit,
-                    input.fixed,
-                )
+                const { commit } = capture.bundle
 
-                if (candidate._tag === 'tests-changed') {
-                    const [first = ''] = candidate.paths
-
-                    if (progress.checks.length + progress.testRepairs + 1 > input.maxRepairs) {
-                        return { _tag: 'gate-changed', path: first } as const
-                    }
-
-                    const kept = yield* keepCheckpoint(repository, session, source, Option.some(capture.bundle.commit))
-                    progress = {
-                        ...progress,
-                        ...kept,
-                        testRepairs: progress.testRepairs + 1,
-                        pending: Option.some(testRepairPrompt(candidate.paths)),
-                    }
-                    yield* save('running', progress)
-
-                    return { _tag: 'repair' } as const
+                if (!(yield* fetchCandidate(source, input.base, capture.bundle.hostPath, commit))) {
+                    return { _tag: 'invalid-candidate' } as const
                 }
+
+                const reference = candidateReference(workItem.id, commit)
+                yield* git('state', repository, 'keep-candidate', fetchArgs(source, `+${commit}:${reference}`))
+                const kept = { commit, ref: reference, changedTests: [] as readonly string[] }
+                progress = { ...progress, candidates: [...progress.candidates, kept] }
+                const candidate = yield* validateCandidate(directory, source, input.base, commit, input.fixed)
 
                 if (candidate._tag !== 'validated') {
                     return candidate
+                }
+
+                progress = {
+                    ...progress,
+                    candidates: [
+                        ...progress.candidates.slice(0, -1),
+                        { ...kept, changedTests: candidate.changedTests },
+                    ],
                 }
 
                 const check = yield* runCheck(
@@ -174,14 +175,14 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     return { ...published, check }
                 }
 
-                if (progress.checks.length + progress.testRepairs > input.maxRepairs) {
+                if (progress.checks.length > input.maxRepairs) {
                     return { _tag: 'check-failed', check } as const
                 }
 
-                const kept = yield* keepCheckpoint(repository, session, source, Option.some(capture.bundle.commit))
+                const checkpoint = yield* keepCheckpoint(repository, session, source, Option.some(commit))
                 progress = {
                     ...progress,
-                    ...kept,
+                    ...checkpoint,
                     pending: Option.some(repairPrompt(input.check.command, check)),
                 }
                 yield* save('running', progress)

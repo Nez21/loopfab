@@ -107,3 +107,17 @@ When `loopfab build` is given a directory, it SHALL treat it as a spec change: t
 
 - **WHEN** the user runs `loopfab build docs/add-farewell`
 - **THEN** the command exits 2 and names the expected folder `openspec/changes/add-farewell`
+
+### Requirement: Show changed tests and kept candidates
+
+`loopfab build` and `loopfab status` SHALL list the existing tests the build changed, and for every outcome except `published` SHALL print the ref of the last kept candidate.
+
+#### Scenario: Changed test published
+
+- **WHEN** a build publishes a candidate that modified an existing test
+- **THEN** the output lists that test under changed existing tests
+
+#### Scenario: Check failed
+
+- **WHEN** a build ends `check-failed`
+- **THEN** the output prints `candidate: refs/loopfab/candidates/build/<id>/<commit>`

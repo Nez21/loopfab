@@ -33,7 +33,13 @@ const crash = station(() => Effect.fail(new AgentError({ reason: 'runtime' })))
 const specQuota: SpecStation = (input) =>
     runSpec({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) })
 
-const noChanges = buildFake((input) => ({ _tag: 'no-changes', id: input.workItem.id, base: input.base, checks: [] }))
+const noChanges = buildFake((input) => ({
+    _tag: 'no-changes',
+    id: input.workItem.id,
+    base: input.base,
+    checks: [],
+    candidates: [],
+}))
 
 describe('recorded runs', () => {
     it.effect('continues a paused run from its base despite a moved HEAD and a dirty worktree', (context) =>
@@ -114,6 +120,41 @@ describe('showStatus', () => {
                 'history: git log refs/loopfab/runs/build/fix-widget',
             ])
         }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('shows the changed tests and kept candidate of a build', (context) =>
+        Effect.gen(function* () {
+            const { repository, base } = repositoryFixture(context)
+            const commit = 'c'.repeat(40)
+            const progress = {
+                version: 1,
+                base,
+                issue: 'fixture',
+                checks: [],
+                pending: Option.getOrNull(Option.none()),
+                candidates: [{ commit, changedTests: ['src/__tests__/widget.test.ts'] }],
+                outcome: { _tag: 'gate-changed', path: 'package.json' },
+            }
+
+            yield* Effect.gen(function* () {
+                const state = yield* RunState
+                const files = new Map([['progress.json', new TextEncoder().encode(JSON.stringify(progress))]])
+                yield* state.save('fix-widget', { status: 'finished', checkpoint: Option.none(), files }, Option.none())
+            }).pipe(Effect.provide(makeGitRunState(repository, 'build')))
+
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
+                'run: fix-widget',
+                'stage: build',
+                'status: finished',
+                `base: ${base}`,
+                'checkpoint: none',
+                'outcome: gate-changed: package.json',
+                'changed existing tests:',
+                '- src/__tests__/widget.test.ts',
+                `candidate: refs/loopfab/candidates/build/fix-widget/${commit}`,
+                'history: git log refs/loopfab/runs/build/fix-widget',
+            ])
+        }),
     )
 
     it.effect('lists and shows the runs of every stage', (context) =>

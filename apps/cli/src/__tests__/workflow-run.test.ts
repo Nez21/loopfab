@@ -76,6 +76,7 @@ function stations(
                 id: input.workItem.id,
                 base: input.base,
                 checks: [],
+                candidates: [],
                 reviews: [],
                 ...answer,
             } as unknown as SpecOutcome
@@ -95,7 +96,13 @@ function stations(
                 return yield* answer
             }
 
-            return { id: input.workItem.id, base: input.base, checks: [], ...answer } as unknown as BuildOutcome
+            return {
+                id: input.workItem.id,
+                base: input.base,
+                checks: [],
+                candidates: [],
+                ...answer,
+            } as unknown as BuildOutcome
         })
 
     const archiveStation: WorkflowStations['archive'] = (input) =>
@@ -476,7 +483,14 @@ describe('workflow status and exit codes', () => {
     })
 
     it('names the step and stage of an outcome', () => {
-        const outcome = { _tag: 'gate-changed', path: 'package.json', id: 'a', base: 'b', checks: [] } as BuildOutcome
+        const outcome = {
+            _tag: 'gate-changed',
+            path: 'package.json',
+            id: 'a',
+            base: 'b',
+            checks: [],
+            candidates: [],
+        } as BuildOutcome
 
         expect(describeStepRun({ step: 'build', stage: 'build', outcome })).toBe(
             'step build (build): gate-changed: package.json',

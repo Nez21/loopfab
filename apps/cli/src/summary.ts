@@ -1,5 +1,5 @@
 import type { ArchiveOutcome } from '@loopfab/archive'
-import type { BuildOutcome, StageFailure } from '@loopfab/build'
+import type { BuildCandidate, BuildOutcome, StageFailure } from '@loopfab/build'
 import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
 
@@ -56,6 +56,21 @@ export const summary = (result: RunResult): string => {
     }
 
     return describeOutcome(result.outcome)
+}
+
+export const candidateLines = (candidates: readonly BuildCandidate[], isPublished: boolean): string[] => {
+    const last = candidates.at(-1)
+
+    if (last === undefined) {
+        return []
+    }
+
+    return [
+        ...(last.changedTests.length === 0
+            ? []
+            : ['changed existing tests:', ...last.changedTests.map((path) => `- ${path}`)]),
+        ...(isPublished ? [] : [`candidate: ${last.ref}`]),
+    ]
 }
 
 const repairSuffix = (repairs: number) =>

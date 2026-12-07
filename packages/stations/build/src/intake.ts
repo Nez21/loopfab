@@ -1,6 +1,6 @@
 import { join, posix } from 'node:path'
 
-import { fetchCandidate, git, ignoredAdditions, inspectTree } from '@loopfab/attempt'
+import { git, ignoredAdditions, inspectTree } from '@loopfab/attempt'
 import { Effect, Option } from 'effect'
 
 import type { FixedDirectory } from './model.ts'
@@ -40,16 +40,11 @@ export const validateCandidate = Effect.fnUntraced(function* (
     directory: string,
     source: string,
     base: string,
-    bundle: string,
     commit: string,
     fixed: Option.Option<FixedDirectory>,
 ) {
     const isFixed = isFixedIn(fixed)
     const invalid = { _tag: 'invalid-candidate' } as const
-
-    if (!(yield* fetchCandidate(source, base, bundle, commit))) {
-        return invalid
-    }
 
     const original = yield* inspectTree(source, base)
     const candidate = yield* inspectTree(source, commit)
@@ -92,10 +87,6 @@ export const validateCandidate = Effect.fnUntraced(function* (
         additions.push(path)
     }
 
-    if (tests.length > 0) {
-        return { _tag: 'tests-changed', paths: tests } as const
-    }
-
     if (changed === 0 && additions.length === 0) {
         return { _tag: 'no-changes' } as const
     }
@@ -122,5 +113,5 @@ export const validateCandidate = Effect.fnUntraced(function* (
 
     return tree.equals(originalTree)
         ? ({ _tag: 'no-changes' } as const)
-        : ({ _tag: 'validated', tree: tree.toString('utf8').trim() } as const)
+        : ({ _tag: 'validated', tree: tree.toString('utf8').trim(), changedTests: tests } as const)
 })

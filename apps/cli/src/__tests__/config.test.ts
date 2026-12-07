@@ -59,6 +59,7 @@ const published = (input: Parameters<Build>[0]) =>
         id: input.workItem.id,
         base: input.base,
         checks: [],
+        candidates: [],
     }) as const
 
 function configured(context: Parameters<typeof repositoryFixture>[0], text: string) {
@@ -298,6 +299,7 @@ describe('settings', () => {
                         id: input.workItem.id,
                         base: input.base,
                         checks: [],
+                        candidates: [],
                         reviews: [],
                         finalReview: input.finalReview ?? false,
                         reviewCandidate: undefined,

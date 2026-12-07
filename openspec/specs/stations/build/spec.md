@@ -28,7 +28,7 @@ The station SHALL use a caller-selected local Git commit as the base, prepare a 
 
 ### Requirement: Validate the candidate against the base
 
-The station SHALL validate the incoming Git bundle and require one candidate commit with the fixed base as its only parent. It SHALL reject unsupported tree entries and additions, deletions, or modifications of protected check inputs. Protected check inputs SHALL include test files present in the base. It SHALL omit newly added paths ignored by the base's tracked ignore rules, not by candidate or host-local rules.
+The station SHALL validate the incoming Git bundle and require one candidate commit with the fixed base as its only parent. It SHALL reject unsupported tree entries and additions, deletions, or modifications of protected check inputs. Test files SHALL NOT be protected inputs. It SHALL omit newly added paths ignored by the base's tracked ignore rules, not by candidate or host-local rules.
 
 #### Scenario: The bundle does not describe a single child
 
@@ -47,8 +47,8 @@ The station SHALL validate the incoming Git bundle and require one candidate com
 
 #### Scenario: The candidate changes an existing test
 
-- **WHEN** the candidate modifies, deletes, or renames a test file present in the base
-- **THEN** the station reports `gate-changed` without running the check
+- **WHEN** the candidate modifies, deletes, or renames a test file present in the base and changes no protected input
+- **THEN** the station validates the candidate and runs the check
 
 #### Scenario: The candidate adds a test
 
@@ -224,23 +224,30 @@ The build station SHALL create the check VM with the CPU and memory sizes given 
 - **WHEN** the build input check gives no size
 - **THEN** the check VM is created without CPU or memory settings
 
-### Requirement: Repair a candidate that changes existing tests
+### Requirement: Report changed existing tests
 
-When the only gated paths of a candidate are test files present in the base and fewer than `maxRepairs` repairs have run, the station SHALL keep the candidate as the run checkpoint and send the agent a repair prompt in the same session that names those files and asks it to restore them. Test repairs SHALL share the `maxRepairs` budget with check repairs and SHALL be recorded so a resumed run keeps the count.
+The station SHALL list the test files present in the base that the last validated candidate modified or deleted, in its outcome and run record.
 
-#### Scenario: The agent restores the tests
+#### Scenario: Published with a changed test
 
-- **GIVEN** `maxRepairs` is 1
-- **WHEN** the first candidate modifies an existing test and the repaired candidate restores it and passes its check
-- **THEN** the station publishes the repaired candidate with one check
+- **WHEN** a candidate modifies one existing test and passes its check
+- **THEN** the outcome is `published` and lists that test as changed
 
-#### Scenario: No repairs left
+#### Scenario: Only new tests
 
-- **GIVEN** `maxRepairs` is 0
-- **WHEN** the candidate modifies an existing test
-- **THEN** the station reports `gate-changed` naming the test without running the check
+- **WHEN** a candidate only adds test files
+- **THEN** the outcome lists no changed tests
 
-#### Scenario: A protected input changed beside a test
+### Requirement: Keep every candidate
 
-- **WHEN** the candidate modifies an existing test and a lockfile
-- **THEN** the station reports `gate-changed` without a repair
+The station SHALL fetch each captured candidate commit into the host repository at `refs/loopfab/candidates/build/<id>/<commit>`, list the candidates in order in the run record and outcome, and SHALL NOT delete these refs.
+
+#### Scenario: Gate changed
+
+- **WHEN** a candidate changes a lockfile
+- **THEN** the outcome is `gate-changed` and the candidate commit remains reachable from its candidate ref
+
+#### Scenario: Several attempts
+
+- **WHEN** a run makes a repair and finishes `check-failed`
+- **THEN** both candidates have refs and the run record lists them in order

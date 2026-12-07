@@ -4,7 +4,7 @@
 
 - `loopfab build <issue.md> --check <command>` runs one Codex build turn in a microVM against any Responses API endpoint and publishes `loopfab/build/<id>` when the check passes in a fresh offline VM.
 - A failed check gets up to `--max-repairs` repair turns in the same agent session.
-- A build candidate that only changes existing tests gets a repair turn asking the agent to restore them, sharing the `--max-repairs` budget, instead of ending as `gate-changed`.
+- Builds may change existing tests; `loopfab build` and `loopfab status` list the changed tests and review steps check them for weakened assertions. Every build candidate is kept at `refs/loopfab/candidates/build/<id>/<commit>`, and runs that end without publishing print the last one.
 - Runs are recorded under `refs/loopfab/runs/<stage>/<id>`: rerunning `loopfab build` on the same issue continues a run paused by quota or interrupted, and `loopfab status [id]` shows recorded runs.
 - `loopfab spec <issue.md>` drafts a native OpenSpec change and publishes it on `loopfab/spec/<id>` after offline validation. When brainstorming is needed, it pauses for readiness and alignment. Questions are asked on a terminal, or printed with exit code 5 for a rerun with `--answers <file>`. Publication does not approve, apply, or archive the change.
 - Bare `loopfab spec <issue.md> --review` opts into the five-stage final EGM review. Reruns retain the recorded choice. `loopfab status <id>` shows planning progress, pending questions, and any final review progress and summaries by candidate.

@@ -37,6 +37,7 @@ const published = (id: string, base: string) =>
         branch: `loopfab/build/${id}`,
         commit: 'c'.repeat(40),
         checks: [],
+        candidates: [],
         check: { _tag: 'exited', exitCode: 0, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false },
     }) as const
 

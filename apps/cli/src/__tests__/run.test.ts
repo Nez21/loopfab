@@ -31,6 +31,7 @@ const published = (id: string, base: string) =>
         commit: 'c'.repeat(40),
         check: exited,
         checks: [exited],
+        candidates: [],
     }) as const
 
 const sandbox = makeSandboxFake().layer
@@ -72,6 +73,7 @@ describe('runIssue', () => {
             const fake = buildFake((input) => ({
                 ...published(input.workItem.id, input.base),
                 checks: [failed, exited],
+                candidates: [],
             }))
 
             const ran = yield* runIssue({ ...request, maxRepairs: Option.some(1) }, fake.build)
@@ -89,6 +91,7 @@ describe('runIssue', () => {
                 id: input.workItem.id,
                 base: input.base,
                 checks: [],
+                candidates: [],
             }))
             const checkImage = `check@sha256:${'1'.repeat(64)}`
 
@@ -141,6 +144,7 @@ describe('runIssue', () => {
                 id: input.workItem.id,
                 base: input.base,
                 checks: [],
+                candidates: [],
             }))
 
             yield* runIssue(request, fake.build)
@@ -155,7 +159,13 @@ describe('runIssue', () => {
             rmSync(join(repository, 'issues'), { recursive: true })
             const outside = temporaryDirectory(context)
             write(outside, 'anything.md', '---\nid: from-frontmatter\n---\nBody\n')
-            const fake = buildFake((input) => ({ _tag: 'quota', id: input.workItem.id, base: input.base, checks: [] }))
+            const fake = buildFake((input) => ({
+                _tag: 'quota',
+                id: input.workItem.id,
+                base: input.base,
+                checks: [],
+                candidates: [],
+            }))
 
             const ran = yield* runIssue({ ...request, issue: join(outside, 'anything.md') }, fake.build)
 

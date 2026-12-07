@@ -17,13 +17,14 @@ import { interviewSpec } from './spec.ts'
 import type { SpecStation } from './spec.ts'
 import { showStatus } from './status.ts'
 import {
-    describeSpecOutcome,
     archiveOutputLines,
+    candidateLines,
+    describeSpecOutcome,
     describeStepRun,
     exitCode,
     failureDetails,
-    planningLines,
     findingLines,
+    planningLines,
     problemLines,
     questionLines,
     summary,
@@ -315,9 +316,11 @@ export const makeCli = (stations: Stations) => {
             if (ran.result._tag === 'failed') {
                 yield* printAll(Console.error, [...failureDetails('build', ran.result.failure), rerun])
             } else {
+                const { outcome } = ran.result
                 yield* Console.log(summary(ran.result))
+                yield* printAll(Console.log, candidateLines(outcome.candidates, outcome._tag === 'published'))
 
-                if (ran.result.outcome._tag === 'quota') {
+                if (outcome._tag === 'quota') {
                     yield* Console.log(`paused: ${rerun}`)
                 }
             }

@@ -70,6 +70,7 @@ describe('review station', () => {
             expect(turn?.prompt).toContain('- src/app.ts')
             expect(turn?.prompt).toContain('errors.md')
             expect(turn?.prompt).toContain(REPORT_FILE)
+            expect(turn?.prompt).toContain('changes or deletes existing tests')
             expect(turn?.prompt).not.toContain('confirmed.json')
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })

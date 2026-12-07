@@ -11,6 +11,12 @@ export interface BuildInput extends AttemptInput {
     readonly revision: boolean
 }
 
+export interface BuildCandidate {
+    readonly commit: string
+    readonly ref: string
+    readonly changedTests: readonly string[]
+}
+
 export interface FixedDirectory {
     readonly directory: string
     readonly editable: readonly string[]
@@ -28,4 +34,5 @@ export type BuildOutcome = BuildDisposition & {
     readonly id: string
     readonly base: string
     readonly checks: readonly CheckResult[]
+    readonly candidates: readonly BuildCandidate[]
 }

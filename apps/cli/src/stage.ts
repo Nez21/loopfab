@@ -5,7 +5,14 @@ import { loadRun as loadSpecRun } from '@loopfab/spec'
 import type { RecordedRun as SpecRun } from '@loopfab/spec'
 import { Effect, Option } from 'effect'
 
-import { describeOutcome, describeSpecOutcome, findingLines, planningLines, questionLines } from './summary.ts'
+import {
+    candidateLines,
+    describeOutcome,
+    describeSpecOutcome,
+    findingLines,
+    planningLines,
+    questionLines,
+} from './summary.ts'
 
 export type StageName = 'spec' | 'build'
 
@@ -130,6 +137,10 @@ const buildStage: Stage = {
                 Option.map((run) => [
                     ...header('build', run, buildOutcome(run)),
                     ...run.checks.map((check, index) => `check ${index + 1}: ${describeCheck(check)}`),
+                    ...candidateLines(
+                        run.candidates,
+                        Option.exists(run.outcome, (outcome) => outcome._tag === 'published'),
+                    ),
                     ...footer('build', run),
                 ]),
             ),
