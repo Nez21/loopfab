@@ -548,6 +548,18 @@ const agentRuns = (repository: GitFixture, quotaOn?: number) => {
     return { prompts, input }
 }
 
+const changedTestFixture = (context: Parameters<typeof fixture>[0]) => {
+    const repository = fixture(context, { 'src/__tests__/app.test.ts': "test('app')" })
+    writeFileSync(join(repository.repository, 'src/__tests__/app.test.ts'), "test('changed')")
+    repository.git('add', 'src/__tests__/app.test.ts')
+    writeCommit(repository, 'candidate.txt', 'candidate\n')
+    const changed = repository.bundle()
+    writeCommit(repository, 'candidate.txt', 'candidate\n')
+    const restored = repository.bundle()
+
+    return { repository, bundles: [changed, restored] as const }
+}
+
 describe('build repair', () => {
     const failing = {
         ...passed,
@@ -610,6 +622,68 @@ describe('build repair', () => {
             expect(outcome._tag).toBe('quota')
             expect(outcome.checks).toHaveLength(1)
             expect(prompts).toHaveLength(2)
+        }),
+    )
+
+    it.effect('repairs a candidate that changes an existing test and publishes the restored one', (context) =>
+        Effect.gen(function* () {
+            const { repository, bundles } = changedTestFixture(context)
+            const { prompts, input } = agentRuns(repository)
+            const vm = sandboxFixture(repository.base, () => bundles[Math.min(prompts.length, 2) - 1] ?? bundles[0])
+            const outcome = yield* runBuild({ ...input, maxRepairs: 1 }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('published')
+            expect(outcome.checks).toHaveLength(1)
+            expect(prompts).toHaveLength(2)
+            expect(prompts[1]).toContain('- src/__tests__/app.test.ts')
+            expect(prompts[1]).toContain('git checkout HEAD -- <path>')
+            expect(repository.git('show', 'loopfab/build/fixture:src/__tests__/app.test.ts')).toBe("test('app')")
+            const checks = vm.events.filter((event) => event._tag === 'Created' && event.spec.label === 'build-check')
+            expect(checks).toHaveLength(1)
+        }),
+    )
+
+    it.effect('shares the repair budget between changed tests and failed checks', (context) =>
+        Effect.gen(function* () {
+            const { repository, bundles } = changedTestFixture(context)
+            const { prompts, input } = agentRuns(repository)
+            const vm = sandboxFixture(
+                repository.base,
+                () => bundles[Math.min(prompts.length, 2) - 1] ?? bundles[0],
+                () => Effect.succeed({ ...passed, exitCode: 1 }),
+            )
+            const outcome = yield* runBuild({ ...input, maxRepairs: 1 }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('check-failed')
+            expect(outcome.checks).toHaveLength(1)
+            expect(prompts).toHaveLength(2)
+        }),
+    )
+
+    it.effect('ends as gate-changed when a changed test has no repair left', (context) =>
+        Effect.gen(function* () {
+            const { repository, bundles } = changedTestFixture(context)
+            const { prompts, input } = agentRuns(repository)
+            const vm = sandboxFixture(repository.base, bundles[0])
+            const outcome = yield* runBuild({ ...input, maxRepairs: 0 }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path: 'src/__tests__/app.test.ts', checks: [] })
+            expect(prompts).toHaveLength(1)
+        }),
+    )
+
+    it.effect('does not repair a changed test beside a changed protected input', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'src/__tests__/app.test.ts': "test('app')", 'package.json': '{}\n' })
+            writeFileSync(join(repository.repository, 'src/__tests__/app.test.ts'), "test('changed')")
+            repository.git('add', 'src/__tests__/app.test.ts')
+            writeCommit(repository, 'package.json', '{"scripts": {}}\n')
+            const { prompts, input } = agentRuns(repository)
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild({ ...input, maxRepairs: 2 }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path: 'package.json' })
+            expect(prompts).toHaveLength(1)
         }),
     )
 
@@ -779,6 +853,28 @@ describe('run record', () => {
 
             expect(outcome._tag).toBe('check-failed')
             expect(outcome.checks).toHaveLength(2)
+            expect(prompts).toHaveLength(3)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('keeps the test repair count across a resume', (context) =>
+        Effect.gen(function* () {
+            const { repository, bundles } = changedTestFixture(context)
+            const { prompts, input } = scriptedAgent(repository, ['ok', 'quota', 'ok', 'ok'])
+            const vm = sandboxFixture(
+                repository.base,
+                () => bundles[Math.min(prompts.length, 2) - 1] ?? bundles[0],
+                () => Effect.succeed(failing),
+            )
+            const first = yield* runBuild({ ...input, maxRepairs: 1 }).pipe(Effect.provide(vm.sandbox))
+
+            expect(first._tag).toBe('quota')
+            expect((yield* recorded()).testRepairs).toBe(1)
+
+            const second = yield* runBuild({ ...input, maxRepairs: 1 }).pipe(Effect.provide(vm.sandbox))
+
+            expect(second._tag).toBe('check-failed')
+            expect(second.checks).toHaveLength(1)
             expect(prompts).toHaveLength(3)
         }).pipe(Effect.provide(makeRunStateFake())),
     )

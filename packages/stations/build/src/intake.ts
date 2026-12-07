@@ -59,6 +59,7 @@ export const validateCandidate = Effect.fnUntraced(function* (
     }
 
     const additions: string[] = []
+    const tests: string[] = []
     let changed = 0
 
     for (const [path, entry] of original) {
@@ -68,8 +69,12 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (isProtected(path) || isTest(path) || isFixed(path)) {
+        if (isProtected(path) || isFixed(path)) {
             return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
+        }
+
+        if (isTest(path)) {
+            tests.push(Buffer.from(path, 'latin1').toString('utf8'))
         }
 
         changed++
@@ -85,6 +90,10 @@ export const validateCandidate = Effect.fnUntraced(function* (
         }
 
         additions.push(path)
+    }
+
+    if (tests.length > 0) {
+        return { _tag: 'tests-changed', paths: tests } as const
     }
 
     if (changed === 0 && additions.length === 0) {

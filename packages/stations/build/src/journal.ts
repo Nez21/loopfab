@@ -36,6 +36,7 @@ const Progress = Schema.Struct({
     issue: Schema.String,
     checks: Schema.Array(CheckSummary),
     pending: Schema.NullOr(Schema.String),
+    testRepairs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     outcome: Schema.NullOr(Ended),
 })
 
@@ -46,6 +47,7 @@ export interface RecordedRun {
     readonly base: string
     readonly issue: string
     readonly checks: readonly CheckResult[]
+    readonly testRepairs: number
     readonly pending: Option.Option<string>
     readonly outcome: Option.Option<BuildOutcome>
     readonly checkpoint: Option.Option<string>
@@ -56,6 +58,7 @@ export interface RunProgress {
     readonly base: string
     readonly issue: string
     readonly checks: readonly CheckResult[]
+    readonly testRepairs: number
     readonly pending: Option.Option<string>
     readonly checkpoint: Option.Option<string>
     readonly session: Option.Option<AgentSession>
@@ -122,6 +125,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
         base: progress.base,
         issue: progress.issue,
         checks,
+        testRepairs: progress.testRepairs ?? 0,
         pending: Option.fromNullishOr(progress.pending),
         outcome,
         checkpoint,
@@ -140,6 +144,7 @@ export const makeJournal = (id: string, revision: Option.Option<string>) => {
             issue: progress.issue,
             checks: progress.checks.map((check) => summarizeCheck(check)),
             pending: Option.getOrNull(progress.pending),
+            ...(progress.testRepairs > 0 && { testRepairs: progress.testRepairs }),
             outcome: Option.getOrNull(Option.map(outcome, ending)),
         })
         writer.checks(progress.checks)

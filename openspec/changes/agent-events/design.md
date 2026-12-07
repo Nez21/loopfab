@@ -25,14 +25,14 @@ Use a single reporter per command in `apps/cli/src`. Assign a UTC timestamp and 
 
 Version 1 uses an envelope with `version`, `type`, `timestamp` and `sequence`, applicable source fields `workItem`, `stage`, `step`, `vm` and `turn`, and a type-specific `data` object. Event names are:
 
-| Types | Data |
-| --- | --- |
-| `agent.message`, `agent.command.started`, `agent.command.ended` | Item ID and text or command, plus command output and exit code when available |
-| `stage.started`, `stage.ended`, `turn.started`, `turn.ended`, `check.started`, `check.ended`, `review.group.started`, `review.group.ended` | Operation identity when needed and a typed outcome on end |
-| `question.asked` | Numbered questions and applicable context, options and rerun information |
-| `run.state.saved` | `ref`, `revision`, `status`, and `checkpointRef` and `checkpointCommit` when retained |
-| `published` | Branch and commit |
-| `command.ended` | Handled result and exit code |
+| Types                                                                                                                                      | Data                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `agent.message`, `agent.command.started`, `agent.command.ended`                                                                            | Item ID and text or command, plus command output and exit code when available         |
+| `stage.started`, `stage.ended`, `turn.started`, `turn.ended`, `check.started`, `check.ended`, `review.group.started`, `review.group.ended` | Operation identity when needed and a typed outcome on end                             |
+| `question.asked`                                                                                                                           | Numbered questions and applicable context, options and rerun information              |
+| `run.state.saved`                                                                                                                          | `ref`, `revision`, `status`, and `checkpointRef` and `checkpointCommit` when retained |
+| `published`                                                                                                                                | Branch and commit                                                                     |
+| `command.ended`                                                                                                                            | Handled result and exit code                                                          |
 
 Add `--json` to the four command definitions in `command.ts`. JSON stdout carries structured events, including the handled command result and a structured result for review preview. Send human-only diagnostics and existing summary text to stderr in JSON mode through the same managed-secret protection. Keep the existing terminal eligibility rule for interviews. When JSON stdout is a terminal and an interview can proceed, route prompt rendering to stderr without changing the way answers are read. When stdout is piped, retain the existing noninteractive answer-file flow. Default human output retains existing summaries and labels live transcript lines by source, including multiline output. Escape display control characters so guest text cannot alter terminal formatting or imitate an unlabelled host event.
 

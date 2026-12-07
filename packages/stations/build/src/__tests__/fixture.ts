@@ -70,17 +70,24 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
     return { repository, base, input, git, bundle }
 }
 
+interface Candidate {
+    readonly commit: string
+    readonly bytes: Buffer
+}
+
 export function sandboxFixture(
     base: string,
-    candidate?: { readonly commit: string; readonly bytes: Buffer },
+    candidates?: Candidate | (() => Candidate),
     check?: (command: Command) => Effect.Effect<ExecResult, CommandTimeout>,
 ) {
+    const current = () => (typeof candidates === 'function' ? candidates() : candidates)
     const fake = makeSandboxFake({
         scripts: [
             {
                 argv: ['git'],
                 reply: (command) => {
                     const args = command.args ?? []
+                    const candidate = current()
 
                     if (args.includes('write-tree')) {
                         return { stdout: candidate?.commit ?? base }
@@ -112,14 +119,20 @@ export function sandboxFixture(
                         check && spec.label === 'build-check' && command.cmd === 'sh'
                             ? check(command)
                             : vm.exec(command),
-                    listDirectory: (path) =>
-                        candidate && path === '/tmp/loopfab'
+                    listDirectory: (path) => {
+                        const candidate = current()
+
+                        return candidate && path === '/tmp/loopfab'
                             ? Effect.succeed([{ name: 'candidate.bundle', size: candidate.bytes.length, kind: 'file' }])
-                            : vm.listDirectory(path),
-                    readFile: (path) =>
-                        candidate && path === '/tmp/loopfab/candidate.bundle'
+                            : vm.listDirectory(path)
+                    },
+                    readFile: (path) => {
+                        const candidate = current()
+
+                        return candidate && path === '/tmp/loopfab/candidate.bundle'
                             ? Stream.make(candidate.bytes)
-                            : vm.readFile(path),
+                            : vm.readFile(path)
+                    },
                 })),
             ),
     })

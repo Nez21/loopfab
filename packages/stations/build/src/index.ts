@@ -21,7 +21,7 @@ import { isValidFixed, validateCandidate } from './intake.ts'
 import { loadRun, makeJournal } from './journal.ts'
 import type { RunProgress } from './journal.ts'
 import type { BuildInput, BuildOutcome } from './model.ts'
-import { repairPrompt } from './repair.ts'
+import { repairPrompt, testRepairPrompt } from './repair.ts'
 
 export { issueDigest, StageFailure } from '@loopfab/attempt'
 export type { CheckResult } from '@loopfab/attempt'
@@ -80,6 +80,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
             base: input.base,
             issue,
             checks: [],
+            testRepairs: 0,
             pending: Option.some(workItem.body),
             checkpoint: Option.none(),
             session: Option.none(),
@@ -88,6 +89,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
             base: run.base,
             issue,
             checks: run.checks,
+            testRepairs: run.testRepairs,
             pending: Option.orElse(run.pending, () => Option.some(workItem.body)),
             checkpoint: run.checkpoint,
             session: run.session,
@@ -121,6 +123,25 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     input.fixed,
                 )
 
+                if (candidate._tag === 'tests-changed') {
+                    const [first = ''] = candidate.paths
+
+                    if (progress.checks.length + progress.testRepairs + 1 > input.maxRepairs) {
+                        return { _tag: 'gate-changed', path: first } as const
+                    }
+
+                    const kept = yield* keepCheckpoint(repository, session, source, Option.some(capture.bundle.commit))
+                    progress = {
+                        ...progress,
+                        ...kept,
+                        testRepairs: progress.testRepairs + 1,
+                        pending: Option.some(testRepairPrompt(candidate.paths)),
+                    }
+                    yield* save('running', progress)
+
+                    return { _tag: 'repair' } as const
+                }
+
                 if (candidate._tag !== 'validated') {
                     return candidate
                 }
@@ -153,7 +174,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     return { ...published, check }
                 }
 
-                if (progress.checks.length > input.maxRepairs) {
+                if (progress.checks.length + progress.testRepairs > input.maxRepairs) {
                     return { _tag: 'check-failed', check } as const
                 }
 
