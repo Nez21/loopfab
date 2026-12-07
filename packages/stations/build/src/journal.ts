@@ -36,7 +36,10 @@ const Progress = Schema.Struct({
     issue: Schema.String,
     checks: Schema.Array(CheckSummary),
     pending: Schema.NullOr(Schema.String),
-    candidates: Schema.Array(Schema.Struct({ commit: Schema.String, changedTests: Schema.Array(Schema.String) })),
+    candidates: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ commit: Schema.String, changedTests: Schema.Array(Schema.String) })),
+    ),
+    testRepairs: Schema.optionalKey(Schema.Int),
     outcome: Schema.NullOr(Ended),
 })
 
@@ -102,7 +105,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
     const progress = yield* reader.json(PROGRESS, Progress)
     const checks = yield* reader.checks(progress.checks)
     const last = checks.at(-1)
-    const candidates = progress.candidates.map(({ commit, changedTests }) => ({
+    const candidates = (progress.candidates ?? []).map(({ commit, changedTests }) => ({
         commit,
         ref: candidateReference(id, commit),
         changedTests,

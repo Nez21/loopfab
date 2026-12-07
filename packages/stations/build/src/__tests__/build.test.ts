@@ -682,6 +682,36 @@ const progressOf = (run: RecordedRun) => ({
 })
 
 describe('run record', () => {
+    it.effect.each([
+        { $name: 'before candidates were kept', legacy: {} },
+        { $name: 'with test repairs', legacy: { testRepairs: 1 } },
+    ])('reads a run recorded $$name with no kept candidates', ({ legacy }) =>
+        Effect.gen(function* () {
+            const progress = {
+                version: 1,
+                base: 'b'.repeat(40),
+                issue: 'fixture',
+                checks: [{ _tag: 'exited', exitCode: 0, stdoutTruncated: false, stderrTruncated: false }],
+                pending: Option.getOrNull(Option.none()),
+                ...legacy,
+                outcome: { _tag: 'published', branch: 'loopfab/build/fixture', commit: 'c'.repeat(40) },
+            }
+            const state = yield* RunState
+            const encoder = new TextEncoder()
+            const files = new Map([
+                ['progress.json', encoder.encode(JSON.stringify(progress))],
+                ['checks/1.stdout', encoder.encode('checked\n')],
+                ['checks/1.stderr', encoder.encode('')],
+            ])
+            yield* state.save('fixture', { status: 'finished', checkpoint: Option.none(), files }, Option.none())
+
+            const run = Option.getOrThrow(yield* loadRun('fixture'))
+
+            expect(run.candidates).toEqual([])
+            expect(progressOf(run)).toMatchObject({ status: 'finished', checks: [0], outcome: 'published' })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
     const failing = { ...passed, exitCode: 1, stdout: 'not yet\n', stderr: 'assertion failed\n' }
     const session = { files: new Map([['sessions/rollout.jsonl', new TextEncoder().encode('conversation\n')]]) }
 
