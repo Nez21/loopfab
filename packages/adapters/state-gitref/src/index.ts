@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { RunConflict, RunState, RunStatus, WorkItemId, isRunFilePath } from '@loopfab/contracts'
+import { RunConflict, RunState, RunStatus, WorkItemId, isRunFilePath, runReferencePrefixes } from '@loopfab/contracts'
 import type { RunSnapshot, RunStateError, RunSummary, StoredRun } from '@loopfab/contracts'
 import { Effect, Layer, Option, Schema } from 'effect'
 
@@ -288,7 +288,7 @@ export const makeGitRunState = (repository: string, stage: string): Layer.Layer<
         })
     }
 
-    const namespace = { runs: `refs/loopfab/runs/${stage}/`, checkpoints: `refs/loopfab/checkpoints/${stage}/` }
+    const namespace = runReferencePrefixes(stage)
 
     return Layer.succeed(RunState, {
         load: load(repository, namespace),

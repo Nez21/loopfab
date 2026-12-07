@@ -82,7 +82,7 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                         yield* writeSession(vm, path, data)
                         yield* Ref.set(session, Option.some(thread))
                     }),
-                run: (prompt) => {
+                run: (prompt, transcript) => {
                     if (command === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
                         return Effect.fail(new AgentError({ reason: 'configuration' }))
                     }
@@ -93,8 +93,11 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                             const process = yield* vm.execStreamWithStdin(command(thread))
                             yield* Effect.zip(
                                 process.write(prompt).pipe(Effect.andThen(process.closeStdin)),
-                                readOutcome(process.events, thread, (started) =>
-                                    Ref.set(session, Option.some(started)),
+                                readOutcome(
+                                    process.events,
+                                    thread,
+                                    (started) => Ref.set(session, Option.some(started)),
+                                    transcript,
                                 ),
                                 { concurrent: true },
                             )

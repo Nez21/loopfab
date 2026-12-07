@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { RunState } from '@loopfab/contracts'
+import { RunNamespace, RunState, reportSaved } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
@@ -146,7 +146,7 @@ export const loadRecord = (id: string) =>
             )
     })
 
-export const makeRecordSaver = (id: string, revision: Option.Option<string>) => {
+export const makeRecordSaver = (id: string, revision: Option.Option<string>, stage: string) => {
     let current = revision
 
     return Effect.fnUntraced(function* (
@@ -166,5 +166,12 @@ export const makeRecordSaver = (id: string, revision: Option.Option<string>) => 
             ),
         )
         current = Option.some(saved)
+        yield* reportSaved(
+            Option.getOrElse(yield* RunNamespace, () => stage),
+            id,
+            saved,
+            status,
+            checkpoint,
+        )
     })
 }

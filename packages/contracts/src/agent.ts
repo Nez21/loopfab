@@ -22,10 +22,25 @@ export interface AgentSession {
     readonly files: ReadonlyMap<string, Uint8Array>
 }
 
+export type TranscriptItem =
+    | { readonly type: 'agent.message'; readonly data: { readonly itemId: string; readonly text: string } }
+    | { readonly type: 'agent.command.started'; readonly data: { readonly itemId: string; readonly command: string } }
+    | {
+          readonly type: 'agent.command.ended'
+          readonly data: {
+              readonly itemId: string
+              readonly command: string
+              readonly output?: string
+              readonly exitCode?: number
+          }
+      }
+
+export type TranscriptSink = (item: TranscriptItem) => Effect.Effect<void>
+
 export class Agent extends Context.Service<
     Agent,
     {
-        readonly run: (prompt: string) => Effect.Effect<void, Quota | AgentError>
+        readonly run: (prompt: string, transcript?: TranscriptSink) => Effect.Effect<void, Quota | AgentError>
         readonly save: Effect.Effect<Option.Option<AgentSession>, AgentError>
         readonly restore: (session: AgentSession) => Effect.Effect<void, AgentError>
     }

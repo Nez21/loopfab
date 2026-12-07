@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-import { Agent } from '@loopfab/contracts'
+import { Agent, reportEvent, reportOperation, withEventSource } from '@loopfab/contracts'
 import type { AgentSession } from '@loopfab/contracts'
 import {
     Sandbox,
@@ -70,7 +71,7 @@ export const openSession = Effect.fnUntraced(function* (
             )
     }
 
-    return { vm, agent }
+    return { vm, agent, vmId: randomUUID() }
 })
 
 export type Session = Effect.Success<ReturnType<typeof openSession>>
@@ -82,7 +83,7 @@ export const captureCandidate = Effect.fnUntraced(function* (
     directory: string,
 ) {
     const { vm, agent } = session
-    const turn = yield* Effect.result(agent.run(prompt))
+    const turn = yield* runAgentTurn(agent, session.vmId, prompt)
 
     if (turn._tag === 'Failure') {
         const failure = turn.failure
@@ -134,3 +135,30 @@ export const keepCheckpoint = Effect.fnUntraced(function* (
 
     return { checkpoint: commit, session: saved }
 })
+
+export const runAgentTurn = (agent: Agent['Service'], vm: string, prompt: string) =>
+    Effect.suspend(() =>
+        withEventSource(
+            reportOperation(
+                Effect.result(agent.run(prompt, reportEvent)),
+                { type: 'turn.started', data: {} },
+                (data) => ({ type: 'turn.ended', data }),
+                (result) => {
+                    if (result._tag === 'Success') {
+                        return { outcome: 'succeeded' }
+                    }
+
+                    const failure = result.failure
+
+                    return failure._tag === 'quota'
+                        ? { outcome: 'quota' }
+                        : {
+                              outcome: failure._tag,
+                              reason: failure.reason,
+                              ...(failure.exitCode !== undefined && { exitCode: failure.exitCode }),
+                          }
+                },
+            ),
+            { vm, turn: randomUUID() },
+        ),
+    )

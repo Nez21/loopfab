@@ -24,6 +24,7 @@ import { loadConfig } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { runStage } from './lifecycle.ts'
 import { checkHost, checkSandbox, refuse, repositoryOf } from './preflight.ts'
 import type { ReviewRequest } from './request.ts'
 import { reviewSettings } from './settings.ts'
@@ -108,12 +109,23 @@ const refusedPlan = <A, R>(effect: Effect.Effect<A, ReviewRefused | StageFailure
         }),
     )
 
-export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
+export const reviewPreview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
     const { repository, base, head, selection } = yield* reviewScope(cwd, id)
     const plan = yield* refusedPlan(planReview({ repository, base, head, selection }))
 
-    return planLines(id, plan, selection.maxFileLines)
+    return {
+        lines: planLines(id, plan, selection.maxFileLines),
+        plan: {
+            base: plan.base,
+            head: plan.head,
+            rules: plan.rules.map(({ id }) => id),
+            files: plan.files,
+            groups: plan.groups,
+        },
+    }
 })
+
+export const previewReview = (cwd: string, id: string) => reviewPreview(cwd, id).pipe(Effect.map(({ lines }) => lines))
 
 export type Review = (
     input: ReviewInput,
@@ -131,16 +143,21 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
     yield* checkSandbox
 
     const spec = yield* Spec.pipe(Effect.provide(makeOpenSpec()))
-    const outcome = yield* review({
-        repository: scope.repository,
-        id: request.id,
-        base: scope.base,
-        head: scope.head,
-        selection: scope.selection,
-        rounds: settings.rounds,
-        conformance: Option.some(spec.conformance(request.id)),
-        ...agentAccess(request, settings.agent, access),
-    }).pipe(
+    const outcome = yield* runStage(
+        review({
+            repository: scope.repository,
+            id: request.id,
+            base: scope.base,
+            head: scope.head,
+            selection: scope.selection,
+            rounds: settings.rounds,
+            conformance: Option.some(spec.conformance(request.id)),
+            ...agentAccess(request, settings.agent, access),
+        }),
+        { workItem: request.id, stage: 'review', step: 'review' },
+        undefined,
+        (outcome) => outcome._tag,
+    ).pipe(
         Effect.catchTag('ReviewRefused', (refused) => refuse(refused.reason)),
         Effect.provide(makeGitRunState(scope.repository, 'review')),
     )

@@ -4,11 +4,14 @@ import { Config, Console, Effect, Option } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import type { Prompt } from 'effect/cli'
 
+import { redirectAsk } from './ask.ts'
 import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
-import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
-import { previewReview, reviewExitCode, reviewOutputLines, reviewResultLines, reviewWork } from './review.ts'
+import { defaultWriter, output, runWithOutput } from './output.ts'
+import type { AgentRequest } from './request.ts'
+import { BASE_URL_ENV } from './request.ts'
+import { reviewPreview, reviewExitCode, reviewOutputLines, reviewResultLines, reviewWork } from './review.ts'
 import type { Review } from './review.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
@@ -60,7 +63,10 @@ const count = (name: string, description: string, fallback: number) =>
         Flag.optional,
     )
 
+const jsonFlag = Flag.Boolean('json').pipe(Flag.withDescription('Stream events as JSON Lines'), Flag.withDefault(false))
+
 const agentFlags = {
+    json: jsonFlag,
     issue: Argument.String('issue').pipe(Argument.withDescription('Markdown issue file')),
     agentTimeout: seconds('agent-timeout', 'Agent turn timeout in seconds', DEFAULTS.agentTimeoutSeconds),
     baseUrl: fromEnv('base-url', BASE_URL_ENV, 'Responses API base URL').pipe(
@@ -90,9 +96,7 @@ interface AgentFlags {
     readonly dnsAllowPrivate: boolean
 }
 
-const agentRequest = Effect.fnUntraced(function* (flags: AgentFlags) {
-    const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
-
+const agentRequest = (flags: AgentFlags, key: AgentRequest['key']) => {
     return {
         cwd: process.cwd(),
         issue: flags.issue,
@@ -105,17 +109,15 @@ const agentRequest = Effect.fnUntraced(function* (flags: AgentFlags) {
         dns: flags.dns,
         dnsAllowPrivate: flags.dnsAllowPrivate,
     }
-})
+}
 
 const endRefused = (refused: Refused) =>
-    Console.error(`refused: ${refused.reason}`).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))))
+    output.error(`refused: ${refused.reason}`).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))))
 
-const finish = Effect.fnUntraced(function* (id: string, code: number) {
-    yield* Console.log(`show: loopfab status ${id}`)
+const finish = Effect.fnUntraced(function* (id: string, code: number, outcome: string) {
+    yield* output.log(`show: loopfab status ${id}`)
 
-    if (code !== 0) {
-        return yield* new RunEnded({ code })
-    }
+    return { workItem: id, exitCode: code, outcome }
 })
 
 const readAnswers = (path: Option.Option<string>): Effect.Effect<Option.Option<string>, Refused> =>
@@ -196,7 +198,7 @@ const stepDetails = (result: WorkflowResult, command: string): string[] => {
     }
 }
 
-export const makeCli = (stations: Stations) => {
+export const makeCli = (stations: Stations, write = defaultWriter) => {
     const spec = Command.make(
         'spec',
         {
@@ -217,76 +219,79 @@ export const makeCli = (stations: Stations) => {
                 Flag.optional,
             ),
         },
-        Effect.fn(function* (flags) {
-            const request = yield* agentRequest(flags)
-            const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
-            const ran = yield* interviewSpec(
-                {
-                    ...request,
-                    checkTimeoutSeconds: flags.checkTimeout,
-                    maxRepairs: flags.maxRepairs,
-                    maxQuestionRounds: flags.maxQuestionRounds,
-                    ...(flags.review && { finalReview: true as const }),
-                    answers,
-                },
-                stations.spec,
-                stations.ask,
-            ).pipe(Effect.catchTag('Refused', endRefused))
-            const { result } = ran
-            const selection = ran.finalReview ? ' --review' : ''
-            const command = `loopfab spec ${flags.issue}${selection}`
+        (flags) =>
+            runWithOutput(flags.json, 'spec', write, (key) =>
+                Effect.gen(function* () {
+                    const request = agentRequest(flags, key)
+                    const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
+                    const ran = yield* interviewSpec(
+                        {
+                            ...request,
+                            checkTimeoutSeconds: flags.checkTimeout,
+                            maxRepairs: flags.maxRepairs,
+                            maxQuestionRounds: flags.maxQuestionRounds,
+                            ...(flags.review && { finalReview: true as const }),
+                            answers,
+                        },
+                        stations.spec,
+                        redirectAsk(stations.ask, flags.json),
+                    ).pipe(Effect.catchTag('Refused', endRefused))
+                    const { result } = ran
+                    const selection = ran.finalReview ? ' --review' : ''
+                    const command = `loopfab spec ${flags.issue}${selection}`
 
-            if (result._tag === 'failed') {
-                yield* printAll(Console.error, [
-                    ...failureDetails('spec', result.failure),
-                    `rerun \`${command}\` to continue`,
-                ])
+                    if (result._tag === 'failed') {
+                        yield* printAll(output.error, [
+                            ...failureDetails('spec', result.failure),
+                            `rerun \`${command}\` to continue`,
+                        ])
 
-                return yield* finish(ran.id, exitCode(result))
-            }
+                        return yield* finish(ran.id, exitCode(result), result._tag)
+                    }
 
-            const { outcome } = result
-            yield* Console.log(describeSpecOutcome(outcome))
+                    const { outcome } = result
+                    yield* output.log(describeSpecOutcome(outcome))
 
-            switch (outcome._tag) {
-                case 'questions': {
-                    yield* printAll(Console.log, [
-                        ...planningLines(outcome.planning),
-                        ...questionLines(outcome.questions),
-                        `answer: write the answers to a file and run \`${command} --answers <file>\``,
-                    ])
-                    break
-                }
+                    switch (outcome._tag) {
+                        case 'questions': {
+                            yield* printAll(output.log, [
+                                ...planningLines(outcome.planning),
+                                ...questionLines(outcome.questions),
+                                `answer: write the answers to a file and run \`${command} --answers <file>\``,
+                            ])
+                            break
+                        }
 
-                case 'check-failed': {
-                    yield* printAll(Console.log, problemLines(outcome.problems))
-                    break
-                }
+                        case 'check-failed': {
+                            yield* printAll(output.log, problemLines(outcome.problems))
+                            break
+                        }
 
-                case 'review-failed': {
-                    yield* printAll(Console.log, findingLines(outcome))
-                    break
-                }
+                        case 'review-failed': {
+                            yield* printAll(output.log, findingLines(outcome))
+                            break
+                        }
 
-                case 'quota': {
-                    yield* Console.log(`paused: rerun \`${command}\` to continue`)
-                    break
-                }
+                        case 'quota': {
+                            yield* output.log(`paused: rerun \`${command}\` to continue`)
+                            break
+                        }
 
-                case 'planning-failed': {
-                    yield* Console.log(
-                        'Planning did not complete: confirm readiness and alignment, and check that every required Goldfish can return a report.',
-                    )
-                    break
-                }
+                        case 'planning-failed': {
+                            yield* output.log(
+                                'Planning did not complete: confirm readiness and alignment, and check that every required Goldfish can return a report.',
+                            )
+                            break
+                        }
 
-                default: {
-                    break
-                }
-            }
+                        default: {
+                            break
+                        }
+                    }
 
-            return yield* finish(ran.id, exitCode(result))
-        }),
+                    return yield* finish(ran.id, exitCode(result), outcome._tag)
+                }),
+            ),
     ).pipe(Command.withDescription('Draft or continue the spec for an issue file'))
 
     const build = Command.make(
@@ -300,30 +305,37 @@ export const makeCli = (stations: Stations) => {
             checkTimeout: seconds('check-timeout', 'Check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
             maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', DEFAULTS.maxRepairs),
         },
-        Effect.fn(function* (flags) {
-            const ran = yield* runIssue(
-                {
-                    ...(yield* agentRequest(flags)),
-                    check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
-                    maxRepairs: flags.maxRepairs,
-                },
-                stations.build,
-            ).pipe(Effect.catchTag('Refused', endRefused))
+        (flags) =>
+            runWithOutput(flags.json, 'build', write, (key) =>
+                Effect.gen(function* () {
+                    const ran = yield* runIssue(
+                        {
+                            ...agentRequest(flags, key),
+                            check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
+                            maxRepairs: flags.maxRepairs,
+                        },
+                        stations.build,
+                    ).pipe(Effect.catchTag('Refused', endRefused))
 
-            const rerun = `rerun \`loopfab build ${flags.issue}\` to continue`
+                    const rerun = `rerun \`loopfab build ${flags.issue}\` to continue`
 
-            if (ran.result._tag === 'failed') {
-                yield* printAll(Console.error, [...failureDetails('build', ran.result.failure), rerun])
-            } else {
-                yield* Console.log(summary(ran.result))
+                    if (ran.result._tag === 'failed') {
+                        yield* printAll(output.error, [...failureDetails('build', ran.result.failure), rerun])
+                    } else {
+                        yield* output.log(summary(ran.result))
 
-                if (ran.result.outcome._tag === 'quota') {
-                    yield* Console.log(`paused: ${rerun}`)
-                }
-            }
+                        if (ran.result.outcome._tag === 'quota') {
+                            yield* output.log(`paused: ${rerun}`)
+                        }
+                    }
 
-            return yield* finish(ran.id, exitCode(ran.result))
-        }),
+                    return yield* finish(
+                        ran.id,
+                        exitCode(ran.result),
+                        ran.result._tag === 'finished' ? ran.result.outcome._tag : ran.result._tag,
+                    )
+                }),
+            ),
     ).pipe(Command.withDescription('Run or continue the build for an issue file'))
 
     const run = Command.make(
@@ -341,66 +353,81 @@ export const makeCli = (stations: Stations) => {
                 Flag.optional,
             ),
         },
-        Effect.fn(function* (flags) {
-            const request = yield* agentRequest(flags)
-            const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
-            const command = `loopfab run ${flags.workflow} ${flags.issue}`
-            const rerun = `rerun \`${command}\` to continue`
-            const ran = yield* runWorkflow(
-                {
-                    ...request,
-                    workflow: flags.workflow,
-                    check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
-                    answers,
-                },
-                { build: stations.build, spec: stations.spec, archive: stations.archive, review: stations.review },
-                stations.ask,
-            ).pipe(
-                Effect.catchTags({
-                    Refused: endRefused,
-                    StageFailure: (failure) =>
-                        printAll(Console.error, [...failureDetails('workflow', failure), rerun]).pipe(
-                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
-                        ),
-                }),
-            )
-            const { result } = ran
+        (flags) =>
+            runWithOutput(flags.json, 'run', write, (key) =>
+                Effect.gen(function* () {
+                    const request = agentRequest(flags, key)
+                    const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
+                    const command = `loopfab run ${flags.workflow} ${flags.issue}`
+                    const rerun = `rerun \`${command}\` to continue`
+                    const ran = yield* runWorkflow(
+                        {
+                            ...request,
+                            workflow: flags.workflow,
+                            check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
+                            answers,
+                        },
+                        {
+                            build: stations.build,
+                            spec: stations.spec,
+                            archive: stations.archive,
+                            review: stations.review,
+                        },
+                        redirectAsk(stations.ask, flags.json),
+                    ).pipe(
+                        Effect.catchTags({
+                            Refused: endRefused,
+                            StageFailure: (failure) =>
+                                printAll(output.error, [...failureDetails('workflow', failure), rerun]).pipe(
+                                    Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                                ),
+                        }),
+                    )
+                    const { result } = ran
 
-            switch (result._tag) {
-                case 'failed': {
-                    yield* printAll(Console.error, [...failureDetails(`step ${result.step}`, result.failure), rerun])
-                    break
-                }
+                    switch (result._tag) {
+                        case 'failed': {
+                            yield* printAll(output.error, [
+                                ...failureDetails(`step ${result.step}`, result.failure),
+                                rerun,
+                            ])
+                            break
+                        }
 
-                case 'paused': {
-                    yield* printAll(Console.log, stepDetails(result, command))
+                        case 'paused': {
+                            yield* printAll(output.log, stepDetails(result, command))
 
-                    if (result.last.outcome._tag === 'quota') {
-                        yield* Console.log(`paused: ${rerun}`)
+                            if (result.last.outcome._tag === 'quota') {
+                                yield* output.log(`paused: ${rerun}`)
+                            }
+
+                            break
+                        }
+
+                        case 'awaiting-approval': {
+                            yield* printAll(output.log, [
+                                `step ${result.step} (approval): waiting for approval of ${result.branch} at ${result.commit}`,
+                                `approve: write \`yes\` to a file, or the reasons to reject, and run \`${command} --answers <file>\``,
+                            ])
+                            break
+                        }
+
+                        case 'ended': {
+                            yield* printAll(output.log, [
+                                ...stepDetails(result, command),
+                                `workflow ${ran.workflow} ${result.end}${result.note === undefined ? '' : `: ${result.note}`}`,
+                            ])
+                            break
+                        }
                     }
 
-                    break
-                }
-
-                case 'awaiting-approval': {
-                    yield* printAll(Console.log, [
-                        `step ${result.step} (approval): waiting for approval of ${result.branch} at ${result.commit}`,
-                        `approve: write \`yes\` to a file, or the reasons to reject, and run \`${command} --answers <file>\``,
-                    ])
-                    break
-                }
-
-                case 'ended': {
-                    yield* printAll(Console.log, [
-                        ...stepDetails(result, command),
-                        `workflow ${ran.workflow} ${result.end}${result.note === undefined ? '' : `: ${result.note}`}`,
-                    ])
-                    break
-                }
-            }
-
-            return yield* finish(ran.id, workflowExitCode(result))
-        }),
+                    return yield* finish(
+                        ran.id,
+                        workflowExitCode(result),
+                        result._tag === 'ended' ? result.end : result._tag,
+                    )
+                }),
+            ),
     ).pipe(Command.withDescription('Run or continue a workflow for an issue file'))
 
     const status = Command.make(
@@ -424,6 +451,7 @@ export const makeCli = (stations: Stations) => {
     const review = Command.make(
         'review',
         {
+            json: jsonFlag,
             id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a published build')),
             preview: Flag.Boolean('preview').pipe(
                 Flag.withDescription('Print the review plan without running a reviewer'),
@@ -441,47 +469,53 @@ export const makeCli = (stations: Stations) => {
             dns: agentFlags.dns,
             dnsAllowPrivate: agentFlags.dnsAllowPrivate,
         },
-        Effect.fn(function* (flags) {
-            if (flags.preview) {
-                const lines = yield* previewReview(process.cwd(), flags.id).pipe(Effect.catchTag('Refused', endRefused))
+        (flags) =>
+            runWithOutput(flags.json, 'review', write, (key) =>
+                Effect.gen(function* () {
+                    if (flags.preview) {
+                        const { lines, plan } = yield* reviewPreview(process.cwd(), flags.id).pipe(
+                            Effect.catchTag('Refused', endRefused),
+                        )
 
-                return yield* printAll(Console.log, lines)
-            }
+                        yield* printAll(output.log, lines)
 
-            const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
-            const result = yield* reviewWork(
-                {
-                    cwd: process.cwd(),
-                    id: flags.id,
-                    baseUrl: flags.baseUrl,
-                    key,
-                    model: flags.model,
-                    agentImage: flags.agentImage,
-                    agentTimeoutSeconds: flags.agentTimeout,
-                    dns: flags.dns,
-                    dnsAllowPrivate: flags.dnsAllowPrivate,
-                    rounds: flags.rounds,
-                },
-                stations.review,
-            ).pipe(
-                Effect.catchTags({
-                    Refused: endRefused,
-                    StageFailure: (failure) =>
-                        printAll(Console.error, [
-                            ...failureDetails('review', failure),
-                            `rerun \`loopfab review ${flags.id}\` to continue`,
-                        ]).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1 })))),
+                        return { workItem: flags.id, exitCode: 0, outcome: 'preview', preview: plan }
+                    }
+
+                    const result = yield* reviewWork(
+                        {
+                            cwd: process.cwd(),
+                            id: flags.id,
+                            baseUrl: flags.baseUrl,
+                            key,
+                            model: flags.model,
+                            agentImage: flags.agentImage,
+                            agentTimeoutSeconds: flags.agentTimeout,
+                            dns: flags.dns,
+                            dnsAllowPrivate: flags.dnsAllowPrivate,
+                            rounds: flags.rounds,
+                        },
+                        stations.review,
+                    ).pipe(
+                        Effect.catchTags({
+                            Refused: endRefused,
+                            StageFailure: (failure) =>
+                                printAll(output.error, [
+                                    ...failureDetails('review', failure),
+                                    `rerun \`loopfab review ${flags.id}\` to continue`,
+                                ]).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1 })))),
+                        }),
+                    )
+
+                    yield* printAll(output.log, reviewOutputLines(result.id, result.outcome))
+
+                    if (result.outcome._tag === 'quota') {
+                        yield* output.log(`paused: rerun \`loopfab review ${result.id}\` to continue`)
+                    }
+
+                    return yield* finish(result.id, reviewExitCode(result.outcome), result.outcome._tag)
                 }),
-            )
-
-            yield* printAll(Console.log, reviewOutputLines(result.id, result.outcome))
-
-            if (result.outcome._tag === 'quota') {
-                yield* Console.log(`paused: rerun \`loopfab review ${result.id}\` to continue`)
-            }
-
-            yield* finish(result.id, reviewExitCode(result.outcome))
-        }),
+            ),
     ).pipe(Command.withDescription('Review the code of a published build, or preview the review plan'))
 
     return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, status]))

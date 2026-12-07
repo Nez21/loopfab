@@ -209,7 +209,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
 })
 
 export const makeJournal = (id: string, revision: Option.Option<string>) => {
-    const save = makeRecordSaver(id, revision)
+    const save = makeRecordSaver(id, revision, 'spec')
 
     return (status: RunStatus, progress: RunProgress, outcome: Option.Option<SpecOutcome> = Option.none()) => {
         const writer = recordWriter()

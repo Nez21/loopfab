@@ -4,11 +4,13 @@ import type { Sandbox } from '@loopfab/sandbox'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Console, Effect, Layer, Option } from 'effect'
+import { Effect, Layer, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { Refused } from './errors.ts'
+import { runStage, reportQuestions } from './lifecycle.ts'
+import { output } from './output.ts'
 import { preflight } from './preflight.ts'
 import type { SpecRequest } from './request.ts'
 import { specSettings } from './settings.ts'
@@ -29,15 +31,20 @@ export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, 
     const settings = yield* specSettings(request, prepared.config)
     const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab spec: ${prepared.workItem.id}`)
 
-    const result: SpecResult = yield* station({
-        ...attempt,
-        checkTimeoutMs: settings.checkTimeoutMs,
-        maxRepairs: settings.maxRepairs,
-        maxQuestionRounds: settings.maxQuestionRounds,
-        ...(request.finalReview && { finalReview: true }),
-        answers: request.answers,
-        feedback: Option.none(),
-    }).pipe(
+    const result: SpecResult = yield* runStage(
+        station({
+            ...attempt,
+            checkTimeoutMs: settings.checkTimeoutMs,
+            maxRepairs: settings.maxRepairs,
+            maxQuestionRounds: settings.maxQuestionRounds,
+            ...(request.finalReview && { finalReview: true }),
+            answers: request.answers,
+            feedback: Option.none(),
+        }),
+        { workItem: prepared.workItem.id, stage: 'spec', step: 'spec' },
+        undefined,
+        (outcome) => outcome._tag,
+    ).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
         Effect.provide(Layer.merge(makeGitRunState(prepared.repository, 'spec'), makeOpenSpec())),
@@ -61,14 +68,25 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
         const ran = yield* specIssue({ ...request, answers }, station)
         const { result } = ran
 
-        if (result._tag === 'failed' || result.outcome._tag !== 'questions' || Option.isNone(ask)) {
+        if (result._tag === 'failed' || result.outcome._tag !== 'questions') {
             return ran
         }
 
         const { questions } = result.outcome
+        const selection = ran.finalReview ? ' --review' : ''
+        yield* reportQuestions(
+            { workItem: ran.id, stage: 'spec', step: 'spec' },
+            questions,
+            `loopfab spec ${request.issue}${selection} --answers <file>`,
+        )
+
+        if (Option.isNone(ask)) {
+            return ran
+        }
+
         yield* Effect.forEach(
             [`questions from run ${ran.id}:`, ...planningLines(result.outcome.planning), ...questionLines(questions)],
-            Console.log,
+            output.log,
             {
                 discard: true,
             },

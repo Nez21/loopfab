@@ -50,3 +50,8 @@ export class RunState extends Context.Service<
         readonly list: Effect.Effect<readonly RunSummary[], RunStateError>
     }
 >()('@loopfab/contracts/RunState') {}
+
+export const runReferencePrefixes = (namespace: string) => ({
+    runs: `refs/loopfab/runs/${namespace}/`,
+    checkpoints: `refs/loopfab/checkpoints/${namespace}/`,
+})

@@ -3,19 +3,21 @@ import { resolve } from 'node:path'
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure, issueDigest } from '@loopfab/build'
 import type { BuildOutcome, FixedDirectory } from '@loopfab/build'
-import { RunState, Spec } from '@loopfab/contracts'
+import { RunState, Spec, reportSaved, withEventSource } from '@loopfab/contracts'
 import type { WorkItem } from '@loopfab/contracts'
 import type { ReviewOutcome } from '@loopfab/review'
 import type { Sandbox } from '@loopfab/sandbox'
 import type { SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Clock, Console, Effect, Layer, Option, Schema } from 'effect'
+import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { loadConfig, workflowsOf } from './config.ts'
 import { Refused } from './errors.ts'
+import { reportQuestions, runStage } from './lifecycle.ts'
+import { output } from './output.ts'
 import {
     authorOf,
     checkHost,
@@ -568,6 +570,10 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             )
             revision = Option.some(saved)
             record = next
+            yield* withEventSource(reportSaved(WORKFLOW_NAMESPACE, id, saved, status, Option.none()), {
+                workItem: id,
+                stage: WORKFLOW_NAMESPACE,
+            })
         }).pipe(Effect.mapError(stateFailure('save-workflow')), Effect.provide(state))
 
     const end = (value: WorkflowEnd, last: Option.Option<StepRun>, note?: string) =>
@@ -596,6 +602,8 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
 
         const current = record.steps.at(-1)!
         const definition = workflow.steps[current.step]!
+        const source = { workItem: id, stage: current.stage, step: current.step }
+        const answerCommand = `loopfab run ${request.workflow} ${request.issue} --answers <file>`
         const stageAnswers = isResumed ? answers : Option.none<string>()
         answers = Option.none()
 
@@ -604,12 +612,22 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             const commit = current.commit!
             const reply = yield* Option.match(stageAnswers, {
                 onSome: (text) => Effect.succeed(text),
-                onNone: () =>
-                    Option.match(ask, {
-                        onNone: () => Effect.succeed(''),
-                        onSome: (asking) =>
-                            asking([approvalQuestion(branch, commit)]).pipe(Effect.map((replies) => replies[0] ?? '')),
-                    }),
+                onNone: () => {
+                    const questions = [approvalQuestion(branch, commit)]
+
+                    return reportQuestions(source, questions, answerCommand).pipe(
+                        Effect.andThen(
+                            Option.match(ask, {
+                                onNone: () => Effect.succeed(''),
+                                onSome: (asking) =>
+                                    Effect.forEach(questionLines(questions), output.log, { discard: true }).pipe(
+                                        Effect.andThen(asking(questions)),
+                                        Effect.map((replies) => replies[0] ?? ''),
+                                    ),
+                            }),
+                        ),
+                    )
+                },
             })
             const decision = decide(reply)
 
@@ -657,7 +675,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                   Effect.map((outcome): StepRun => ({ step: current.step, stage: 'archive', outcome })),
               )
             : stageStep(definition)
-        const ran = yield* step.pipe(
+        const ran = yield* runStage(step, source, current.namespace, ({ outcome }) => outcome._tag).pipe(
             Effect.provide(makeOpenSpec()),
             Effect.map((success) => ({ _tag: 'ran', run: success }) as const),
             Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
@@ -677,15 +695,17 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         }
 
         if (run.stage === 'spec' && run.outcome._tag === 'questions') {
+            const { questions } = run.outcome
+            yield* reportQuestions(source, questions, answerCommand)
+
             if (Option.isSome(ask)) {
-                const { questions } = run.outcome
                 yield* Effect.forEach(
                     [
                         `questions from step ${current.step} of run ${id}:`,
                         ...planningLines(run.outcome.planning),
                         ...questionLines(questions),
                     ],
-                    (line) => Console.log(line),
+                    (line) => output.log(line),
                     { discard: true },
                 )
                 answers = Option.some(formatAnswers(questions, yield* ask.value(questions)))

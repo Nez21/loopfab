@@ -55,7 +55,7 @@ export const loadReview = Effect.fnUntraced(function* (id: string) {
 })
 
 export const makeReviewJournal = (id: string, revision: Option.Option<string>) => {
-    const save = makeRecordSaver(id, revision)
+    const save = makeRecordSaver(id, revision, 'review')
 
     return (status: RecordedReview['status'], progress: Progress) => {
         const writer = recordWriter()

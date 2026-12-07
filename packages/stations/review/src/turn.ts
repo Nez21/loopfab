@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import { fetchArgs, fromNode, fromSandbox, git } from '@loopfab/attempt'
+import { runAgentTurn, fetchArgs, fromNode, fromSandbox, git } from '@loopfab/attempt'
 import type { AttemptInput } from '@loopfab/attempt'
 import { Agent } from '@loopfab/contracts'
 import type { AgentErrorReason } from '@loopfab/contracts'
@@ -76,7 +77,7 @@ export const agentTurn = <Value extends Schema.Top & { readonly DecodingServices
                 })
                 .pipe(Effect.mapError(fromSandbox('check', 'create-review-vm')))
             const agent = Context.get(yield* Layer.build(input.bindAgent(vm)), Agent)
-            const ran = yield* Effect.result(agent.run(turn.prompt))
+            const ran = yield* runAgentTurn(agent, randomUUID(), turn.prompt)
 
             if (ran._tag === 'Failure') {
                 return ran.failure._tag === 'quota'

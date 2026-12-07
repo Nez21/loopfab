@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
+import { reportEvent, reportOperation, withEventSource } from '@loopfab/contracts'
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
@@ -58,22 +60,26 @@ export const runCheck = Effect.fnUntraced(function* (
                 .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
             yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
 
-            return yield* vm
-                .exec({
-                    cmd: 'sh',
-                    args: ['-c', check.command],
-                    cwd: WORK,
-                    timeoutMs: check.timeoutMs,
-                    maxOutputBytes: MAX_CHECK_OUTPUT_BYTES,
-                })
-                .pipe(
-                    Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
-                    Effect.catchTags({
-                        CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
-                            Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
-                        RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-check')(failure)),
-                    }),
-                )
+            return yield* reportCheck(
+                check.label,
+                vm
+                    .exec({
+                        cmd: 'sh',
+                        args: ['-c', check.command],
+                        cwd: WORK,
+                        timeoutMs: check.timeoutMs,
+                        maxOutputBytes: MAX_CHECK_OUTPUT_BYTES,
+                    })
+                    .pipe(
+                        Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
+                        Effect.catchTags({
+                            CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
+                                Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
+                            RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-check')(failure)),
+                        }),
+                    ),
+                randomUUID(),
+            )
         }),
     )
 })
@@ -101,6 +107,8 @@ export const publishTree = Effect.fnUntraced(function* (
     })
 
     if (update.code === 0) {
+        yield* reportEvent({ type: 'published', data: { branch, commit } })
+
         return { _tag: 'published', branch, commit } as const
     }
 
@@ -124,3 +132,17 @@ export const publishTree = Effect.fnUntraced(function* (
         detail: update.stderr.toString('utf8'),
     })
 })
+
+export const reportCheck = <E, R>(name: string, check: Effect.Effect<CheckResult, E, R>, vm: string) =>
+    withEventSource(
+        reportOperation(
+            check,
+            { type: 'check.started', data: { name } },
+            (result) => ({ type: 'check.ended', data: { name, ...result } }),
+            (result) =>
+                result._tag === 'timed-out'
+                    ? { outcome: 'timed-out' }
+                    : { outcome: result.exitCode === 0 ? 'succeeded' : 'failed', exitCode: result.exitCode },
+        ),
+        { vm },
+    )

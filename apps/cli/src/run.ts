@@ -6,6 +6,7 @@ import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
+import { runStage } from './lifecycle.ts'
 import { preflight } from './preflight.ts'
 import type { RunRequest } from './request.ts'
 import { buildSettings } from './settings.ts'
@@ -19,13 +20,18 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
     const settings = yield* buildSettings(request, prepared.config)
     const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab: ${prepared.workItem.id}`)
 
-    const result: RunResult = yield* build({
-        ...attempt,
-        check: settings.check,
-        maxRepairs: settings.maxRepairs,
-        fixed: prepared.fixed,
-        revision: false,
-    }).pipe(
+    const result: RunResult = yield* runStage(
+        build({
+            ...attempt,
+            check: settings.check,
+            maxRepairs: settings.maxRepairs,
+            fixed: prepared.fixed,
+            revision: false,
+        }),
+        { workItem: prepared.workItem.id, stage: 'build', step: 'build' },
+        undefined,
+        (outcome) => outcome._tag,
+    ).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
         Effect.provide(makeGitRunState(prepared.repository, 'build')),

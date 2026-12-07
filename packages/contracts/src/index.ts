@@ -1,11 +1,12 @@
 export { Agent, AgentError, AgentErrorReason, Quota } from './agent.ts'
-export type { AgentSession } from './agent.ts'
+export type { AgentSession, TranscriptItem, TranscriptSink } from './agent.ts'
 export {
     RunConflict,
     RunState,
     RunStateError,
     RunStatus,
     isRunFilePath,
+    runReferencePrefixes,
     type RunSnapshot,
     type RunSummary,
     type StoredRun,
@@ -21,3 +22,5 @@ export type {
     SpecReviewAssignment,
     SpecReviewStage,
 } from './spec.ts'
+export { EventReporter, RunNamespace, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
+export type { EventSource, RunEvent } from './events.ts'

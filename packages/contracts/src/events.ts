@@ -1,0 +1,142 @@
+import { Cause, Context, Effect, Option } from 'effect'
+
+import type { AgentErrorReason, TranscriptItem } from './agent.ts'
+import type { RunStatus } from './run-state.ts'
+import { runReferencePrefixes } from './run-state.ts'
+
+export interface EventSource {
+    readonly workItem?: string
+    readonly stage?: string
+    readonly step?: string
+    readonly vm?: string
+    readonly turn?: string
+}
+
+interface EventResult {
+    readonly outcome: string
+    readonly reason?: AgentErrorReason
+    readonly exitCode?: number
+}
+
+interface Question {
+    readonly question: string
+    readonly context?: string
+    readonly options?: readonly string[]
+}
+
+interface ReviewPreview {
+    readonly base: string
+    readonly head: string
+    readonly rules: readonly string[]
+    readonly files: readonly {
+        readonly _tag: 'reviewed' | 'skipped'
+        readonly file: { readonly path: string }
+        readonly rules?: readonly string[]
+        readonly reason?: string
+    }[]
+    readonly groups: readonly {
+        readonly files: readonly string[]
+        readonly lines: number
+        readonly rules: readonly string[]
+    }[]
+}
+
+type LifecycleEvent =
+    | { readonly type: 'stage.started' | 'turn.started'; readonly data: Record<string, never> }
+    | { readonly type: 'stage.ended' | 'turn.ended'; readonly data: EventResult }
+    | { readonly type: 'check.started' | 'review.group.started'; readonly data: { readonly name: string } }
+    | {
+          readonly type: 'check.ended' | 'review.group.ended'
+          readonly data: EventResult & { readonly name: string }
+      }
+    | {
+          readonly type: 'question.asked'
+          readonly data: {
+              readonly questions: readonly (Question & { readonly number: number })[]
+              readonly rerun?: string
+          }
+      }
+    | {
+          readonly type: 'run.state.saved'
+          readonly data: {
+              readonly ref: string
+              readonly revision: string
+              readonly status: RunStatus
+              readonly checkpointRef?: string
+              readonly checkpointCommit?: string
+          }
+      }
+    | { readonly type: 'published'; readonly data: { readonly branch: string; readonly commit: string } }
+    | {
+          readonly type: 'command.ended'
+          readonly data: EventResult & { readonly exitCode: number; readonly preview?: ReviewPreview }
+      }
+
+export type RunEvent = TranscriptItem | LifecycleEvent
+
+export const EventReporter = Context.Reference<(source: EventSource, event: RunEvent) => Effect.Effect<void>>(
+    '@loopfab/contracts/EventReporter',
+    { defaultValue: () => () => Effect.void },
+)
+
+const RunEventSource = Context.Reference<EventSource>('@loopfab/contracts/EventSource', {
+    defaultValue: () => ({}),
+})
+
+export const reportEvent = (event: RunEvent) =>
+    Effect.flatMap(EventReporter, (report) => Effect.flatMap(RunEventSource, (source) => report(source, event)))
+
+export const withEventSource = <A, E, R>(effect: Effect.Effect<A, E, R>, source: EventSource) =>
+    Effect.flatMap(RunEventSource, (parent) =>
+        effect.pipe(Effect.provideService(RunEventSource, { ...parent, ...source })),
+    )
+
+export const reportOperation = <A, E, R>(
+    operation: Effect.Effect<A, E, R>,
+    start: Extract<RunEvent, { readonly type: `${string}.started` }>,
+    ended: (result: EventResult) => RunEvent,
+    result: (value: A) => EventResult,
+) =>
+    Effect.uninterruptibleMask((restore) =>
+        restore(reportEvent(start)).pipe(
+            Effect.andThen(
+                restore(operation).pipe(
+                    Effect.onExit((exit) =>
+                        reportEvent(
+                            ended(
+                                exit._tag === 'Success'
+                                    ? result(exit.value)
+                                    : { outcome: Cause.hasInterruptsOnly(exit.cause) ? 'interrupted' : 'failed' },
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+export const RunNamespace = Context.Reference<Option.Option<string>>('@loopfab/contracts/RunNamespace', {
+    defaultValue: Option.none,
+})
+
+export const reportSaved = Effect.fnUntraced(function* (
+    namespace: string,
+    id: string,
+    revision: string,
+    status: RunStatus,
+    checkpoint: Option.Option<string>,
+) {
+    const { runs, checkpoints } = runReferencePrefixes(namespace)
+    yield* reportEvent({
+        type: 'run.state.saved',
+        data: {
+            ref: runs + id,
+            revision,
+            status,
+            ...(Option.isSome(checkpoint) && {
+                checkpointRef: checkpoints + id,
+                checkpointCommit: checkpoint.value,
+            }),
+        },
+    })
+})
