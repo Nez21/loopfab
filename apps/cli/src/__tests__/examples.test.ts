@@ -1,0 +1,41 @@
+import { readFileSync } from 'node:fs'
+
+import { describe, expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+
+import { decodeConfig, workflowsOf } from '../config.ts'
+import { DEFAULTS } from '../settings.ts'
+import { DEFAULT_MAX_STEPS } from '../workflow.ts'
+
+const example = (path: string) => readFileSync(new URL(`../../../../examples/${path}`, import.meta.url), 'utf8')
+
+describe('configuration examples', () => {
+    it.effect('decodes the minimal example', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig(example('minimal/.loopfab/config.yaml'))
+
+            expect(config.build?.check?.command).toBe('npm test')
+        }),
+    )
+
+    it.effect('decodes the full example with the documented defaults', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig(example('full/.loopfab/config.yaml'))
+
+            expect(config.agent?.timeoutSeconds).toBe(DEFAULTS.agentTimeoutSeconds)
+            expect(config.build?.check?.timeoutSeconds).toBe(DEFAULTS.buildCheckTimeoutSeconds)
+            expect(config.build?.maxRepairs).toBe(DEFAULTS.maxRepairs)
+            expect(config.spec?.check?.timeoutSeconds).toBe(DEFAULTS.specCheckTimeoutSeconds)
+            expect(config.spec?.maxRepairs).toBe(DEFAULTS.maxRepairs)
+            expect(config.spec?.maxQuestionRounds).toBe(DEFAULTS.maxQuestionRounds)
+            expect(config.review?.maxFileLines).toBe(1500)
+            expect(config.review?.rounds).toBe(DEFAULTS.reviewRounds)
+            expect(config.workflows?.['reviewed']?.maxSteps).toBe(DEFAULT_MAX_STEPS)
+            expect(Object.keys(workflowsOf(config)).toSorted((left, right) => left.localeCompare(right))).toEqual([
+                'feature',
+                'fix',
+                'reviewed',
+            ])
+        }),
+    )
+})

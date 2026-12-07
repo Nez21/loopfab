@@ -1,0 +1,12 @@
+# The smallest useful config: the model, the agent image and the build check.
+# Everything else falls back to the built-in defaults described in
+# ../../full/.loopfab/config.yaml.
+version: 1
+
+agent:
+  model: gpt-6.2-sol
+  image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+build:
+  check:
+    command: npm test

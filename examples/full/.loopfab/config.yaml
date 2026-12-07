@@ -1,0 +1,193 @@
+# .loopfab/config.yaml — every key loopfab reads, with its default.
+#
+# Where it is read from
+#   loopfab reads this file from the run's base commit, never from the
+#   worktree: HEAD when a run starts, and the recorded base when a paused or
+#   interrupted run continues. Uncommitted edits have no effect, and the agent
+#   can't change it: a build that adds, edits or deletes anything under
+#   .loopfab/ ends as `gate-changed`.
+#
+# How a setting is resolved
+#   1. the command-line flag
+#   2. its environment variable, where it has one
+#   3. this file
+#   4. the built-in default
+#
+# Validation
+#   The file is strict: YAML anchors and aliases, duplicate keys, more than one
+#   document, unknown keys and wrong types all refuse the run with exit code 2
+#   and name the offending key. The file may be at most 64 KiB. Every key
+#   except `version` is optional.
+#
+# Not configurable here
+#   The API key (OPENAI_API_KEY), the base URL (--base-url or OPENAI_BASE_URL,
+#   default https://api.openai.com/v1) and the guest DNS settings (--dns,
+#   --dns-allow-private) are host settings, so they only come from flags or
+#   the environment.
+
+# Required. The format version; only 1 exists.
+version: 1
+
+# Settings shared by every stage that runs an agent (spec, build, review).
+agent:
+  # Model name sent to the Responses API.
+  # Flag --model, env LOOPFAB_MODEL. No default: a run without a model is
+  # refused.
+  model: gpt-6.2-sol
+
+  # Agent image, pinned by digest. images/agent-codex/build.sh prints the
+  # reference after loading the image into microsandbox.
+  # Flag --agent-image, env LOOPFAB_AGENT_IMAGE. No default: a run without an
+  # image is refused.
+  image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+  # Seconds one agent turn may take before it ends as an agent error with the
+  # reason `timeout`. Positive integer.
+  # Flag --agent-timeout. Default 1800.
+  timeoutSeconds: 1800
+
+# `loopfab build`, and build steps of `loopfab run`.
+build:
+  check:
+    # Shell command that decides whether a build passes. It runs in a fresh
+    # VM with no network and no secrets, on the candidate tree plus the
+    # trusted check inputs (manifests, lockfiles, workspace config and
+    # existing tests are protected). Exit code 0 passes.
+    # Flag --check. No default: a build without a check is refused.
+    command: npm test
+
+    # Seconds the check may run before it counts as failed.
+    # Flag --check-timeout. Default 600.
+    timeoutSeconds: 600
+
+    # Image for the check VM, pinned by digest. Use it when the check needs
+    # tools the agent image lacks.
+    # Flag --check-image. Default: agent.image.
+    image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+  # Repair turns allowed after a failed check. Each repair continues the same
+  # agent session with the check output. 0 disables repairs.
+  # Flag --max-repairs. Default 2.
+  maxRepairs: 2
+
+# `loopfab spec`, and spec steps of `loopfab run`.
+spec:
+  check:
+    # Seconds the spec framework's validation may run (for OpenSpec,
+    # `openspec validate --strict` and `openspec status`). The command
+    # itself comes from the spec adapter and isn't configurable.
+    # Flag --check-timeout. Default 300.
+    timeoutSeconds: 300
+
+    # Image for the spec check VM, pinned by digest.
+    # Flag --check-image. Default: agent.image.
+    image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+  # Repair turns allowed after the spec check or the final review fails.
+  # Flag --max-repairs. Default 2.
+  maxRepairs: 2
+
+  # Rounds of questions the agent may ask before it must record assumptions
+  # instead. On a terminal loopfab asks you directly; otherwise the run pauses
+  # with exit code 5 and you answer with --answers <file>. 0 forbids questions.
+  # Flag --max-question-rounds. Default 3.
+  maxQuestionRounds: 3
+
+# `loopfab review <id>`.
+review:
+  # Path globs (Node path.matchesGlob) that are reviewed even when `exclude`
+  # or the built-in lockfile list would skip them. They can't admit deleted,
+  # binary or secret files (.env, *.pem, *.key, id_rsa*, ...). Note that `**`
+  # does not descend into dot-directories: write `.github/**` explicitly.
+  # No flag. Default: none.
+  include:
+    - "package-lock.json"
+
+  # Path globs that are not reviewed.
+  # No flag. Default: none.
+  exclude:
+    - "dist/**"
+    - "**/*.generated.ts"
+    - "docs/**"
+
+  # Files with more changed lines than this are skipped as `too-large`.
+  # Positive integer. At most 200 files are reviewed per run.
+  # No flag. Default 1500.
+  maxFileLines: 1500
+
+  # Independent review turns per file group. Each round is a fresh turn that
+  # sees the findings confirmed so far; a round that adds nothing ends the
+  # group early. Positive integer.
+  # Flag --rounds. Default 2.
+  rounds: 2
+  # Review rules aren't configured here: each Markdown file under
+  # .loopfab/review/rules/ is one rule. See review/rules/errors.md.
+
+# `loopfab run <workflow> <issue.md>`.
+#
+# Two workflows are built in. Writing a workflow with the same name here
+# replaces the built-in one.
+#
+#   feature: spec -> build -> archive. A build whose check fails goes back to a
+#            `revise` spec step with the failure as feedback, then builds again.
+#   fix:     build -> archive (archive is skipped when there is no spec change).
+#
+# Each workflow has:
+#   start     the first step. It can't be an approval gate or an archive step.
+#   maxSteps  spec and build steps allowed per run (gates and archive steps
+#             don't count). When it runs out the workflow ends as
+#             `budget-exhausted`. Positive integer, default 6.
+#   steps     named steps. Names use lowercase letters, digits and single
+#             hyphens, and can't be `done` or `stop`.
+#
+# A step is exactly one of:
+#   stage: spec | build    run that stage. `feedback: true` (spec only) makes
+#                          the spec step revise the latest published spec with
+#                          the previous step's outcome and output.
+#   gate: approval         wait for a person to approve the latest published
+#                          commit. A terminal asks; otherwise the run pauses
+#                          with exit code 6 and you rerun with --answers <file>
+#                          holding `yes` or the reasons to reject. A rejection
+#                          becomes feedback for the next step.
+#   tool: archive          archive the built spec change on the build branch,
+#                          offline, with no agent.
+#
+# `on` maps an outcome of the step to the next step, `done` or `stop`. An
+# outcome with no route stops the workflow. `quota` and `questions` always
+# pause the run and can't be routed. Outcomes per kind:
+#   spec:     published, no-changes, invalid-candidate, agent-error,
+#             check-failed, review-failed, branch-conflict, planning-failed
+#   build:    published, no-changes, invalid-candidate, agent-error,
+#             gate-changed, check-failed, branch-conflict
+#   approval: approved, rejected
+#   archive:  archived, skipped, archive-failed, invalid-candidate,
+#             branch-conflict
+workflows:
+  # A feature workflow where a person approves the spec before it is built.
+  reviewed:
+    start: spec
+    maxSteps: 6
+    steps:
+      spec:
+        stage: spec
+        on:
+          published: approve
+      approve:
+        gate: approval
+        on:
+          approved: build
+          rejected: revise
+      revise:
+        stage: spec
+        feedback: true
+        on:
+          published: approve
+      build:
+        stage: build
+        on:
+          published: archive
+          check-failed: stop
+      archive:
+        tool: archive
+        on:
+          archived: done

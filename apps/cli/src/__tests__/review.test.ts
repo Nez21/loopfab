@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { describe, expect, it } from '@effect/vitest'
 import { StageFailure, runBuild } from '@loopfab/build'
 import { Quota } from '@loopfab/contracts'
@@ -27,6 +29,8 @@ const sandbox = makeSandboxFake({
 const quota: Build = (input) => runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) })
 
 const BRANCH = 'loopfab/build/fix-widget'
+
+const example = (path: string) => readFileSync(new URL(`../../../../examples/full/${path}`, import.meta.url), 'utf8')
 
 const recordedFixture = (context: TestContext, baseFiles: Readonly<Record<string, string>> = {}) =>
     Effect.gen(function* () {
@@ -61,6 +65,28 @@ const recordedFixture = (context: TestContext, baseFiles: Readonly<Record<string
     })
 
 describe('loopfab review --preview', () => {
+    it.effect('applies the review settings and rule of the full example', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, {
+                '.loopfab/config.yaml': example('.loopfab/config.yaml'),
+                '.loopfab/review/rules/errors.md': example('.loopfab/review/rules/errors.md'),
+            })
+            publish({
+                'src/app.ts': 'one\n',
+                'src/__tests__/app.test.ts': 'test\n',
+                'dist/app.js': 'built\n',
+                'package-lock.json': '{}\n',
+            })
+
+            const lines = yield* previewReview(repository, 'fix-widget')
+
+            expect(lines).toContain('  review src/app.ts: 1 changed line(s), rules: errors')
+            expect(lines).toContain('  review src/__tests__/app.test.ts: 1 changed line(s), rules: none')
+            expect(lines).toContain('  review package-lock.json: 1 changed line(s), rules: none')
+            expect(lines).toContain('  skip   dist/app.js: excluded')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('prints the plan of the recorded base against the build branch', (context) =>
         Effect.gen(function* () {
             const { repository, base, publish } = yield* recordedFixture(context, {
