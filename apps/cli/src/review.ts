@@ -21,11 +21,9 @@ const selectionOf = (config: RepositoryConfig): SelectionSettings => ({
 
 const listOf = (items: readonly string[]) => (items.length === 0 ? 'none' : items.join(', '))
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
-
 const skipReason = (decision: Extract<FileDecision, { _tag: 'skipped' }>, maxFileLines: number) =>
     decision.reason === 'too-large'
-        ? `too-large (${plural(decision.file.lines, 'changed line')}, limit ${maxFileLines})`
+        ? `too-large (${decision.file.lines} changed line(s), limit ${maxFileLines})`
         : decision.reason
 
 const describeFile = (decision: FileDecision, maxFileLines: number) => {
@@ -33,7 +31,7 @@ const describeFile = (decision: FileDecision, maxFileLines: number) => {
     const renamed = file.previousPath === undefined ? '' : ` (renamed from ${file.previousPath})`
 
     return decision._tag === 'reviewed'
-        ? `  review ${file.path}${renamed}: ${plural(file.lines, 'changed line')}, rules: ${listOf(decision.rules)}`
+        ? `  review ${file.path}${renamed}: ${file.lines} changed line(s), rules: ${listOf(decision.rules)}`
         : `  skip   ${file.path}${renamed}: ${skipReason(decision, maxFileLines)}`
 }
 
@@ -49,7 +47,7 @@ const planLines = (id: string, plan: ReviewPlan, maxFileLines: number): string[]
         ...plan.files.map((decision) => describeFile(decision, maxFileLines)),
         `groups: ${plan.groups.length}`,
         ...plan.groups.flatMap((group, index) => [
-            `  group ${index + 1}: ${plural(group.files.length, 'file')}, ${plural(group.lines, 'changed line')}, rules: ${listOf(group.rules)}`,
+            `  group ${index + 1}: ${group.files.length} file(s), ${group.lines} changed line(s), rules: ${listOf(group.rules)}`,
             ...group.files.map((path) => `    ${path}`),
         ]),
     ]

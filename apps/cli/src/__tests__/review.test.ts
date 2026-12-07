@@ -77,10 +77,10 @@ describe('loopfab review --preview', () => {
                 'rules: errors',
                 'files: 1 reviewed, 2 skipped',
                 '  skip   .env: secret',
-                '  review src/app.ts: 2 changed lines, rules: errors',
+                '  review src/app.ts: 2 changed line(s), rules: errors',
                 '  skip   src/generated/api.ts: excluded',
                 'groups: 1',
-                '  group 1: 1 file, 2 changed lines, rules: errors',
+                '  group 1: 1 file(s), 2 changed line(s), rules: errors',
                 '    src/app.ts',
             ])
         }).pipe(Effect.provide(sandbox)),
@@ -97,10 +97,10 @@ describe('loopfab review --preview', () => {
 
             expect(lines.slice(4)).toEqual([
                 'files: 1 reviewed, 1 skipped',
-                '  skip   src/big.ts: too-large (3 changed lines, limit 2)',
-                '  review src/one.ts: 1 changed line, rules: none',
+                '  skip   src/big.ts: too-large (3 changed line(s), limit 2)',
+                '  review src/one.ts: 1 changed line(s), rules: none',
                 'groups: 1',
-                '  group 1: 1 file, 1 changed line, rules: none',
+                '  group 1: 1 file(s), 1 changed line(s), rules: none',
                 '    src/one.ts',
             ])
         }).pipe(Effect.provide(sandbox)),
