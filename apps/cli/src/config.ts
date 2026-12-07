@@ -19,17 +19,6 @@ const AgentConfig = Schema.Struct({
     timeoutSeconds: Schema.optionalKey(Seconds),
 })
 
-const BuildConfig = Schema.Struct({
-    check: Schema.optionalKey(
-        Schema.Struct({
-            command: Schema.optionalKey(Text),
-            timeoutSeconds: Schema.optionalKey(Seconds),
-            image: Schema.optionalKey(Text),
-        }),
-    ),
-    maxRepairs: Schema.optionalKey(Count),
-})
-
 const SpecConfig = Schema.Struct({
     check: Schema.optionalKey(
         Schema.Struct({
@@ -39,6 +28,17 @@ const SpecConfig = Schema.Struct({
     ),
     maxRepairs: Schema.optionalKey(Count),
     maxQuestionRounds: Schema.optionalKey(Count),
+})
+
+const BuildConfig = Schema.Struct({
+    check: Schema.optionalKey(
+        Schema.Struct({
+            command: Schema.optionalKey(Text),
+            timeoutSeconds: Schema.optionalKey(Seconds),
+            image: Schema.optionalKey(Text),
+        }),
+    ),
+    maxRepairs: Schema.optionalKey(Count),
 })
 
 const ReviewConfig = Schema.Struct({
@@ -51,8 +51,8 @@ const ReviewConfig = Schema.Struct({
 export const RepositoryConfig = Schema.Struct({
     version: Schema.Literal(1),
     agent: Schema.optionalKey(AgentConfig),
-    build: Schema.optionalKey(BuildConfig),
     spec: Schema.optionalKey(SpecConfig),
+    build: Schema.optionalKey(BuildConfig),
     review: Schema.optionalKey(ReviewConfig),
     workflows: Schema.optionalKey(Workflows),
 })

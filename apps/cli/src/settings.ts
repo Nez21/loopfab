@@ -6,8 +6,8 @@ import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest } from './req
 
 export const DEFAULTS = {
     agentTimeoutSeconds: 1800,
-    buildCheckTimeoutSeconds: 600,
     specCheckTimeoutSeconds: 300,
+    buildCheckTimeoutSeconds: 600,
     maxRepairs: 2,
     maxQuestionRounds: 3,
     reviewRounds: 2,
@@ -74,6 +74,18 @@ const agentSettings = Effect.fnUntraced(function* (
     } satisfies AgentSettings
 })
 
+export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, config: RepositoryConfig) {
+    const spec = config.spec
+
+    return {
+        agent: yield* agentSettings(request, config, spec?.check?.image),
+        checkTimeoutMs:
+            resolve(request.checkTimeoutSeconds, spec?.check?.timeoutSeconds, DEFAULTS.specCheckTimeoutSeconds) * 1000,
+        maxRepairs: resolve(request.maxRepairs, spec?.maxRepairs, DEFAULTS.maxRepairs),
+        maxQuestionRounds: resolve(request.maxQuestionRounds, spec?.maxQuestionRounds, DEFAULTS.maxQuestionRounds),
+    } satisfies SpecSettings
+})
+
 export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, config: RepositoryConfig) {
     const check = config.build?.check
 
@@ -89,18 +101,6 @@ export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, c
         },
         maxRepairs: resolve(request.maxRepairs, config.build?.maxRepairs, DEFAULTS.maxRepairs),
     } satisfies BuildSettings
-})
-
-export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, config: RepositoryConfig) {
-    const spec = config.spec
-
-    return {
-        agent: yield* agentSettings(request, config, spec?.check?.image),
-        checkTimeoutMs:
-            resolve(request.checkTimeoutSeconds, spec?.check?.timeoutSeconds, DEFAULTS.specCheckTimeoutSeconds) * 1000,
-        maxRepairs: resolve(request.maxRepairs, spec?.maxRepairs, DEFAULTS.maxRepairs),
-        maxQuestionRounds: resolve(request.maxQuestionRounds, spec?.maxQuestionRounds, DEFAULTS.maxQuestionRounds),
-    } satisfies SpecSettings
 })
 
 export const reviewSettings = Effect.fnUntraced(function* (request: ReviewRequest, config: RepositoryConfig) {

@@ -7,7 +7,7 @@ import { Effect, Option } from 'effect'
 
 import { describeOutcome, describeSpecOutcome, findingLines, planningLines, questionLines } from './summary.ts'
 
-export type StageName = 'build' | 'spec'
+export type StageName = 'spec' | 'build'
 
 export interface Recorded {
     readonly status: RunStatus
@@ -163,4 +163,4 @@ const specStage: Stage = {
         ),
 }
 
-export const STAGES = { build: buildStage, spec: specStage } as const
+export const STAGES = { spec: specStage, build: buildStage } as const

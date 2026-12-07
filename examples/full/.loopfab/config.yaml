@@ -46,6 +46,29 @@ agent:
   # Flag --agent-timeout. Default 1800.
   timeoutSeconds: 1800
 
+# `loopfab spec`, and spec steps of `loopfab run`.
+spec:
+  check:
+    # Seconds the spec framework's validation may run (for OpenSpec,
+    # `openspec validate --strict` and `openspec status`). The command
+    # itself comes from the spec adapter and isn't configurable.
+    # Flag --check-timeout. Default 300.
+    timeoutSeconds: 300
+
+    # Image for the spec check VM, pinned by digest.
+    # Flag --check-image. Default: agent.image.
+    image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+  # Repair turns allowed after the spec check or the final review fails.
+  # Flag --max-repairs. Default 2.
+  maxRepairs: 2
+
+  # Rounds of questions the agent may ask before it must record assumptions
+  # instead. On a terminal loopfab asks you directly; otherwise the run pauses
+  # with exit code 5 and you answer with --answers <file>. 0 forbids questions.
+  # Flag --max-question-rounds. Default 3.
+  maxQuestionRounds: 3
+
 # `loopfab build`, and build steps of `loopfab run`.
 build:
   check:
@@ -69,29 +92,6 @@ build:
   # agent session with the check output. 0 disables repairs.
   # Flag --max-repairs. Default 2.
   maxRepairs: 2
-
-# `loopfab spec`, and spec steps of `loopfab run`.
-spec:
-  check:
-    # Seconds the spec framework's validation may run (for OpenSpec,
-    # `openspec validate --strict` and `openspec status`). The command
-    # itself comes from the spec adapter and isn't configurable.
-    # Flag --check-timeout. Default 300.
-    timeoutSeconds: 300
-
-    # Image for the spec check VM, pinned by digest.
-    # Flag --check-image. Default: agent.image.
-    image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
-
-  # Repair turns allowed after the spec check or the final review fails.
-  # Flag --max-repairs. Default 2.
-  maxRepairs: 2
-
-  # Rounds of questions the agent may ask before it must record assumptions
-  # instead. On a terminal loopfab asks you directly; otherwise the run pauses
-  # with exit code 5 and you answer with --answers <file>. 0 forbids questions.
-  # Flag --max-question-rounds. Default 3.
-  maxQuestionRounds: 3
 
 # `loopfab review <id>`.
 review:

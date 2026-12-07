@@ -14,10 +14,10 @@ import { makeCli } from './command.ts'
 const interactive = process.stdin.isTTY && process.stdout.isTTY
 
 makeCli({
-    build: runBuild,
     spec: runSpec,
-    archive: runArchive,
+    build: runBuild,
     review: runReview,
+    archive: runArchive,
     ask: interactive ? Option.some(askInTerminal) : Option.none(),
 }).pipe(
     Command.run({ version: '0.0.0' }),

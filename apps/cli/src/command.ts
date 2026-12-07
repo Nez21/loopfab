@@ -33,10 +33,10 @@ import { runWorkflow } from './workflow-run.ts'
 import type { Archive, WorkflowResult } from './workflow-run.ts'
 
 export interface Stations {
-    readonly build: Build
     readonly spec: SpecStation
-    readonly archive: Archive
+    readonly build: Build
     readonly review: Review
+    readonly archive: Archive
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
 
@@ -197,43 +197,6 @@ const stepDetails = (result: WorkflowResult, command: string): string[] => {
 }
 
 export const makeCli = (stations: Stations) => {
-    const build = Command.make(
-        'build',
-        {
-            ...agentFlags,
-            check: Flag.String('check').pipe(
-                Flag.withDescription('Shell command that checks the candidate'),
-                Flag.optional,
-            ),
-            checkTimeout: seconds('check-timeout', 'Check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
-            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', DEFAULTS.maxRepairs),
-        },
-        Effect.fn(function* (flags) {
-            const ran = yield* runIssue(
-                {
-                    ...(yield* agentRequest(flags)),
-                    check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
-                    maxRepairs: flags.maxRepairs,
-                },
-                stations.build,
-            ).pipe(Effect.catchTag('Refused', endRefused))
-
-            const rerun = `rerun \`loopfab build ${flags.issue}\` to continue`
-
-            if (ran.result._tag === 'failed') {
-                yield* printAll(Console.error, [...failureDetails('build', ran.result.failure), rerun])
-            } else {
-                yield* Console.log(summary(ran.result))
-
-                if (ran.result.outcome._tag === 'quota') {
-                    yield* Console.log(`paused: ${rerun}`)
-                }
-            }
-
-            return yield* finish(ran.id, exitCode(ran.result))
-        }),
-    ).pipe(Command.withDescription('Run or continue the build for an issue file'))
-
     const spec = Command.make(
         'spec',
         {
@@ -325,6 +288,43 @@ export const makeCli = (stations: Stations) => {
             return yield* finish(ran.id, exitCode(result))
         }),
     ).pipe(Command.withDescription('Draft or continue the spec for an issue file'))
+
+    const build = Command.make(
+        'build',
+        {
+            ...agentFlags,
+            check: Flag.String('check').pipe(
+                Flag.withDescription('Shell command that checks the candidate'),
+                Flag.optional,
+            ),
+            checkTimeout: seconds('check-timeout', 'Check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
+            maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', DEFAULTS.maxRepairs),
+        },
+        Effect.fn(function* (flags) {
+            const ran = yield* runIssue(
+                {
+                    ...(yield* agentRequest(flags)),
+                    check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
+                    maxRepairs: flags.maxRepairs,
+                },
+                stations.build,
+            ).pipe(Effect.catchTag('Refused', endRefused))
+
+            const rerun = `rerun \`loopfab build ${flags.issue}\` to continue`
+
+            if (ran.result._tag === 'failed') {
+                yield* printAll(Console.error, [...failureDetails('build', ran.result.failure), rerun])
+            } else {
+                yield* Console.log(summary(ran.result))
+
+                if (ran.result.outcome._tag === 'quota') {
+                    yield* Console.log(`paused: ${rerun}`)
+                }
+            }
+
+            return yield* finish(ran.id, exitCode(ran.result))
+        }),
+    ).pipe(Command.withDescription('Run or continue the build for an issue file'))
 
     const run = Command.make(
         'run',
@@ -484,5 +484,5 @@ export const makeCli = (stations: Stations) => {
         }),
     ).pipe(Command.withDescription('Review the code of a published build, or preview the review plan'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run, build, spec, review, status]))
+    return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, status]))
 }

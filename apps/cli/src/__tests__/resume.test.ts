@@ -139,18 +139,10 @@ describe('showStatus', () => {
             expect(git('rev-parse', reference)).toBe(revision)
 
             expect(yield* showStatus(repository, Option.none())).toEqual([
-                'build\tfix-widget\tpaused\tquota',
                 'spec\tfix-widget\tpaused\tquota',
+                'build\tfix-widget\tpaused\tquota',
             ])
             expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
-                'run: fix-widget',
-                'stage: build',
-                'status: paused',
-                `base: ${base}`,
-                'checkpoint: none',
-                'outcome: quota',
-                'history: git log refs/loopfab/runs/build/fix-widget',
-                '',
                 'run: fix-widget',
                 'stage: spec',
                 'status: paused',
@@ -159,6 +151,14 @@ describe('showStatus', () => {
                 'outcome: quota',
                 'final review: not requested',
                 'history: git log refs/loopfab/runs/spec/fix-widget',
+                '',
+                'run: fix-widget',
+                'stage: build',
+                'status: paused',
+                `base: ${base}`,
+                'checkpoint: none',
+                'outcome: quota',
+                'history: git log refs/loopfab/runs/build/fix-widget',
             ])
         }).pipe(Effect.provide(sandbox)),
     )
