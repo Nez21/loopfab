@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git procps ripgrep wget \
