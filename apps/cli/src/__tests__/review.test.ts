@@ -80,8 +80,28 @@ describe('loopfab review --preview', () => {
                 '  review src/app.ts: 2 changed lines, rules: errors',
                 '  skip   src/generated/api.ts: excluded',
                 'groups: 1',
-                '  group 1: 1 files, 2 changed lines, rules: errors',
+                '  group 1: 1 file, 2 changed lines, rules: errors',
                 '    src/app.ts',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('names the limit of a file too large to review', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, {
+                '.loopfab/config.yaml': 'version: 1\nreview:\n  maxFileLines: 2\n',
+            })
+            publish({ 'src/big.ts': 'one\ntwo\nthree\n', 'src/one.ts': 'one\n' })
+
+            const lines = yield* previewReview(repository, 'fix-widget')
+
+            expect(lines.slice(4)).toEqual([
+                'files: 1 reviewed, 1 skipped',
+                '  skip   src/big.ts: too-large (3 changed lines, limit 2)',
+                '  review src/one.ts: 1 changed line, rules: none',
+                'groups: 1',
+                '  group 1: 1 file, 1 changed line, rules: none',
+                '    src/one.ts',
             ])
         }).pipe(Effect.provide(sandbox)),
     )

@@ -21,16 +21,23 @@ const selectionOf = (config: RepositoryConfig): SelectionSettings => ({
 
 const listOf = (items: readonly string[]) => (items.length === 0 ? 'none' : items.join(', '))
 
-const describeFile = (decision: FileDecision) => {
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+const skipReason = (decision: Extract<FileDecision, { _tag: 'skipped' }>, maxFileLines: number) =>
+    decision.reason === 'too-large'
+        ? `too-large (${plural(decision.file.lines, 'changed line')}, limit ${maxFileLines})`
+        : decision.reason
+
+const describeFile = (decision: FileDecision, maxFileLines: number) => {
     const { file } = decision
     const renamed = file.previousPath === undefined ? '' : ` (renamed from ${file.previousPath})`
 
     return decision._tag === 'reviewed'
-        ? `  review ${file.path}${renamed}: ${file.lines} changed lines, rules: ${listOf(decision.rules)}`
-        : `  skip   ${file.path}${renamed}: ${decision.reason}`
+        ? `  review ${file.path}${renamed}: ${plural(file.lines, 'changed line')}, rules: ${listOf(decision.rules)}`
+        : `  skip   ${file.path}${renamed}: ${skipReason(decision, maxFileLines)}`
 }
 
-const planLines = (id: string, plan: ReviewPlan): string[] => {
+const planLines = (id: string, plan: ReviewPlan, maxFileLines: number): string[] => {
     const reviewed = plan.files.filter((decision) => decision._tag === 'reviewed').length
 
     return [
@@ -39,10 +46,10 @@ const planLines = (id: string, plan: ReviewPlan): string[] => {
         `head: ${plan.head}`,
         `rules: ${listOf(plan.rules.map((rule) => rule.id))}`,
         `files: ${reviewed} reviewed, ${plan.files.length - reviewed} skipped`,
-        ...plan.files.map(describeFile),
+        ...plan.files.map((decision) => describeFile(decision, maxFileLines)),
         `groups: ${plan.groups.length}`,
         ...plan.groups.flatMap((group, index) => [
-            `  group ${index + 1}: ${group.files.length} files, ${group.lines} changed lines, rules: ${listOf(group.rules)}`,
+            `  group ${index + 1}: ${plural(group.files.length, 'file')}, ${plural(group.lines, 'changed line')}, rules: ${listOf(group.rules)}`,
             ...group.files.map((path) => `    ${path}`),
         ]),
     ]
@@ -73,11 +80,12 @@ export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: str
     }
 
     const config = yield* loadConfig(repository, recorded.value.base)
+    const selection = selectionOf(config)
     const plan = yield* planReview({
         repository,
         base: recorded.value.base,
         head: head.stdout.trim(),
-        selection: selectionOf(config),
+        selection,
     }).pipe(
         Effect.catchTags({
             ReviewRefused: (refused) => refuse(refused.reason),
@@ -85,5 +93,5 @@ export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: str
         }),
     )
 
-    return planLines(id, plan)
+    return planLines(id, plan, selection.maxFileLines)
 })
