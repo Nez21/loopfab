@@ -12,6 +12,7 @@
 - `loopfab run <workflow> <issue.md>` runs a workflow of spec and build steps routed by outcome. The built-in `feature` workflow drafts a spec, builds it, and revises the spec when the build check keeps failing; `fix` only builds. `workflows:` in `.loopfab/config.yaml` defines or replaces workflows.
 - Workflows end by archiving the built spec change (`tool: archive`): `openspec archive` runs in an offline microVM and the archive commit lands on `loopfab/build/<id>`, so one merge brings the code and the updated specs.
 - Workflows can review the build (`stage: review`) and send findings back to a build step with `feedback: true`, which revises the published build. The built-in `feature` and `fix` workflows now review before archiving.
+- `agent.cpus`/`agent.memoryMib` and `build.check.cpus`/`build.check.memoryMib` in `.loopfab/config.yaml` size the agent, reviewer and build check VMs.
 - Workflows can pause at an approval gate (`gate: approval`) until you approve the published spec or build with `yes`, or reject it with reasons that feed a spec revision.
 - `loopfab review` and workflow review steps check a build against its OpenSpec change for completeness, correctness and coherence, and report those findings next to the code findings; they go to the fix build as feedback.
 - `loopfab review` filters findings the code disproves before reporting them; the host checks the quoted evidence, and `loopfab status` lists dropped findings with their reason.

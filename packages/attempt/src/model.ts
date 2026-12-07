@@ -18,11 +18,17 @@ export interface InterviewInput {
     readonly answers: Option.Option<string>
 }
 
+export interface VmResources {
+    readonly cpus?: number
+    readonly memoryMib?: number
+}
+
 export interface CheckSpec {
     readonly label: string
     readonly image: string
     readonly command: string
     readonly timeoutMs: number
+    readonly resources?: VmResources
 }
 
 export type CheckResult =

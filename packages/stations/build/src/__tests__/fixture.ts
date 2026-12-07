@@ -51,7 +51,7 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
         agentVm: { label: 'build-agent', image: IMAGE },
         bindAgent: () => makeAgentFake(() => Effect.void),
         checkImage: IMAGE,
-        check: { command: 'node --test', timeoutMs: 1000 },
+        check: { command: 'node --test', timeoutMs: 1000, resources: {} },
         maxRepairs: 0,
         fixed: Option.none(),
         revision: false,

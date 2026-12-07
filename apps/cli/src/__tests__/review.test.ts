@@ -297,6 +297,20 @@ describe('loopfab review', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
+    it.effect('sizes the reviewer VMs from the agent config', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, {
+                '.loopfab/config.yaml': 'version: 1\nagent:\n  cpus: 2\n  memoryMib: 4096\n',
+            })
+            publish({ 'src/app.ts': 'one\n' })
+            const { inputs, review } = recordingReview((input) => Effect.succeed(outcomeOf(input, 'clean')))
+
+            yield* reviewWork(reviewRequest(repository), review)
+
+            expect(inputs[0]?.agentVm).toMatchObject({ cpus: 2, memoryMib: 4096 })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect.each([
         { $name: 'clean', tag: 'clean', line: 'review fix-widget: clean, 2 group(s)', code: 0 },
         {

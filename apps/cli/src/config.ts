@@ -12,11 +12,17 @@ export const MAX_CONFIG_BYTES = 64 * 1024
 export const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
 export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Text = Schema.String.check(Schema.isMinLength(1))
+const Positive = Schema.Int.check(Schema.isGreaterThan(0))
+const VmSize = {
+    cpus: Schema.optionalKey(Positive),
+    memoryMib: Schema.optionalKey(Positive),
+}
 
 const AgentConfig = Schema.Struct({
     model: Schema.optionalKey(Text),
     image: Schema.optionalKey(Text),
     timeoutSeconds: Schema.optionalKey(Seconds),
+    ...VmSize,
 })
 
 const SpecConfig = Schema.Struct({
@@ -36,6 +42,7 @@ const BuildConfig = Schema.Struct({
             command: Schema.optionalKey(Text),
             timeoutSeconds: Schema.optionalKey(Seconds),
             image: Schema.optionalKey(Text),
+            ...VmSize,
         }),
     ),
     maxRepairs: Schema.optionalKey(Count),

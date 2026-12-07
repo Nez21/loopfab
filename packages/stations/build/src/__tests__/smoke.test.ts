@@ -47,7 +47,7 @@ test('checks the agent candidate in a fresh workspace', () => {
                     workItem: { id, body: repository.input.workItem.body },
                     agentVm: { label: 'build-agent', image },
                     checkImage: image,
-                    check: { command: 'node --test', timeoutMs: 30_000 },
+                    check: { command: 'node --test', timeoutMs: 30_000, resources: {} },
                     bindAgent: (vm) => {
                         vmNames.push(vm.name)
 
@@ -94,7 +94,7 @@ test('checks the agent candidate in a fresh workspace', () => {
                 workItem: { id: 'resume', body: repository.input.workItem.body },
                 agentVm: { label: 'build-agent', image },
                 checkImage: image,
-                check: { command: 'node --test', timeoutMs: 30_000 },
+                check: { command: 'node --test', timeoutMs: 30_000, resources: {} },
                 maxRepairs: 1,
                 bindAgent: (vm: Vm) => {
                     vmNames.push(vm.name)

@@ -21,11 +21,15 @@ agent:
   model: model-config
   image: image-config
   timeoutSeconds: 120
+  cpus: 2
+  memoryMib: 4096
 build:
   check:
     command: pnpm check
     timeoutSeconds: 900
     image: check-config
+    cpus: 4
+    memoryMib: 8192
   maxRepairs: 1
 spec:
   check:
@@ -73,8 +77,17 @@ describe('decodeConfig', () => {
 
             expect(config).toEqual({
                 version: 1,
-                agent: { model: 'model-config', image: 'image-config', timeoutSeconds: 120 },
-                build: { check: { command: 'pnpm check', timeoutSeconds: 900, image: 'check-config' }, maxRepairs: 1 },
+                agent: { model: 'model-config', image: 'image-config', timeoutSeconds: 120, cpus: 2, memoryMib: 4096 },
+                build: {
+                    check: {
+                        command: 'pnpm check',
+                        timeoutSeconds: 900,
+                        image: 'check-config',
+                        cpus: 4,
+                        memoryMib: 8192,
+                    },
+                    maxRepairs: 1,
+                },
                 spec: { check: { timeoutSeconds: 60 }, maxRepairs: 0, maxQuestionRounds: 5 },
             })
         }),
@@ -87,6 +100,8 @@ describe('decodeConfig', () => {
         ['version: 1\nbuild:\n  maxRepairs: -1\n', 'build.maxRepairs'],
         ['version: 1\nagent:\n  timeoutSeconds: 0\n', 'agent.timeoutSeconds'],
         ['version: 1\nreview:\n  rounds: 0\n', 'review.rounds'],
+        ['version: 1\nagent:\n  cpus: 0\n', 'agent.cpus'],
+        ['version: 1\nbuild:\n  check:\n    memoryMib: 1.5\n', 'build.check.memoryMib'],
         ['version: 1\nagent:\n  model: ""\n', 'agent.model'],
         ['version: 1\nversion: 1\n', 'Map keys must be unique'],
         ['version: 1\nagent: [\n', 'line'],
@@ -166,9 +181,9 @@ describe('settings', () => {
             )
 
             expect(fake.inputs[0]).toMatchObject({
-                agentVm: { image: 'image-config' },
+                agentVm: { image: 'image-config', cpus: 2, memoryMib: 4096 },
                 checkImage: 'check-config',
-                check: { command: 'pnpm check', timeoutMs: 900_000 },
+                check: { command: 'pnpm check', timeoutMs: 900_000, resources: { cpus: 4, memoryMib: 8192 } },
                 maxRepairs: 1,
             })
         }).pipe(Effect.provide(sandbox)),
@@ -207,7 +222,13 @@ describe('settings', () => {
                 fake.build,
             )
 
-            expect(fake.inputs[0]).toMatchObject({ checkImage: IMAGE, check: { timeoutMs: 600_000 }, maxRepairs: 2 })
+            expect(fake.inputs[0]).toMatchObject({
+                checkImage: IMAGE,
+                check: { timeoutMs: 600_000, resources: {} },
+                maxRepairs: 2,
+            })
+            expect(fake.inputs[0]?.agentVm).not.toHaveProperty('cpus')
+            expect(fake.inputs[0]?.agentVm).not.toHaveProperty('memoryMib')
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -298,6 +319,7 @@ describe('settings', () => {
             )
 
             expect(inputs[0]).toMatchObject({
+                agentVm: { cpus: 2, memoryMib: 4096 },
                 checkImage: IMAGE,
                 checkTimeoutMs: 60_000,
                 maxRepairs: 0,

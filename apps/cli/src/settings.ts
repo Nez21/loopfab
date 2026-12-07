@@ -13,16 +13,22 @@ export const DEFAULTS = {
     reviewRounds: 2,
 } as const
 
+interface VmResources {
+    readonly cpus?: number
+    readonly memoryMib?: number
+}
+
 export interface AgentSettings {
     readonly model: string
     readonly agentImage: string
     readonly agentTimeoutMs: number
+    readonly agentResources: VmResources
     readonly checkImage: string
 }
 
 interface BuildSettings {
     readonly agent: AgentSettings
-    readonly check: { readonly command: string; readonly timeoutMs: number }
+    readonly check: { readonly command: string; readonly timeoutMs: number; readonly resources: VmResources }
     readonly maxRepairs: number
 }
 
@@ -50,6 +56,11 @@ const resolve = <A>(flag: Option.Option<A>, config: A | undefined, fallback: A):
         () => fallback,
     )
 
+const resourcesOf = (size: VmResources | undefined): VmResources => ({
+    ...(size?.cpus !== undefined && { cpus: size.cpus }),
+    ...(size?.memoryMib !== undefined && { memoryMib: size.memoryMib }),
+})
+
 const agentSettings = Effect.fnUntraced(function* (
     request: Pick<AgentRequest, 'model' | 'agentImage' | 'agentTimeoutSeconds'> &
         Partial<Pick<AgentRequest, 'checkImage'>>,
@@ -70,6 +81,7 @@ const agentSettings = Effect.fnUntraced(function* (
         agentImage,
         agentTimeoutMs:
             resolve(request.agentTimeoutSeconds, config.agent?.timeoutSeconds, DEFAULTS.agentTimeoutSeconds) * 1000,
+        agentResources: resourcesOf(config.agent),
         checkImage: resolve(request.checkImage ?? Option.none(), checkImage, agentImage),
     } satisfies AgentSettings
 })
@@ -98,6 +110,7 @@ export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, c
             ),
             timeoutMs:
                 resolve(request.check.timeoutSeconds, check?.timeoutSeconds, DEFAULTS.buildCheckTimeoutSeconds) * 1000,
+            resources: resourcesOf(check),
         },
         maxRepairs: resolve(request.maxRepairs, config.build?.maxRepairs, DEFAULTS.maxRepairs),
     } satisfies BuildSettings

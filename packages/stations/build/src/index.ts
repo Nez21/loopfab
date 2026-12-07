@@ -132,6 +132,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                         image: input.checkImage,
                         command: input.check.command,
                         timeoutMs: input.check.timeoutMs,
+                        resources: input.check.resources,
                     },
                     directory,
                     source,

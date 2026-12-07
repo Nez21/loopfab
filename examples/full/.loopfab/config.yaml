@@ -46,6 +46,14 @@ agent:
   # Flag --agent-timeout. Default 1800.
   timeoutSeconds: 1800
 
+  # Virtual CPUs for every agent and reviewer VM. Positive integer.
+  # No flag. Default: the microsandbox default.
+  cpus: 4
+
+  # Memory in MiB for every agent and reviewer VM. Positive integer.
+  # No flag. Default: the microsandbox default.
+  memoryMib: 8192
+
 # `loopfab spec`, and spec steps of `loopfab run`.
 spec:
   check:
@@ -87,6 +95,15 @@ build:
     # tools the agent image lacks.
     # Flag --check-image. Default: agent.image.
     image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+    # Virtual CPUs for the build check VM. Positive integer.
+    # No flag. Default: the microsandbox default.
+    cpus: 4
+
+    # Memory in MiB for the build check VM. Positive integer. A check that
+    # installs dependencies and runs a whole test suite usually needs several GiB.
+    # No flag. Default: the microsandbox default.
+    memoryMib: 8192
 
   # Repair turns allowed after a failed check. Each repair continues the same
   # agent session with the check output. 0 disables repairs.

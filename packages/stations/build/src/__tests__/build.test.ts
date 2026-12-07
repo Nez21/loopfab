@@ -419,6 +419,26 @@ describe('check and publication', () => {
         }),
     )
 
+    it.effect.each([
+        { $name: 'the requested size', resources: { cpus: 4, memoryMib: 8192 }, size: { cpus: 4, memoryMib: 8192 } },
+        { $name: 'the default size', resources: {}, size: { cpus: undefined, memoryMib: undefined } },
+    ])('creates the check VM with $$name', ({ resources, size }, context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            writeCommit(repository, 'candidate.txt', 'candidate\n')
+            const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+            yield* runBuild({ ...repository.input, check: { ...repository.input.check, resources } }).pipe(
+                Effect.provide(vm.layer),
+            )
+            const created = vm.events.flatMap((event) => (event._tag === 'Created' ? [event.spec] : []))
+
+            expect(created.map(({ label, cpus, memoryMib }) => ({ label, cpus, memoryMib }))).toEqual([
+                { label: 'build-agent', cpus: undefined, memoryMib: undefined },
+                { label: 'build-check', ...size },
+            ])
+        }),
+    )
+
     it.effect.each(['failure', 'timeout', 'conflict'])('reports %s and leaves the ref unchanged', (kind, context) =>
         Effect.gen(function* () {
             const repository = fixture(context)

@@ -53,6 +53,7 @@ export const runCheck = Effect.fnUntraced(function* (
                     label: check.label,
                     image: check.image,
                     mounts: [{ host: checkSource, guest: SOURCE }],
+                    ...check.resources,
                 })
                 .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
             yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
