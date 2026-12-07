@@ -1,0 +1,13 @@
+version: 1
+
+agent:
+  image: loopfab-dev@sha256:5ea06686135421e16cb035bb4a2ffadee2ed3b1274894d2b10537efd21820b86
+  cpus: 4
+  memoryMib: 8192
+
+build:
+  check:
+    command: pnpm install --offline --frozen-lockfile && pnpm check
+    timeoutSeconds: 1800
+    cpus: 4
+    memoryMib: 8192
