@@ -1,6 +1,7 @@
 import { loadRecord, makeRecordSaver, recordReader, recordWriter } from '@loopfab/attempt'
 import { Effect, Option, Schema } from 'effect'
 
+import { Filter } from './filter.ts'
 import { Finding } from './finding.ts'
 
 const PROGRESS = 'progress.json'
@@ -18,6 +19,7 @@ export const GroupProgress = Schema.Struct({
     rules: Schema.Array(Schema.String),
     rounds: Schema.Array(Round),
     done: Schema.Boolean,
+    filter: Schema.optionalKey(Filter),
 })
 export type GroupProgress = typeof GroupProgress.Type
 
@@ -60,3 +62,8 @@ export const makeReviewJournal = (id: string, revision: Option.Option<string>) =
         return save(status, Option.none(), writer.files)
     }
 }
+
+export const groupFindings = (group: GroupProgress) => group.rounds.flatMap((round) => round.findings)
+
+export const isGroupFinished = (group: GroupProgress) =>
+    group.done && (group.filter !== undefined || groupFindings(group).length === 0)

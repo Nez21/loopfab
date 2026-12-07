@@ -55,16 +55,28 @@ const readTree = (root: string): Record<string, string> => {
 
 const encoder = new TextEncoder()
 
+const keepAll = (): Reply => ({ report: { dropped: [] } })
+
+const reportName = (vm: string) => {
+    if (vm.startsWith('review-grouping')) {
+        return 'loopfab-groups.json'
+    }
+
+    return /^review-g\d+-filter-/.test(vm) ? 'loopfab-filter.json' : 'loopfab-review.json'
+}
+
 export function stationFixture(
     context: TestContext,
     options: {
         readonly base?: Files
         readonly reply: (turn: Turn, index: number) => Reply
+        readonly filter?: (turn: Turn, index: number) => Reply
         readonly unavailable?: boolean
     },
 ) {
     const fixture = repositoryFixture(context, { 'README.md': 'readme\n', ...options.base })
     const turns: Turn[] = []
+    const filters: Turn[] = []
     const reports = new Map<string, string>()
     const fake = makeSandboxFake({ scripts: [{ argv: [], reply: {} }] })
     const withReport = (vm: Vm): Vm => ({
@@ -76,7 +88,7 @@ export function stationFixture(
                 ? vm.listDirectory(path)
                 : Effect.succeed([
                       {
-                          name: vm.name.startsWith('review-grouping') ? 'loopfab-groups.json' : 'loopfab-review.json',
+                          name: reportName(vm.name),
                           size: Buffer.byteLength(report),
                           kind: 'file' as const,
                       },
@@ -107,8 +119,11 @@ export function stationFixture(
                     mounts: vm.mounts,
                     inputs: inputs === undefined ? {} : readTree(inputs.host),
                 }
-                turns.push(turn)
-                const reply = options.reply(turn, turns.length - 1)
+                const isFilter = /^review-g\d+-filter$/.test(turn.label)
+                const log = isFilter ? filters : turns
+                log.push(turn)
+                const respond = isFilter ? (options.filter ?? keepAll) : options.reply
+                const reply = respond(turn, log.length - 1)
 
                 if (reply === 'quota') {
                     return Effect.fail(new Quota())
@@ -134,5 +149,5 @@ export function stationFixture(
         ...overrides,
     })
 
-    return { ...fixture, turns, sandbox, events: fake.events, reviewInput }
+    return { ...fixture, turns, filters, sandbox, events: fake.events, reviewInput }
 }

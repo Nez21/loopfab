@@ -1,6 +1,6 @@
 import { Schema } from 'effect'
 
-const Text = (maxLength: number) => Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(maxLength))
+export const Text = (maxLength: number) => Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(maxLength))
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 export const CATEGORIES = [
@@ -86,6 +86,9 @@ export const anchorQuote = (contents: string, code: string, changed: readonly Li
 
     return undefined
 }
+
+export const locateQuote = (contents: string, code: string) =>
+    anchorQuote(contents, code, [{ start: 1, end: Infinity }])
 
 export const isDuplicate = (finding: Finding, kept: readonly Finding[]) =>
     kept.some(

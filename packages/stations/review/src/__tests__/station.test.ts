@@ -336,3 +336,133 @@ describe('review record', () => {
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
 })
+
+const APP = 'const user = load()\nif (user === null) return\nshow(user.name)\n'
+
+const dropReply = (...dropped: unknown[]): Reply => ({ report: { dropped } })
+
+const DISPROOF = {
+    index: 0,
+    path: 'src/app.ts',
+    code: 'if (user === null) return',
+    reason: 'the null case returns early',
+}
+
+describe('review filter', () => {
+    it.effect('drops findings the filter disproves with code and reports them apart', (context) => {
+        const { commit, reviewInput, sandbox, filters } = stationFixture(context, {
+            reply: () =>
+                report(
+                    finding('src/app.ts', 'show(user.name)', { message: 'user may be null' }),
+                    finding('src/app.ts', 'const user = load()', { message: 'load may throw' }),
+                ),
+            filter: () => dropReply(DISPROOF),
+        })
+        const head = commit({ 'src/app.ts': APP })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(filters.map((turn) => turn.label)).toEqual(['review-g1-filter'])
+            expect(JSON.parse(filters[0]?.inputs['findings.json'] ?? '')).toMatchObject([
+                { index: 0, message: 'user may be null' },
+                { index: 1, message: 'load may throw' },
+            ])
+            expect(filters[0]?.prompt).toContain('loopfab-filter.json')
+            expect(outcome).toMatchObject({
+                _tag: 'findings',
+                findings: [{ message: 'load may throw' }],
+                dropped: [
+                    {
+                        message: 'user may be null',
+                        reason: 'the null case returns early',
+                        evidence: { path: 'src/app.ts', startLine: 2, endLine: 2 },
+                    },
+                ],
+                rejectedDrops: 0,
+            })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('ends clean when every finding is dropped and counts rejected drops', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'show(user.name)')),
+            filter: () => dropReply(DISPROOF, { ...DISPROOF, code: 'if (user) return' }),
+        })
+        const head = commit({ 'src/app.ts': APP })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(outcome).toMatchObject({ _tag: 'clean', findings: [], rejectedDrops: 1 })
+            expect(outcome.dropped).toHaveLength(1)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('keeps a critical finding the filter tries to drop', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'show(user.name)', { severity: 'critical' })),
+            filter: () => dropReply(DISPROOF),
+        })
+        const head = commit({ 'src/app.ts': APP })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(outcome).toMatchObject({ _tag: 'findings', dropped: [], rejectedDrops: 1 })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect.each([
+        { $name: 'a missing report', reply: 'none' as const },
+        { $name: 'a malformed report', reply: { raw: '{"dropped": [{"index": 0}]}' } },
+        { $name: 'a failed turn', reply: 'agent-error' as const },
+    ])('keeps every finding after $name from the filter', ({ reply }, context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'show(user.name)')),
+            filter: () => reply,
+        })
+        const head = commit({ 'src/app.ts': APP })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(outcome).toMatchObject({ _tag: 'findings', findings: [{ path: 'src/app.ts' }], dropped: [] })
+            expect(outcome.groups[0]?.filter).toMatchObject({ status: 'skipped' })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('runs no filter for a group without findings', (context) => {
+        const { commit, reviewInput, sandbox, filters } = stationFixture(context, { reply: () => report() })
+        const head = commit({ 'src/app.ts': APP })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(filters).toEqual([])
+            expect(outcome._tag).toBe('clean')
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('pauses on quota in the filter and runs only the filter on resume', (context) => {
+        let isOut = true
+        const { commit, reviewInput, sandbox, turns, filters } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'show(user.name)')),
+            filter: () => (isOut ? 'quota' : dropReply(DISPROOF)),
+        })
+        const head = commit({ 'src/app.ts': APP })
+
+        return Effect.gen(function* () {
+            const paused = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(paused._tag).toBe('quota')
+            isOut = false
+
+            const resumed = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(turns).toHaveLength(1)
+            expect(filters).toHaveLength(2)
+            expect(resumed).toMatchObject({ _tag: 'clean', dropped: [{ path: 'src/app.ts' }] })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})

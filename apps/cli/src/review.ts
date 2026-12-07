@@ -3,6 +3,7 @@ import { WorkItemId } from '@loopfab/contracts'
 import type { RunState } from '@loopfab/contracts'
 import { DEFAULT_MAX_FILE_LINES, planReview } from '@loopfab/review'
 import type {
+    DroppedFinding,
     FileDecision,
     Finding,
     ReviewInput,
@@ -143,7 +144,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
     return { id: request.id, outcome } satisfies ReviewResult
 })
 
-const lineRange = (finding: Finding) =>
+const lineRange = (finding: Pick<Finding, 'startLine' | 'endLine'>) =>
     finding.startLine === finding.endLine ? `${finding.startLine}` : `${finding.startLine}-${finding.endLine}`
 
 const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
@@ -176,10 +177,23 @@ const describeReview = (outcome: ReviewOutcome) => {
     }
 }
 
+const filterSummaryLines = (outcome: ReviewOutcome): string[] =>
+    outcome.dropped.length === 0 && outcome.rejectedDrops === 0
+        ? []
+        : [`filter dropped ${outcome.dropped.length} finding(s) and rejected ${outcome.rejectedDrops} drop proposal(s)`]
+
+const droppedFindingLines = (dropped: readonly DroppedFinding[]): string[] =>
+    dropped.flatMap((finding) => [
+        `- dropped [${finding.severity} ${finding.category}] ${finding.path}:${lineRange(finding)}: ${finding.message}`,
+        `  reason: ${finding.reason}`,
+        `  evidence: ${finding.evidence.path}:${lineRange(finding.evidence)}`,
+    ])
+
 export const reviewOutputLines = (id: string, outcome: ReviewOutcome): string[] => [
     `review ${id}: ${describeReview(outcome)}`,
     ...reviewFindingLines(outcome.findings),
     ...(outcome.unanchored === 0 ? [] : [`dropped ${outcome.unanchored} finding(s) not anchored to a changed line`]),
+    ...filterSummaryLines(outcome),
 ]
 
 export const reviewExitCode = (outcome: ReviewOutcome) => {
@@ -218,6 +232,8 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
                 `group ${index + 1}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
         ),
         ...reviewFindingLines(outcome.findings),
+        ...filterSummaryLines(outcome),
+        ...droppedFindingLines(outcome.dropped),
         `history: git log ${runReferenceOf('review', id)}`,
     ]
 }

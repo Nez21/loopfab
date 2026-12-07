@@ -5,7 +5,7 @@ import { SandboxLive, WORK } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
 import { Effect, Layer } from 'effect'
 
-import { REPORT_FILE, runReview } from '../index.ts'
+import { FILTER_FILE, REPORT_FILE, runReview } from '../index.ts'
 
 import { repositoryFixture } from './fixture.ts'
 
@@ -28,18 +28,42 @@ const REPORT = JSON.stringify({
             category: 'bug',
             message: 'The loop skips the first item and reads past the end.',
         },
+        {
+            path: 'src/total.mjs',
+            code: 'sum += items[index]',
+            severity: 'medium',
+            category: 'bug',
+            message: 'items may not be an array.',
+        },
+    ],
+})
+
+const FILTER = JSON.stringify({
+    dropped: [
+        {
+            index: 1,
+            path: 'src/total.mjs',
+            code: 'if (!Array.isArray(items)) return 0',
+            reason: 'The function returns early when items is not an array.',
+        },
     ],
 })
 
 const REVIEW = [
-    'if touch /work/written 2>/dev/null; then exit 3; fi',
     'grep -q "^+.*index <= items.length" /tmp/loopfab-review-input/diff.patch',
     'grep -q "index <= items.length" /work/src/total.mjs',
     `printf '%s' '${REPORT}' > ${REPORT_FILE}`,
 ].join(' && ')
 
+const CHECK_FINDINGS = 'grep -q "items may not be an array" /tmp/loopfab-review-input/findings.json'
+
+const TURN = [
+    'if touch /work/written 2>/dev/null; then exit 3; fi',
+    `if [ -f /tmp/loopfab-review-input/findings.json ]; then ${CHECK_FINDINGS} && printf '%s' '${FILTER}' > ${FILTER_FILE}; else ${REVIEW}; fi`,
+].join('; ')
+
 it.live.skipIf(!isEnabled)(
-    'reviews a seeded bug in real read-only microVMs and anchors the finding',
+    'reviews a seeded bug in real read-only microVMs, anchors it and filters a disproved finding',
     (context) =>
         Effect.gen(function* () {
             const image = process.env['LOOPFAB_REVIEW_SMOKE_IMAGE']
@@ -52,6 +76,7 @@ it.live.skipIf(!isEnabled)(
             const head = fixture.commit({
                 'src/total.mjs': [
                     'export const total = (items) => {',
+                    '    if (!Array.isArray(items)) return 0',
                     '    let sum = 0',
                     '    for (let index = 1; index <= items.length; index++) {',
                     '        sum += items[index]',
@@ -67,14 +92,23 @@ it.live.skipIf(!isEnabled)(
                 id: 'smoke',
                 rounds: 1,
                 agentVm: { label: 'review-agent', image },
-                bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, REVIEW)),
+                bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, TURN)),
             })
 
             expect(outcome).toMatchObject({
                 _tag: 'findings',
                 grouping: 'fixed',
                 unanchored: 0,
-                findings: [{ path: 'src/total.mjs', startLine: 3, endLine: 3, severity: 'high', category: 'bug' }],
+                findings: [{ path: 'src/total.mjs', startLine: 4, endLine: 4, severity: 'high', category: 'bug' }],
+                dropped: [
+                    {
+                        path: 'src/total.mjs',
+                        startLine: 5,
+                        message: 'items may not be an array.',
+                        evidence: { path: 'src/total.mjs', startLine: 2, endLine: 2 },
+                    },
+                ],
+                rejectedDrops: 0,
             })
         }).pipe(Effect.provide(Layer.merge(SandboxLive, makeRunStateFake()))),
     180_000,

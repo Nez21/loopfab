@@ -11,7 +11,7 @@ import { Effect, Option, Redacted } from 'effect'
 import type { TestContext } from 'vitest'
 
 import type { ReviewRequest } from '../request.ts'
-import { previewReview, reviewExitCode, reviewOutputLines, reviewWork } from '../review.ts'
+import { previewReview, reviewExitCode, reviewOutputLines, reviewStatusLines, reviewWork } from '../review.ts'
 import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
 import { runIssue } from '../run.ts'
@@ -209,7 +209,19 @@ const outcomeOf = (
     ],
     findings,
     unanchored: 0,
+    dropped: [],
+    rejectedDrops: 0,
     incompleteGroups: tag === 'incomplete' ? [2] : [],
+})
+
+const reviewFinding = (message: string): Finding => ({
+    path: 'src/app.ts',
+    code: 'x',
+    severity: 'high',
+    category: 'bug',
+    message,
+    startLine: 4,
+    endLine: 4,
 })
 
 const reviewRequest = (cwd: string, overrides: Partial<ReviewRequest> = {}): ReviewRequest => ({
@@ -314,6 +326,40 @@ describe('loopfab review', () => {
                 'review a: clean, 2 group(s)',
                 'dropped 2 finding(s) not anchored to a changed line',
             ])
+        }),
+    )
+
+    it.effect('prints the filtered count and lists dropped findings in the status', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+            const kept = reviewFinding('kept problem')
+            const outcome: ReviewOutcome = {
+                ...outcomeOf(input, 'findings', [kept]),
+                dropped: [
+                    {
+                        ...reviewFinding('disproved problem'),
+                        reason: 'the null case returns early',
+                        evidence: { path: 'src/app.ts', startLine: 2, endLine: 3 },
+                    },
+                ],
+                rejectedDrops: 1,
+            }
+
+            expect(reviewOutputLines('a', outcome)).toEqual([
+                'review a: 1 finding(s), 2 group(s)',
+                '- [high bug] src/app.ts:4: kept problem',
+                'filter dropped 1 finding(s) and rejected 1 drop proposal(s)',
+            ])
+            expect(reviewExitCode(outcome)).toBe(4)
+            expect(
+                reviewStatusLines('a', { status: 'finished', outcome }).filter((line) => !line.startsWith('history')),
+            ).toEqual(
+                expect.arrayContaining([
+                    '- dropped [high bug] src/app.ts:4: disproved problem',
+                    '  reason: the null case returns early',
+                    '  evidence: src/app.ts:2-3',
+                ]),
+            )
         }),
     )
 
