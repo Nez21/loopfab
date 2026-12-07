@@ -1,0 +1,332 @@
+import { describe, expect, it } from '@effect/vitest'
+import { makeRunStateFake } from '@loopfab/contracts/testing'
+import { Effect, Layer } from 'effect'
+
+import { GROUPS_FILE, REPORT_FILE, runReview } from '../index.ts'
+
+import { lines } from './fixture.ts'
+import { stationFixture } from './station-fixture.ts'
+import type { Reply, Turn } from './station-fixture.ts'
+
+const finding = (path: string, code: string, extra: Record<string, unknown> = {}) => ({
+    path,
+    code,
+    severity: 'high',
+    category: 'bug',
+    message: `problem in ${path}`,
+    ...extra,
+})
+
+const report = (...findings: unknown[]): Reply => ({ report: { findings } })
+
+const isGrouping = (turn: Turn) => turn.label === 'review-grouping'
+
+const FOUR_FILES = {
+    'src/a.ts': 'const a = 1\n',
+    'src/b.ts': 'const b = 2\n',
+    'lib/c.ts': 'const c = 3\n',
+    'lib/d.ts': 'const d = 4\n',
+}
+
+describe('review station', () => {
+    it.effect('reviews a small change in one group without a grouping turn', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'const value = undefined.x')),
+        })
+        const head = commit({ 'src/app.ts': 'const ok = 1\nconst value = undefined.x\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(turns.map((turn) => turn.label)).toEqual(['review-g1-r1'])
+            expect(outcome).toMatchObject({
+                _tag: 'findings',
+                grouping: 'fixed',
+                unanchored: 0,
+                findings: [{ path: 'src/app.ts', startLine: 2, endLine: 2, severity: 'high' }],
+            })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('gives each round read-only mounts of the head and its input', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            base: { '.loopfab/review/rules/errors.md': "---\npaths: ['src/**']\n---\nErrors carry context.\n" },
+            reply: () => report(),
+        })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+            const [turn] = turns
+
+            expect(outcome._tag).toBe('clean')
+            expect(turn?.mounts.map((mount) => mount.guest)).toEqual(['/work', '/tmp/loopfab-review-input'])
+            expect(turn?.inputs['rules/errors.md']).toBe('Errors carry context.')
+            expect(turn?.inputs['confirmed.json']).toBe('[]')
+            expect(turn?.inputs['diff.patch']).toContain('+one')
+            expect(turn?.prompt).toContain('- src/app.ts')
+            expect(turn?.prompt).toContain('errors.md')
+            expect(turn?.prompt).toContain(REPORT_FILE)
+            expect(turn?.prompt).not.toContain('confirmed.json')
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('drops findings it cannot anchor to a changed line of the group', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            base: { 'src/app.ts': 'kept\n', 'other.ts': 'other\n' },
+            reply: () =>
+                report(
+                    finding('src/app.ts', 'not in the file'),
+                    finding('src/app.ts', 'kept'),
+                    finding('other.ts', 'other'),
+                    finding('src/app.ts', '  \nadded  \n\n'),
+                ),
+        })
+        const head = commit({ 'src/app.ts': 'kept\nadded\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome).toMatchObject({
+                _tag: 'findings',
+                unanchored: 3,
+                findings: [{ code: '  \nadded  \n\n', startLine: 2, endLine: 2 }],
+            })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('anchors a quote that leaves out the indentation', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'if (ready) {\n    run()\n}')),
+        })
+        const head = commit({ 'src/app.ts': 'function start() {\n    if (ready) {\n        run()\n    }\n}\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome).toMatchObject({ unanchored: 0, findings: [{ startLine: 2, endLine: 4 }] })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('stops a group early and drops repeated findings', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            reply: (_turn, index) =>
+                index === 0
+                    ? report(finding('src/app.ts', 'one'), finding('src/app.ts', 'one\ntwo', { message: 'again' }))
+                    : report(finding('src/app.ts', 'one')),
+        })
+        const head = commit({ 'src/app.ts': 'one\ntwo\nthree\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 3 }))
+
+            expect(turns.map((turn) => turn.label)).toEqual(['review-g1-r1', 'review-g1-r2'])
+            expect(JSON.parse(turns[1]?.inputs['confirmed.json'] ?? '')).toHaveLength(1)
+            expect(turns[1]?.prompt).toContain('confirmed.json')
+            expect(outcome.findings.map((kept) => kept.message)).toEqual(['problem in src/app.ts'])
+            expect(outcome.groups[0]?.rounds.map((round) => round.findings.length)).toEqual([1, 0])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect.each([
+        { $name: 'a missing report', reply: 'none' as const, reason: 'report' },
+        { $name: 'an invalid report', reply: { raw: '{"findings": [{"path": "x"}]}' }, reason: 'report' },
+        { $name: 'an extra report field', reply: { report: { findings: [], note: 'x' } }, reason: 'report' },
+        { $name: 'a failed turn', reply: 'agent-error' as const, reason: 'agent' },
+    ])('marks a group incomplete after $name and keeps earlier findings', ({ reply, reason }, context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            reply: (_turn, index) => (index === 0 ? report(finding('src/app.ts', 'one')) : reply),
+        })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 3 }))
+
+            expect(turns).toHaveLength(2)
+            expect(outcome).toMatchObject({
+                _tag: 'incomplete',
+                incompleteGroups: [1],
+                findings: [{ path: 'src/app.ts' }],
+            })
+            expect(outcome.groups[0]?.rounds[1]).toMatchObject({ status: 'incomplete', reason })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('ends clean without a VM when no file is reviewed', (context) => {
+        const { commit, reviewInput, sandbox, turns, events } = stationFixture(context, { reply: () => report() })
+        const head = commit({ '.env': 'TOKEN=x\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome).toMatchObject({ _tag: 'clean', grouping: 'none', groups: [] })
+            expect(turns).toEqual([])
+            expect(events).toEqual([])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect.each([
+        { $name: 'an invalid id', overrides: { id: '../x' }, operation: 'validate-id' },
+        { $name: 'zero rounds', overrides: { rounds: 0 }, operation: 'validate-rounds' },
+    ])('refuses $name', ({ overrides, operation }, context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, { reply: () => report() })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const failure = yield* runReview(reviewInput(head, overrides)).pipe(Effect.flip)
+
+            expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'input', operation })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('fails when a review VM cannot start', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, { reply: () => report(), unavailable: true })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const failure = yield* runReview(reviewInput(head)).pipe(Effect.flip)
+
+            expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'check', operation: 'create-review-vm' })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})
+
+const grouped =
+    (groups: unknown): ((turn: Turn) => Reply) =>
+    (turn) =>
+        isGrouping(turn) ? ({ report: { groups } } as Reply) : report()
+
+describe('model grouping', () => {
+    it.effect('reviews the groups the model proposes', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            base: { '.loopfab/review/rules/lib.md': "---\npaths: ['lib/**']\n---\nLib rule.\n" },
+            reply: grouped([{ files: ['src/a.ts', 'lib/c.ts'] }, { files: ['src/b.ts', 'lib/d.ts'] }]),
+        })
+        const head = commit(FOUR_FILES)
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(turns[0]?.label).toBe('review-grouping')
+            expect(JSON.parse(turns[0]?.inputs['files.json'] ?? '')).toHaveLength(4)
+            expect(turns[0]?.prompt).toContain(GROUPS_FILE)
+            expect(outcome.grouping).toBe('model')
+            expect(outcome.groups.map((group) => [group.files, group.rules])).toEqual([
+                [['src/a.ts', 'lib/c.ts'], ['lib']],
+                [['src/b.ts', 'lib/d.ts'], ['lib']],
+            ])
+            expect(turns.filter((turn) => !isGrouping(turn))).toHaveLength(2)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect.each([
+        { $name: 'no groups file', reply: 'none' as const },
+        { $name: 'a malformed file', reply: { raw: 'not json' } },
+        { $name: 'a missing file', reply: { report: { groups: [{ files: ['src/a.ts', 'src/b.ts', 'lib/c.ts'] }] } } },
+        {
+            $name: 'a repeated file',
+            reply: { report: { groups: [{ files: ['src/a.ts', 'src/b.ts', 'lib/c.ts', 'lib/d.ts', 'src/a.ts'] }] } },
+        },
+        {
+            $name: 'an unknown file',
+            reply: { report: { groups: [{ files: ['src/a.ts', 'src/b.ts', 'lib/c.ts', 'lib/d.ts', 'x.ts'] }] } },
+        },
+        { $name: 'an empty group', reply: { report: { groups: [{ files: Object.keys(FOUR_FILES) }, { files: [] }] } } },
+        { $name: 'a failed turn', reply: 'agent-error' as const },
+    ])('falls back to directory groups after $name', ({ reply }, context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: (turn) => (isGrouping(turn) ? reply : report()),
+        })
+        const head = commit(FOUR_FILES)
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome.grouping).toBe('fallback')
+            expect(outcome.groups.map((group) => group.files)).toEqual([
+                ['lib/c.ts', 'lib/d.ts'],
+                ['src/a.ts', 'src/b.ts'],
+            ])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('falls back when a group has more than ten files', (context) => {
+        const files = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`src/f${index}.ts`, `f${index}\n`]))
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: grouped([{ files: Object.keys(files).toSorted((left, right) => left.localeCompare(right, 'en')) }]),
+        })
+        const head = commit(files)
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome.grouping).toBe('fallback')
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})
+
+describe('review record', () => {
+    it.effect('pauses on quota and reviews only the missing groups on resume', (context) => {
+        let isQuota = true
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            reply: (turn) => {
+                if (isGrouping(turn)) {
+                    return {
+                        report: { groups: [{ files: ['src/a.ts', 'src/b.ts'] }, { files: ['lib/c.ts', 'lib/d.ts'] }] },
+                    }
+                }
+
+                return isQuota && turn.prompt.includes('lib/c.ts') ? 'quota' : report()
+            },
+        })
+        const head = commit(FOUR_FILES)
+
+        return Effect.gen(function* () {
+            const paused = yield* runReview(reviewInput(head))
+
+            expect(paused._tag).toBe('quota')
+            expect(paused.groups.map((group) => group.done)).toEqual([true, false])
+
+            isQuota = false
+            turns.length = 0
+            const resumed = yield* runReview(reviewInput(head))
+
+            expect(resumed._tag).toBe('clean')
+            expect(turns.map((turn) => turn.label)).toEqual(['review-g2-r1'])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('pauses on quota in the grouping turn', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: (turn) => (isGrouping(turn) ? 'quota' : report()),
+        })
+        const head = commit(FOUR_FILES)
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome).toMatchObject({ _tag: 'quota', grouping: 'none', groups: [] })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('returns a finished review without a VM and starts over on a new head', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'one')),
+        })
+        const first = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const reviewed = yield* runReview(reviewInput(first))
+            const again = yield* runReview(reviewInput(first))
+
+            expect(turns).toHaveLength(1)
+            expect(again).toEqual(reviewed)
+
+            const second = commit({ 'src/app.ts': 'one\nlines\n', 'src/more.ts': lines(2) })
+            const fresh = yield* runReview(reviewInput(second))
+
+            expect(turns).toHaveLength(2)
+            expect(fresh.head).toBe(second)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})

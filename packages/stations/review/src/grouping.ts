@@ -7,7 +7,7 @@ export const BUNDLE_LINE_LIMIT = 200
 export const GROUP_FILE_LIMIT = 10
 export const GROUP_LINE_LIMIT = 800
 
-type Reviewed = Extract<FileDecision, { _tag: 'reviewed' }>
+export type Reviewed = Extract<FileDecision, { _tag: 'reviewed' }>
 
 const groupOf = (members: readonly Reviewed[]): ReviewGroup => ({
     files: members.map((member) => member.file.path),
@@ -56,4 +56,35 @@ export const groupFiles = (decisions: readonly FileDecision[]): ReviewGroup[] =>
     }
 
     return byDirectory(reviewed).map((members) => groupOf(members))
+}
+
+export const reviewedFiles = (decisions: readonly FileDecision[]) =>
+    decisions.filter((decision): decision is Reviewed => decision._tag === 'reviewed')
+
+export const acceptGroups = (
+    decisions: readonly FileDecision[],
+    proposed: readonly (readonly string[])[],
+): ReviewGroup[] | undefined => {
+    const reviewed = new Map(reviewedFiles(decisions).map((member) => [member.file.path, member]))
+    const seen = new Set<string>()
+
+    for (const files of proposed) {
+        if (files.length === 0 || files.length > GROUP_FILE_LIMIT) {
+            return undefined
+        }
+
+        for (const path of files) {
+            if (!reviewed.has(path) || seen.has(path)) {
+                return undefined
+            }
+
+            seen.add(path)
+        }
+    }
+
+    if (seen.size !== reviewed.size) {
+        return undefined
+    }
+
+    return proposed.map((files) => groupOf(files.flatMap((path) => reviewed.get(path) ?? [])))
 }
