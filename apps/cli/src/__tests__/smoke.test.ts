@@ -43,6 +43,12 @@ const requireApi = () => {
 const QUOTA_API = { OPENAI_API_KEY: 'not-a-real-key', LOOPFAB_MODEL: 'any' }
 const QUOTA_URL = ['--base-url', 'https://httpbin.org/status/429?x=']
 
+const summaryOf = (stdout: string) =>
+    stdout
+        .split('\n')
+        .filter((line) => !line.startsWith('[answer / '))
+        .join('\n')
+
 const fixture = (context: Parameters<typeof repositoryFixture>[0]) => {
     const repository = repositoryFixture(context)
     write(
@@ -70,7 +76,7 @@ describe.skipIf(!isEnabled)('loopfab build against real microVMs', () => {
         expect(result.stderr).toBe('')
         expect(result.status).toBe(0)
         expect(result.stdout).toMatch(
-            /^published loopfab\/build\/answer at [0-9a-f]{40}\nshow: loopfab status answer\n$/,
+            /^published loopfab\/build\/answer at [0-9a-f]{40}\nshow: loopfab status answer$/m,
         )
         expect(git('show', 'loopfab/build/answer:answer.txt').trim()).toBe('correct')
         expect(git('rev-parse', 'loopfab/build/answer^')).toBe(git('rev-parse', 'HEAD'))
@@ -94,7 +100,7 @@ describe.skipIf(!isEnabled)('loopfab build against real microVMs', () => {
 
         expect(result.stderr).toBe('')
         expect(result.status).toBe(0)
-        expect(result.stdout).toMatch(/^published loopfab\/build\/answer at [0-9a-f]{40} after [12] repairs?\n/)
+        expect(result.stdout).toMatch(/^published loopfab\/build\/answer at [0-9a-f]{40} after [12] repairs?$/m)
         expect(git('show', 'loopfab/build/answer:answer.txt').trim()).toBe('mango')
     }, 900_000)
 
@@ -108,7 +114,7 @@ describe.skipIf(!isEnabled)('loopfab build against real microVMs', () => {
         )
 
         expect(paused.status).toBe(3)
-        expect(paused.stdout).toContain('paused: rerun `loopfab build answer.md` to continue\n')
+        expect(paused.stdout).toMatch(/^paused: rerun `'loopfab' 'build' 'answer\.md' .*` to continue$/m)
         expect(loopfab(repository, ['status']).stdout).toBe('build\tanswer\tpaused\tquota\n')
 
         const resumed = loopfab(repository, ['build', 'answer.md', '--check', 'node --test', ...dnsFlags()])
@@ -134,7 +140,7 @@ describe.skipIf(!isEnabled)('loopfab build against real microVMs', () => {
         )
 
         expect(result.status).toBe(3)
-        expect(result.stdout).toMatch(/^quota\n/)
+        expect(result.stdout).toMatch(/^quota$/m)
         expect(git('branch', '--list', 'loopfab/build/answer')).toBe('')
     }, 600_000)
 })
@@ -270,12 +276,12 @@ describe.skipIf(!isEnabled)('loopfab review against real microVMs', () => {
         expect(reviewed.stderr).toBe('')
         expect(reviewed.status).toBe(4)
         expect(reviewed.stdout).toMatch(/^review answer: \d+ finding\(s\), 1 group\(s\)\n/m)
-        expect(reviewed.stdout).toMatch(/^- \[\w+ \w+\] src\/total\.mjs:\d+(-\d+)?: /m)
+        expect(reviewed.stdout).toMatch(/^\[answer\] - \[\w+ \w+\] src\/total\.mjs:\d+(-\d+)?: /m)
 
         const again = loopfab(repository, ['review', 'answer', ...dnsFlags()])
 
         expect(again.status).toBe(4)
-        expect(again.stdout).toBe(reviewed.stdout)
+        expect(summaryOf(again.stdout)).toBe(summaryOf(reviewed.stdout))
         expect(loopfab(repository, ['status', 'answer']).stdout).toContain('stage: review\nstatus: finished\n')
     }, 1_800_000)
 })
