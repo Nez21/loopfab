@@ -7,6 +7,7 @@ import type { Prompt } from 'effect/cli'
 import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
+import { MAX_FEEDBACK_BYTES } from './feedback.ts'
 import { API_KEY_ENV, BASE_URL_ENV } from './request.ts'
 import { previewReview, reviewExitCode, reviewOutputLines, reviewResultLines, reviewWork } from './review.ts'
 import type { Review } from './review.ts'
@@ -127,6 +128,30 @@ const readAnswers = (path: Option.Option<string>): Effect.Effect<Option.Option<s
                 try: () => readFile(file, 'utf8'),
                 catch: () => new Refused({ reason: `cannot read answers file ${file}` }),
             }).pipe(Effect.map(Option.some)),
+    })
+
+const readFeedback = (path: Option.Option<string>): Effect.Effect<Option.Option<string>, Refused> =>
+    Option.match(path, {
+        onNone: () => Effect.succeed(Option.none<string>()),
+        onSome: (file) =>
+            Effect.tryPromise({
+                try: () => readFile(file, 'utf8'),
+                catch: () => new Refused({ reason: `cannot read feedback file ${file}` }),
+            }).pipe(
+                Effect.flatMap((text) => {
+                    if (text.trim() === '') {
+                        return Effect.fail(new Refused({ reason: `feedback file ${file} is empty` }))
+                    }
+
+                    if (Buffer.byteLength(text) > MAX_FEEDBACK_BYTES) {
+                        return Effect.fail(
+                            new Refused({ reason: `feedback file ${file} is larger than ${MAX_FEEDBACK_BYTES} bytes` }),
+                        )
+                    }
+
+                    return Effect.succeed(Option.some(text))
+                }),
+            ),
     })
 
 const printAll = (print: (line: string) => Effect.Effect<void>, lines: readonly string[]) =>
@@ -300,18 +325,28 @@ export const makeCli = (stations: Stations) => {
             ),
             checkTimeout: seconds('check-timeout', 'Check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
             maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', DEFAULTS.maxRepairs),
+            feedback: Flag.String('feedback').pipe(
+                Flag.withDescription('File with feedback to build on the published build'),
+                Flag.optional,
+            ),
         },
         Effect.fn(function* (flags) {
+            const feedback = yield* readFeedback(flags.feedback).pipe(Effect.catchTag('Refused', endRefused))
             const ran = yield* runIssue(
                 {
                     ...(yield* agentRequest(flags)),
                     check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
                     maxRepairs: flags.maxRepairs,
+                    feedback,
                 },
                 stations.build,
             ).pipe(Effect.catchTag('Refused', endRefused))
 
-            const rerun = `rerun \`loopfab build ${flags.issue}\` to continue`
+            const feedbackFlag = Option.match(flags.feedback, {
+                onNone: () => '',
+                onSome: (file) => ` --feedback ${file}`,
+            })
+            const rerun = `rerun \`loopfab build ${flags.issue}${feedbackFlag}\` to continue`
 
             if (ran.result._tag === 'failed') {
                 yield* printAll(Console.error, [...failureDetails('build', ran.result.failure), rerun])

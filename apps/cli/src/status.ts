@@ -4,6 +4,7 @@ import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 
 import { Refused } from './errors.ts'
+import { feedbackNamespace } from './feedback.ts'
 import { git } from './git.ts'
 import { reviewOutcomeOf, reviewStatusLines } from './review.ts'
 import { STAGES } from './stage.ts'
@@ -42,6 +43,18 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         }
     }
 
+    for (let round = 1; ; round++) {
+        const shown = yield* STAGES.build
+            .show(id, feedbackNamespace(round))
+            .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, feedbackNamespace(round))))
+
+        if (Option.isNone(shown)) {
+            break
+        }
+
+        sections.push([`feedback build ${round}:`, ...shown.value])
+    }
+
     const review = yield* loadReviewRun(id).pipe(
         Effect.mapError(unreadable),
         Effect.provide(makeGitRunState(repository, REVIEW_STAGE)),
@@ -65,7 +78,7 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
             }
 
             const shown = yield* STAGES[step.stage]
-                .show(id)
+                .show(id, step.namespace)
                 .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, step.namespace)))
 
             if (Option.isSome(shown)) {

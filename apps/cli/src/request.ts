@@ -24,6 +24,7 @@ export interface RunRequest extends AgentRequest {
         readonly timeoutSeconds: Option.Option<number>
     }
     readonly maxRepairs: Option.Option<number>
+    readonly feedback: Option.Option<string>
 }
 
 export interface SpecRequest extends AgentRequest {

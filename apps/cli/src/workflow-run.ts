@@ -16,6 +16,7 @@ import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { loadConfig, workflowsOf } from './config.ts'
 import { Refused } from './errors.ts'
+import { withFeedback } from './feedback.ts'
 import {
     authorOf,
     checkHost,
@@ -182,9 +183,6 @@ const reviewFeedback = (outcome: ReviewOutcome) =>
     [`The code review of the build at ${outcome.head} found these problems:`, '', ...reviewResultLines(outcome)].join(
         '\n',
     )
-
-const withFeedback = (prompt: string, feedback: string) =>
-    `${prompt}\n\nAddress this feedback on the current build:\n\n${feedback}`
 
 interface WorkflowContext {
     readonly request: WorkflowRequest
@@ -514,7 +512,12 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         name: request.workflow,
         build:
             stages.has('build') || stages.has('archive')
-                ? Option.some(yield* buildSettings({ ...request, maxRepairs: Option.none() }, prepared.config))
+                ? Option.some(
+                      yield* buildSettings(
+                          { ...request, maxRepairs: Option.none(), feedback: Option.none() },
+                          prepared.config,
+                      ),
+                  )
                 : Option.none(),
         spec: stages.has('spec')
             ? Option.some(

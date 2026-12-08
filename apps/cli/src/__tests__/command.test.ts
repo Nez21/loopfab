@@ -14,7 +14,7 @@ import { vi } from 'vitest'
 
 import { makeCli } from '../command.ts'
 
-import { IMAGE, repositoryFixture } from './fixture.ts'
+import { IMAGE, repositoryFixture, write } from './fixture.ts'
 
 const MAIN = join(import.meta.dirname, '..', 'main.ts')
 
@@ -45,6 +45,23 @@ describe('loopfab review', () => {
 
         expect(result.status).toBe(2)
         expect(result.stderr).toBe('refused: no build run recorded for fix-widget\n')
+    })
+})
+
+describe('loopfab build --feedback', () => {
+    it.for([
+        { $name: 'blank', text: ' \n', reason: 'is empty' },
+        { $name: 'too large', text: 'x'.repeat(64 * 1024 + 1), reason: 'is larger than 65536 bytes' },
+    ])('refuses $$name feedback before any VM starts', ({ text, reason }, context) => {
+        const { repository } = repositoryFixture(context)
+        write(repository, 'feedback.txt', text)
+        const result = spawnSync('node', [MAIN, 'build', 'issues/fix-widget.md', '--feedback', 'feedback.txt'], {
+            cwd: repository,
+            encoding: 'utf8',
+        })
+
+        expect(result.status).toBe(2)
+        expect(result.stderr).toBe(`refused: feedback file feedback.txt ${reason}\n`)
     })
 })
 

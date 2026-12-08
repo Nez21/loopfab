@@ -15,21 +15,25 @@ import type { RunResult } from './summary.ts'
 export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, StageFailure, Sandbox | RunState>
 
 export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, build: Build) {
-    const prepared = yield* preflight(request, STAGES.build).pipe(Effect.provide(makeOpenSpec()))
+    const prepared = yield* preflight(request, STAGES.build, request.feedback).pipe(Effect.provide(makeOpenSpec()))
     const settings = yield* buildSettings(request, prepared.config)
-    const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab: ${prepared.workItem.id}`)
+    const message = Option.match(prepared.round, {
+        onNone: () => `loopfab: ${prepared.workItem.id}`,
+        onSome: (round) => `loopfab: ${prepared.workItem.id} feedback ${round}`,
+    })
+    const attempt = yield* attemptInput(request, settings.agent, prepared, message)
 
     const result: RunResult = yield* build({
         ...attempt,
         check: settings.check,
         maxRepairs: settings.maxRepairs,
         fixed: prepared.fixed,
-        revision: false,
+        revision: Option.isSome(prepared.round),
     }).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
-        Effect.provide(makeGitRunState(prepared.repository, 'build')),
+        Effect.provide(makeGitRunState(prepared.repository, prepared.namespace)),
     )
 
-    return { id: prepared.workItem.id, resumed: Option.isSome(prepared.recorded), result }
+    return { id: prepared.workItem.id, round: prepared.round, resumed: Option.isSome(prepared.recorded), result }
 })

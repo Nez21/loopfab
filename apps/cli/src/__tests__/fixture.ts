@@ -41,6 +41,7 @@ export function repositoryFixture(context: TestContext) {
         issue: 'issues/fix-widget.md',
         check: { command: Option.some('node --test'), timeoutSeconds: Option.some(1) },
         maxRepairs: Option.some(2),
+        feedback: Option.none(),
         baseUrl: 'https://api.example/v1',
         model: Option.some('model-a'),
         key: Option.some(Redacted.make('secret-key')),

@@ -14,6 +14,7 @@ import type { Redacted } from 'effect'
 import { loadConfig } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
+import { feedbackNamespace, lastRound, withFeedback } from './feedback.ts'
 import { git } from './git.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest, HostRequest } from './request.ts'
@@ -220,19 +221,68 @@ export const checkSandbox = Effect.gen(function* () {
     yield* sandbox.preflight.pipe(Effect.mapError((error) => new Refused({ reason: `host: ${error.reason}` })))
 })
 
-export const preflight = Effect.fn('cli.preflight')(function* (request: AgentRequest, stage: Stage) {
+interface Round {
+    readonly namespace: string
+    readonly round: Option.Option<number>
+    readonly recorded: Option.Option<Recorded>
+}
+
+const roundOf = Effect.fnUntraced(function* (
+    repository: string,
+    id: string,
+    stage: Stage,
+    feedback: Option.Option<string>,
+) {
+    if (Option.isNone(feedback)) {
+        const recorded = yield* stage.load(id).pipe(
+            Effect.provide(makeGitRunState(repository, stage.name)),
+            Effect.mapError(
+                (failure) => new Refused({ reason: `cannot read run ${id}: ${failure.detail ?? failure.operation}` }),
+            ),
+        )
+
+        return { namespace: stage.name, round: Option.none(), recorded } satisfies Round
+    }
+
+    const last = yield* lastRound(repository, id)
+    const round = Option.match(last, {
+        onNone: () => ({ round: 1, recorded: Option.none<Recorded>() }),
+        onSome: (found) =>
+            found.recorded.status === 'finished'
+                ? { round: found.round + 1, recorded: Option.none<Recorded>() }
+                : { round: found.round, recorded: Option.some(found.recorded) },
+    })
+
+    return { namespace: feedbackNamespace(round.round), round: Option.some(round.round), recorded: round.recorded }
+})
+
+const publishedBuild = (repository: string, id: string) => {
+    const branch = branchOf('build', id)
+
+    return output(
+        repository,
+        ['rev-parse', '--verify', '--end-of-options', 'refs/heads/' + branch + '^{commit}'],
+        `nothing to build feedback on: ${branch} does not exist`,
+    )
+}
+
+export const preflight = Effect.fn('cli.preflight')(function* (
+    request: AgentRequest,
+    stage: Stage,
+    feedback: Option.Option<string> = Option.none(),
+) {
     const { endpoint, key } = yield* checkHost(request)
     const issuePath = resolve(request.cwd, request.issue)
-    const { workItem, fixed } = yield* readSource(issuePath, stage)
+    const source = yield* readSource(issuePath, stage)
+    const fixed = source.fixed
+    const workItem = Option.match(feedback, {
+        onNone: () => source.workItem,
+        onSome: (text) => ({ ...source.workItem, body: withFeedback(source.workItem.body, text) }),
+    })
 
     const repository = yield* repositoryOf(request.cwd)
     const id = workItem.id
-    const recorded = yield* stage.load(id).pipe(
-        Effect.provide(makeGitRunState(repository, stage.name)),
-        Effect.mapError(
-            (failure) => new Refused({ reason: `cannot read run ${id}: ${failure.detail ?? failure.operation}` }),
-        ),
-    )
+    const { namespace, round, recorded } = yield* roundOf(repository, id, stage, feedback)
 
     if (Option.isSome(recorded)) {
         const run = recorded.value
@@ -246,15 +296,23 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         }
 
         if (run.issue !== issueDigest(workItem.body)) {
-            return yield* refuse(`the issue changed since run ${id} started`)
+            return yield* refuse(
+                Option.match(round, {
+                    onNone: () => `the issue changed since run ${id} started`,
+                    onSome: (value) => `the issue or feedback changed since feedback build ${value} of ${id} started`,
+                }),
+            )
         }
     }
 
-    const base = yield* resolveBase(
-        repository,
-        Option.map(recorded, (run) => run.base),
-        id,
-    )
+    const base =
+        Option.isNone(recorded) && Option.isSome(feedback)
+            ? yield* publishedBuild(repository, id)
+            : yield* resolveBase(
+                  repository,
+                  Option.map(recorded, (run) => run.base),
+                  id,
+              )
     yield* checkSubmodules(repository, base)
     const config = yield* loadConfig(repository, base)
 
@@ -264,9 +322,24 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
         yield* cleanWorktree(repository, issuePath)
     }
 
-    yield* refuseExistingBranch(repository, branchOf(stage.name, id))
+    if (Option.isNone(feedback)) {
+        yield* refuseExistingBranch(repository, branchOf(stage.name, id))
+    }
+
     const author = yield* authorOf(repository)
     yield* checkSandbox
 
-    return { repository, base, recorded, workItem, fixed, author, key, endpoint, config } satisfies Prepared
+    return {
+        repository,
+        base,
+        recorded,
+        workItem,
+        fixed,
+        author,
+        key,
+        endpoint,
+        config,
+        namespace,
+        round,
+    } satisfies Prepared & Round
 })

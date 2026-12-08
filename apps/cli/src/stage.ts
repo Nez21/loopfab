@@ -27,12 +27,12 @@ export interface Recorded {
 export interface Stage {
     readonly name: StageName
     readonly load: (id: string) => Effect.Effect<Option.Option<Recorded>, StageFailure, RunState>
-    readonly show: (id: string) => Effect.Effect<Option.Option<string[]>, StageFailure, RunState>
+    readonly show: (id: string, namespace?: string) => Effect.Effect<Option.Option<string[]>, StageFailure, RunState>
 }
 
 export const branchOf = (stage: StageName, id: string) => `loopfab/${stage}/${id}`
 
-export const runReferenceOf = (stage: StageName | 'review', id: string) => `refs/loopfab/runs/${stage}/${id}`
+export const runReferenceOf = (stage: string, id: string) => `refs/loopfab/runs/${stage}/${id}`
 
 const describeCheck = (check: CheckResult) =>
     check._tag === 'exited' ? `exited ${check.exitCode}` : `timed out after ${check.timeoutMs} ms`
@@ -48,8 +48,8 @@ const header = (stage: StageName, run: BuildRun | SpecRun, outcome: Option.Optio
     `outcome: ${Option.getOrElse(outcome, () => 'in progress')}`,
 ]
 
-const footer = (stage: StageName, run: BuildRun | SpecRun) => {
-    const reference = runReferenceOf(stage, run.id)
+const footer = (namespace: string, run: BuildRun | SpecRun) => {
+    const reference = runReferenceOf(namespace, run.id)
 
     return [
         `history: git log ${reference}`,
@@ -131,7 +131,7 @@ const recorded = (run: BuildRun | SpecRun, outcome: Option.Option<string>): Reco
 const buildStage: Stage = {
     name: 'build',
     load: (id) => loadBuildRun(id).pipe(Effect.map(Option.map((run) => recorded(run, buildOutcome(run))))),
-    show: (id) =>
+    show: (id, namespace = 'build') =>
         loadBuildRun(id).pipe(
             Effect.map(
                 Option.map((run) => [
@@ -141,7 +141,7 @@ const buildStage: Stage = {
                         run.candidates,
                         Option.exists(run.outcome, (outcome) => outcome._tag === 'published'),
                     ),
-                    ...footer('build', run),
+                    ...footer(namespace, run),
                 ]),
             ),
         ),
@@ -153,7 +153,7 @@ const specStage: Stage = {
         loadSpecRun(id).pipe(
             Effect.map(Option.map((run) => ({ ...recorded(run, specOutcome(run)), finalReview: run.finalReview }))),
         ),
-    show: (id) =>
+    show: (id, namespace = 'spec') =>
         loadSpecRun(id).pipe(
             Effect.map(
                 Option.map((run) => [
@@ -168,7 +168,7 @@ const specStage: Stage = {
                         onNone: () => [],
                         onSome: (questions) => ['pending questions:', ...questionLines(questions)],
                     }),
-                    ...footer('spec', run),
+                    ...footer(namespace, run),
                 ]),
             ),
         ),
