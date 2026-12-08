@@ -92,6 +92,7 @@ it.effect('backpressures a burst and delivers every result through a slow sink b
         const started = yield* Deferred.make<void>()
         const consume = yield* Deferred.make<void>()
         const finished = yield* Deferred.make<void>()
+        const readNext = yield* Deferred.make<void>()
         const seen: TranscriptItem[] = []
         const results = Array.from({ length: 100 }, (_, id) => ({
             itemId: String(id),
@@ -114,7 +115,7 @@ it.effect('backpressures a burst and delivers every result through a slow sink b
                     events: Stream.make(stdout(burst[0]!)).pipe(
                         Stream.concat(
                             Stream.unwrap(
-                                Deferred.await(started).pipe(
+                                Deferred.done(readNext, Exit.void).pipe(
                                     Effect.as(
                                         Stream.make(stdout(burst.slice(1).join('')), completion, {
                                             _tag: 'Exit',
@@ -143,6 +144,7 @@ it.effect('backpressures a burst and delivers every result through a slow sink b
 
         yield* Deferred.await(started)
         yield* TestClock.adjust(200)
+        expect(yield* Deferred.isDone(readNext)).toBe(false)
         expect(yield* Deferred.isDone(finished)).toBe(false)
         yield* Deferred.done(consume, Exit.void)
         yield* TestClock.adjust(10_000)
@@ -151,20 +153,17 @@ it.effect('backpressures a burst and delivers every result through a slow sink b
     }),
 )
 
-it.effect.each([false, true])('times out a stuck uninterruptible sink (guest has exited: %s)', (hasExited) =>
+it.effect.each([undefined, 7])('times out a stalled sink and preserves an available exit code (%s)', (exitCode) =>
     Effect.gen(function* () {
         const started = yield* Deferred.make<void>()
-        const release = yield* Deferred.make<void>()
         const stopped = yield* Deferred.make<void>()
-        const transcript = Array.from({ length: hasExited ? 1 : 100 }, (_, id) =>
-            stdout(item('item.completed', { type: 'agent_message', id: String(id), text: 'working' })),
-        )
+        const exited = yield* Deferred.make<number>()
+        const message = stdout(item('item.completed', { type: 'agent_message', id: '1', text: 'working' }))
         const agent = yield* setup(() =>
             Effect.acquireRelease(
                 Effect.succeed({
-                    events: hasExited
-                        ? Stream.make(...transcript, completion, { _tag: 'Exit', code: 0 } satisfies ExecEvent)
-                        : Stream.make(...transcript).pipe(Stream.concat(Stream.never)),
+                    events: Stream.make(message).pipe(Stream.concat(Stream.never)),
+                    awaitExit: Deferred.await(exited),
                     write: () => Effect.void,
                     closeStdin: Effect.void,
                 }),
@@ -172,19 +171,72 @@ it.effect.each([false, true])('times out a stuck uninterruptible sink (guest has
             ),
         )
         const turn = yield* agent
-            .run('fixture', () =>
-                Effect.uninterruptible(Deferred.done(started, Exit.void).pipe(Effect.andThen(Deferred.await(release)))),
-            )
+            .run('fixture', () => Deferred.done(started, Exit.void).pipe(Effect.andThen(Effect.never)))
             .pipe(Effect.forkChild)
         yield* Deferred.await(started)
+
+        if (exitCode !== undefined) {
+            yield* Deferred.succeed(exited, exitCode)
+        }
+
         yield* TestClock.adjust(options.timeoutMs - 1)
         expect(turn.pollUnsafe()).toBeUndefined()
-        expect(yield* Deferred.isDone(stopped)).toBe(hasExited)
+        expect(yield* Deferred.isDone(stopped)).toBe(false)
         yield* TestClock.adjust(1)
-        const exit = turn.pollUnsafe()
-        const didStop = yield* Deferred.isDone(stopped)
-        yield* Deferred.done(release, Exit.void)
-        expect(exit).toEqual(Exit.fail(new AgentError({ reason: 'timeout' })))
-        expect(didStop).toBe(true)
+        expect(yield* Fiber.await(turn)).toEqual(
+            Exit.fail(
+                new AgentError({
+                    reason: 'timeout',
+                    ...(exitCode !== undefined && { exitCode }),
+                }),
+            ),
+        )
+        expect(yield* Deferred.isDone(stopped)).toBe(true)
+    }),
+)
+
+it.effect('stops the guest immediately when the transcript sink fails', () =>
+    Effect.gen(function* () {
+        const stopped = yield* Deferred.make<void>()
+        const message = stdout(item('item.completed', { type: 'agent_message', id: '1', text: 'working' }))
+        const agent = yield* setup(() =>
+            Effect.acquireRelease(
+                Effect.succeed({
+                    events: Stream.make(message).pipe(Stream.concat(Stream.never)),
+                    write: () => Effect.void,
+                    closeStdin: Effect.void,
+                }),
+                () => Deferred.done(stopped, Exit.void),
+            ),
+        )
+
+        expect(yield* Effect.exit(agent.run('fixture', () => Effect.die('sink failed')))).toEqual(
+            Exit.die('sink failed'),
+        )
+        expect(yield* Deferred.isDone(stopped)).toBe(true)
+    }),
+)
+
+it.effect('keeps the valid command output or exit code when the other field is invalid', () =>
+    Effect.gen(function* () {
+        const command = { type: 'command_execution', id: '1', command: 'printf hello' }
+        const seen: TranscriptItem[] = []
+        const agent = yield* setup(() =>
+            Effect.succeed({
+                events: Stream.make(
+                    stdout(item('item.completed', { ...command, aggregated_output: 'hello', exit_code: 'bad' })),
+                    stdout(item('item.completed', { ...command, aggregated_output: false, exit_code: 3 })),
+                    completion,
+                    { _tag: 'Exit', code: 0 } satisfies ExecEvent,
+                ),
+                write: () => Effect.void,
+                closeStdin: Effect.void,
+            }),
+        )
+        yield* agent.run('fixture', (event) => Effect.sync(() => void seen.push(event)))
+        expect(seen).toEqual([
+            { type: 'agent.command.ended', data: { itemId: '1', command: 'printf hello', output: 'hello' } },
+            { type: 'agent.command.ended', data: { itemId: '1', command: 'printf hello', exitCode: 3 } },
+        ])
     }),
 )

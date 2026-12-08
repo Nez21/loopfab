@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { expect, it } from '@effect/vitest'
-import { EventReporter } from '@loopfab/contracts'
+import { AgentError, EventReporter } from '@loopfab/contracts'
 import type { EventSource, RunEvent } from '@loopfab/contracts'
 import { makeAgentFake } from '@loopfab/contracts/testing'
 import { CreateFailed, Sandbox } from '@loopfab/sandbox'
@@ -30,6 +30,7 @@ it.effect('reports an interrupted turn and releases its VM', (context) =>
             Effect.forkChild,
         )
         const source = yield* Deferred.await(started)
+        expect(existsSync(source)).toBe(true)
         yield* Fiber.interrupt(fiber)
         const exit = yield* Fiber.await(fiber)
 
@@ -48,7 +49,8 @@ it.effect('correlates repair turns in the same VM and reports the failed check',
         repository.git('add', 'candidate.txt')
         repository.git('commit', '-m', 'candidate')
         let checks = 0
-        const vm = sandboxFixture(repository.base, repository.bundle(), () =>
+        const candidate = repository.bundle()
+        const vm = sandboxFixture(repository.base, candidate, () =>
             Effect.sync(() => ({
                 exitCode: checks++ === 0 ? 1 : 0,
                 stdout: '',
@@ -88,9 +90,41 @@ it.effect('correlates repair turns in the same VM and reports the failed check',
         expect(steps[1]?.source).toEqual(steps[0]?.source)
         expect(steps[5]?.source).toEqual(steps[4]?.source)
         expect(steps[0]?.source.vm).toBe(steps[4]?.source.vm)
+        expect(steps[0]?.source.turn).toEqual(expect.any(String))
+        expect(steps[4]?.source.turn).toEqual(expect.any(String))
         expect(steps[0]?.source.turn).not.toBe(steps[4]?.source.turn)
+        const saves = events.filter(({ event }) => event.type === 'run.state.saved').map(({ event }) => event.data)
+        expect(saves).toMatchObject([
+            { ref: 'refs/loopfab/runs/build/fixture', status: 'running' },
+            {
+                ref: 'refs/loopfab/runs/build/fixture',
+                status: 'running',
+                checkpointRef: 'refs/loopfab/checkpoints/build/fixture',
+                checkpointCommit: candidate.commit,
+            },
+            { ref: 'refs/loopfab/runs/build/fixture', status: 'finished' },
+        ])
         expect(outcome._tag).toBe('published')
         expect(outcome.checks.map((check) => check._tag === 'exited' && check.exitCode)).toEqual([1, 0])
+    }),
+)
+
+it.effect('reports a turn execution deadline as timeout', (context) =>
+    Effect.gen(function* () {
+        const { base, input } = fixture(context)
+        const vm = sandboxFixture(base)
+        const events: RunEvent[] = []
+        yield* runBuild({
+            ...input,
+            bindAgent: () => makeAgentFake(() => Effect.fail(new AgentError({ reason: 'timeout', exitCode: 7 }))),
+        }).pipe(
+            Effect.provide(vm.layer),
+            Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+        )
+        expect(events).toContainEqual({
+            type: 'turn.ended',
+            data: { outcome: 'timeout', reason: 'timeout', exitCode: 7 },
+        })
     }),
 )
 

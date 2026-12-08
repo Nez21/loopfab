@@ -277,10 +277,10 @@ describe('loopfab review', () => {
             })
             expect(reviewOutputLines(result.id, result.outcome)).toEqual([
                 'review fix-widget: 1 finding(s), 2 group(s)',
-                '- [high bug] src/app.ts:2: Two is off by one.',
-                '  suggestion:',
-                '    Use one.',
-                '    Or three.',
+                '[fix-widget] - [high bug] src/app.ts:2: Two is off by one.',
+                '[fix-widget]   suggestion:',
+                '[fix-widget]     Use one.',
+                '[fix-widget]     Or three.',
             ])
             expect(reviewExitCode(result.outcome)).toBe(4)
         }).pipe(Effect.provide(sandbox)),
@@ -368,13 +368,13 @@ describe('loopfab review', () => {
 
             expect(reviewOutputLines('a', outcome)).toEqual([
                 'review a: 3 finding(s), 2 group(s)',
-                '- [high bug] src/app.ts:4: Two is off by one.',
-                'conformance:',
-                '- [high completeness] Show the name: The name is never shown.',
-                '- [medium correctness] Total every item: The first item is skipped.',
-                '  at: src/total.ts:3-4',
-                '  suggestion:',
-                '    Start at zero.',
+                '[a] - [high bug] src/app.ts:4: Two is off by one.',
+                '[a] conformance:',
+                '[a] - [high completeness] Show the name: The name is never shown.',
+                '[a] - [medium correctness] Total every item: The first item is skipped.',
+                '[a]   at: src/total.ts:3-4',
+                '[a]   suggestion:',
+                '[a]     Start at zero.',
                 'dropped 1 conformance finding(s) whose code was not found',
             ])
             expect(reviewStatusLines('a', { status: 'finished', outcome })).toContain('conformance: complete')
@@ -425,7 +425,7 @@ describe('loopfab review', () => {
 
             expect(reviewOutputLines('a', outcome)).toEqual([
                 'review a: 1 finding(s), 2 group(s)',
-                '- [high bug] src/app.ts:4: kept problem',
+                '[a] - [high bug] src/app.ts:4: kept problem',
                 'filter dropped 1 finding(s) and rejected 1 drop proposal(s)',
             ])
             expect(reviewExitCode(outcome)).toBe(4)

@@ -1,8 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
 import { EventReporter } from '@loopfab/contracts'
 import type { EventSource, RunEvent } from '@loopfab/contracts'
-import { makeRunStateFake } from '@loopfab/contracts/testing'
-import { Effect, Layer, Option } from 'effect'
+import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
+import { Deferred, Effect, Fiber, Layer, Option } from 'effect'
 
 import { GROUPS_FILE, REPORT_FILE, loadReviewRun, runReview } from '../index.ts'
 import type { ReviewRun } from '../index.ts'
@@ -658,18 +658,55 @@ it.effect('correlates fake transcripts with two distinct group turns and journal
         expect(new Set(starts.map(({ source }) => source.vm)).size).toBe(2)
         expect(new Set(starts.map(({ source }) => source.turn)).size).toBe(2)
 
-        for (const { source } of starts) {
-            expect(source.turnLabel).toMatch(/^review-g[12]-r1$/)
-            expect(events).toContainEqual({
+        for (const start of starts) {
+            const { source } = start
+            expect(source.turnLabel).toBe(source.group === 'group-1' ? 'review-g1-r1' : 'review-g2-r1')
+            const message = events.findIndex(
+                ({ event, source: from }) => event.type === 'agent.message' && from.turn === source.turn,
+            )
+            const end = events.findIndex(
+                ({ event, source: from }) => event.type === 'turn.ended' && from.turn === source.turn,
+            )
+            expect(message).toBeGreaterThan(events.indexOf(start))
+            expect(end).toBeGreaterThan(message)
+            expect(events[message]).toEqual({
                 source,
                 event: { type: 'agent.message', data: { itemId: 'reviewing', text: source.turnLabel } },
             })
-            expect(events).toContainEqual({ source, event: { type: 'turn.ended', data: { outcome: 'succeeded' } } })
+            expect(events[end]).toEqual({ source, event: { type: 'turn.ended', data: { outcome: 'succeeded' } } })
         }
 
         const saves = events.filter(({ event }) => event.type === 'run.state.saved').map(({ event }) => event.data)
         expect(saves[0]).toMatchObject({ status: 'running' })
         expect(saves.at(-1)).toMatchObject({ status: 'finished' })
+    }).pipe(
+        Effect.provide(Layer.merge(sandbox, makeRunStateFake())),
+        Effect.provideService(EventReporter, (source, event) => Effect.sync(() => void events.push({ source, event }))),
+    )
+})
+
+it.effect('ends the review turn and its group when interrupted', (context) => {
+    const { commit, reviewInput, sandbox } = stationFixture(context, { reply: () => report() })
+    const head = commit({ 'src/widget.ts': 'export const widget = 1\n' })
+    const events: { event: RunEvent; source: EventSource }[] = []
+
+    return Effect.gen(function* () {
+        const running = yield* Deferred.make<void>()
+        const review = yield* runReview({
+            ...reviewInput(head),
+            bindAgent: () => makeAgentFake(() => Deferred.succeed(running, void 0).pipe(Effect.andThen(Effect.never))),
+        }).pipe(Effect.forkChild)
+        yield* Deferred.await(running)
+        yield* Fiber.interrupt(review)
+        expect(events.filter(({ event }) => event.type !== 'run.state.saved')).toMatchObject([
+            { source: { group: 'group-1' }, event: { type: 'review.group.started' } },
+            { source: { group: 'group-1', turn: expect.any(String) }, event: { type: 'turn.started' } },
+            {
+                source: { group: 'group-1', turn: expect.any(String) },
+                event: { type: 'turn.ended', data: { outcome: 'interrupted' } },
+            },
+            { source: { group: 'group-1' }, event: { type: 'review.group.ended', data: { outcome: 'interrupted' } } },
+        ])
     }).pipe(
         Effect.provide(Layer.merge(sandbox, makeRunStateFake())),
         Effect.provideService(EventReporter, (source, event) => Effect.sync(() => void events.push({ source, event }))),

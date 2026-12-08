@@ -38,6 +38,7 @@ it.effect('emits a structured preview on JSON stdout and a human summary on stde
             {
                 cwd: repository,
                 encoding: 'utf8',
+                timeout: 5000,
             },
         )
         expect(result.status).toBe(0)

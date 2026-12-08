@@ -57,7 +57,10 @@ describe('spec drafting', () => {
     it.effect('repairs the draft from the listed problems', (context) =>
         Effect.gen(function* () {
             const run = specFixture(context, [{ files: DRAFT }, { files: { 'specs/fixture/spec.md': '# Fixed\n' } }], {
-                checks: [{ stdout: 'missing scenario,bad header', exitCode: 0 }, 'ok'],
+                checks: [
+                    { stdout: 'missing scenario,bad header', exitCode: 1 },
+                    { stdout: 'ok', exitCode: 2 },
+                ],
             })
             const events: RunEvent[] = []
             const outcome = yield* runSpec(run.input).pipe(
@@ -66,8 +69,8 @@ describe('spec drafting', () => {
             )
 
             expect(events.filter(({ type }) => type === 'check.ended')).toEqual([
-                { type: 'check.ended', data: { name: 'spec-check', outcome: 'failed', exitCode: 0 } },
-                { type: 'check.ended', data: { name: 'spec-check', outcome: 'succeeded', exitCode: 0 } },
+                { type: 'check.ended', data: { name: 'spec-check', outcome: 'failed', exitCode: 1 } },
+                { type: 'check.ended', data: { name: 'spec-check', outcome: 'succeeded', exitCode: 2 } },
             ])
             expect(outcome).toMatchObject({ _tag: 'published' })
             expect(outcome.checks.map((check) => check.problems)).toEqual([

@@ -13,7 +13,7 @@ import type { Redacted } from 'effect'
 
 import { loadConfig } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
-import { Refused } from './errors.ts'
+import { Refused, withRefusalWorkItem } from './errors.ts'
 import { git } from './git.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest, HostRequest } from './request.ts'
@@ -225,48 +225,51 @@ export const preflight = Effect.fn('cli.preflight')(function* (request: AgentReq
     const issuePath = resolve(request.cwd, request.issue)
     const { workItem, fixed } = yield* readSource(issuePath, stage)
 
-    const repository = yield* repositoryOf(request.cwd)
     const id = workItem.id
-    const recorded = yield* stage.load(id).pipe(
-        Effect.provide(makeGitRunState(repository, stage.name)),
-        Effect.mapError(
-            (failure) => new Refused({ reason: `cannot read run ${id}: ${failure.detail ?? failure.operation}` }),
-        ),
-    )
 
-    if (Option.isSome(recorded)) {
-        const run = recorded.value
+    return yield* Effect.gen(function* () {
+        const repository = yield* repositoryOf(request.cwd)
+        const recorded = yield* stage.load(id).pipe(
+            Effect.provide(makeGitRunState(repository, stage.name)),
+            Effect.mapError(
+                (failure) => new Refused({ reason: `cannot read run ${id}: ${failure.detail ?? failure.operation}` }),
+            ),
+        )
 
-        if (run.status === 'finished') {
-            const outcome = Option.getOrElse(run.outcome, () => 'no outcome')
+        if (Option.isSome(recorded)) {
+            const run = recorded.value
 
-            return yield* refuse(
-                `run ${id} already finished (${outcome}); delete it with \`git update-ref -d ${runReferenceOf(stage.name, id)}\` to start over`,
-            )
+            if (run.status === 'finished') {
+                const outcome = Option.getOrElse(run.outcome, () => 'no outcome')
+
+                return yield* refuse(
+                    `run ${id} already finished (${outcome}); delete it with \`git update-ref -d ${runReferenceOf(stage.name, id)}\` to start over`,
+                )
+            }
+
+            if (run.issue !== issueDigest(workItem.body)) {
+                return yield* refuse(`the issue changed since run ${id} started`)
+            }
         }
 
-        if (run.issue !== issueDigest(workItem.body)) {
-            return yield* refuse(`the issue changed since run ${id} started`)
+        const base = yield* resolveBase(
+            repository,
+            Option.map(recorded, (run) => run.base),
+            id,
+        )
+        yield* checkSubmodules(repository, base)
+        const config = yield* loadConfig(repository, base)
+
+        yield* checkChangeFolder(repository, issuePath, base, fixed)
+
+        if (Option.isNone(recorded)) {
+            yield* cleanWorktree(repository, issuePath)
         }
-    }
 
-    const base = yield* resolveBase(
-        repository,
-        Option.map(recorded, (run) => run.base),
-        id,
-    )
-    yield* checkSubmodules(repository, base)
-    const config = yield* loadConfig(repository, base)
+        yield* refuseExistingBranch(repository, branchOf(stage.name, id))
+        const author = yield* authorOf(repository)
+        yield* checkSandbox
 
-    yield* checkChangeFolder(repository, issuePath, base, fixed)
-
-    if (Option.isNone(recorded)) {
-        yield* cleanWorktree(repository, issuePath)
-    }
-
-    yield* refuseExistingBranch(repository, branchOf(stage.name, id))
-    const author = yield* authorOf(repository)
-    yield* checkSandbox
-
-    return { repository, base, recorded, workItem, fixed, author, key, endpoint, config } satisfies Prepared
+        return { repository, base, recorded, workItem, fixed, author, key, endpoint, config } satisfies Prepared
+    }).pipe(withRefusalWorkItem(id))
 })

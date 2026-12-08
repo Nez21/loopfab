@@ -167,5 +167,5 @@ export const makeRecordSaver = (id: string, revision: Option.Option<string>, sta
         )
         current = Option.some(saved)
         yield* reportSaved(state.namespace ?? stage, id, saved, status, checkpoint)
-    }, Effect.uninterruptible)
+    })
 }

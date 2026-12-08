@@ -8,7 +8,7 @@ import { Effect, Layer, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
-import { Refused, RunEnded } from './errors.ts'
+import { Refused, RunEnded, withRefusalWorkItem } from './errors.ts'
 import { runStage, reportQuestions } from './lifecycle.ts'
 import { output } from './output.ts'
 import { preflight } from './preflight.ts'
@@ -22,45 +22,48 @@ export type SpecStation = (input: SpecInput) => Effect.Effect<SpecOutcome, Stage
 
 export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, station: SpecStation) {
     const prepared = yield* preflight(request, STAGES.spec).pipe(Effect.provide(makeOpenSpec()))
-    const recorded = Option.getOrUndefined(prepared.recorded)
 
-    if (request.finalReview && recorded?.finalReview === false) {
-        return yield* new Refused({ reason: `run ${prepared.workItem.id} did not request final review` })
-    }
+    return yield* Effect.gen(function* () {
+        const recorded = Option.getOrUndefined(prepared.recorded)
 
-    const settings = yield* specSettings(request, prepared.config)
-    const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab spec: ${prepared.workItem.id}`)
+        if (request.finalReview && recorded?.finalReview === false) {
+            return yield* new Refused({ reason: `run ${prepared.workItem.id} did not request final review` })
+        }
 
-    const result: SpecResult = yield* runStage(
-        station({
-            ...attempt,
-            checkTimeoutMs: settings.checkTimeoutMs,
-            maxRepairs: settings.maxRepairs,
-            maxQuestionRounds: settings.maxQuestionRounds,
-            ...(request.finalReview && { finalReview: true }),
-            answers: request.answers,
-            feedback: Option.none(),
-        }),
-        { workItem: prepared.workItem.id, stage: 'spec', step: 'spec' },
-        (outcome) => outcome._tag,
-    ).pipe(
-        Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
-        Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
-        Effect.provide(Layer.merge(makeGitRunState(prepared.repository, 'spec'), makeOpenSpec())),
-    )
+        const settings = yield* specSettings(request, prepared.config)
+        const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab spec: ${prepared.workItem.id}`)
 
-    const finalReview =
-        recorded?.finalReview ??
-        (result._tag === 'finished' ? result.outcome.finalReview : (request.finalReview ?? false))
+        const result: SpecResult = yield* runStage(
+            station({
+                ...attempt,
+                checkTimeoutMs: settings.checkTimeoutMs,
+                maxRepairs: settings.maxRepairs,
+                maxQuestionRounds: settings.maxQuestionRounds,
+                ...(request.finalReview && { finalReview: true }),
+                answers: request.answers,
+                feedback: Option.none(),
+            }),
+            { workItem: prepared.workItem.id, stage: 'spec', step: 'spec' },
+            (outcome) => outcome._tag,
+        ).pipe(
+            Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
+            Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
+            Effect.provide(Layer.merge(makeGitRunState(prepared.repository, 'spec'), makeOpenSpec())),
+        )
 
-    return { id: prepared.workItem.id, resumed: recorded !== undefined, finalReview, result }
+        const finalReview =
+            recorded?.finalReview ??
+            (result._tag === 'finished' ? result.outcome.finalReview : (request.finalReview ?? false))
+
+        return { id: prepared.workItem.id, resumed: recorded !== undefined, finalReview, result }
+    }).pipe(withRefusalWorkItem(prepared.workItem.id))
 })
 
 export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
     request: SpecRequest,
     station: SpecStation,
     ask: Option.Option<Ask<R>>,
-    rerunArgs?: readonly string[],
+    rerunArgs?: (hasFinalReview: boolean) => readonly string[],
 ) {
     let answers = request.answers
 
@@ -76,7 +79,7 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
         yield* reportQuestions(
             { workItem: ran.id, stage: 'spec', step: 'spec' },
             questions,
-            rerunArgs,
+            rerunArgs?.(ran.finalReview),
             result.outcome.planning?.phase === 'alignment' ? result.outcome.planning.brief : undefined,
         )
 

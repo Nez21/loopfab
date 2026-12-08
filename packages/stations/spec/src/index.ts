@@ -665,7 +665,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     source,
                     selected.tree,
                     (result) => problemsOf(result).pipe(Effect.map((problems) => ({ ...result, problems }))),
-                    (result) => result.problems.length > 0,
+                    (result) => result.problems.length === 0,
                 )
                 progress = { ...progress, checks: [...progress.checks, check], reviewCandidate: undefined }
 

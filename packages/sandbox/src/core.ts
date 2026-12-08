@@ -62,6 +62,7 @@ export type SdkExecEvent =
     | { readonly kind: 'exited'; readonly code: number }
 
 export interface SdkExecHandle {
+    readonly wait?: () => Promise<number>
     readonly recv: () => Promise<SdkExecEvent | undefined>
     readonly write: (data: Uint8Array) => Promise<void>
     readonly closeStdin: () => Promise<void>
@@ -211,6 +212,15 @@ const makeVm = (name: string, spec: ResolvedSpec, sdkVm: SdkVm, scrub: (text: st
     const execStreamWithStdin = (command: Command): Effect.Effect<InteractiveExec, RuntimeFailure, Scope.Scope> =>
         Effect.map(open(command, true), (opened) => ({
             events: events(opened),
+            ...(opened.handle.wait !== undefined && {
+                awaitExit: Effect.tryPromise({ try: opened.handle.wait, catch: failure }).pipe(
+                    Effect.tap(() =>
+                        Effect.sync(() => {
+                            opened.exited = true
+                        }),
+                    ),
+                ),
+            }),
             write: (data: Uint8Array | string) =>
                 Effect.tryPromise({
                     try: () => opened.handle.write(typeof data === 'string' ? encoder.encode(data) : data),

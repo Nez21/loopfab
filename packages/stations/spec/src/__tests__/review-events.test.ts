@@ -109,6 +109,7 @@ it.effect('correlates parallel review groups with independent VM turns', (contex
                 vm: expect.any(String),
                 turn: expect.any(String),
                 reviewer: reviewer.id,
+                group: reviewer.id,
                 turnLabel: 'review-' + reviewer.id,
             })
             expect(message.source).toEqual(start?.source)

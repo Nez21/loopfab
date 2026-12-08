@@ -150,7 +150,7 @@ describe('loopfab spec', () => {
             output.length = 0
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 3 })
             expect(inputs[2]).not.toHaveProperty('finalReview')
-            expect(output).toEqual(expect.arrayContaining(['paused: rerun `' + command + '` to continue']))
+            expect(output).toEqual(expect.arrayContaining(['paused: rerun `' + command + " '--review'` to continue"]))
 
             output.length = 0
             const reference = 'refs/loopfab/runs/spec/fix-widget'
@@ -171,7 +171,7 @@ describe('loopfab spec', () => {
             expect(inputs[3]).not.toHaveProperty('finalReview')
             expect(output).toEqual(
                 expect.arrayContaining([
-                    'answer: write the answers to a file and run `' + command + " '--answers' '<file>'`",
+                    'answer: write the answers to a file and run `' + command + " '--review' '--answers' '<file>'`",
                 ]),
             )
         }),

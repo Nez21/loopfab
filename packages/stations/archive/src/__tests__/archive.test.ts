@@ -154,9 +154,17 @@ describe('archive station', () => {
         Effect.gen(function* () {
             const { base, git, candidate, input } = repositoryFixture(context)
             const sandbox = sandboxFixture(base, candidate(ARCHIVED))
-            const outcome = yield* runArchive(input).pipe(Effect.provide(sandbox.layer))
+            const events: RunEvent[] = []
+            const outcome = yield* runArchive(input).pipe(
+                Effect.provide(sandbox.layer),
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
 
             expect(outcome._tag).toBe('archived')
+            expect(events.filter(({ type }) => type === 'check.started' || type === 'check.ended')).toEqual([
+                { type: 'check.started', data: { name: 'archive' } },
+                { type: 'check.ended', data: { name: 'archive', outcome: 'succeeded', exitCode: 0 } },
+            ])
             const head = git('rev-parse', BRANCH)
             expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head })
             expect(git('rev-parse', `${head}^`)).toBe(base)

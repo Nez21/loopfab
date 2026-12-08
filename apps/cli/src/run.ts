@@ -6,6 +6,7 @@ import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
+import { withRefusalWorkItem } from './errors.ts'
 import { runStage } from './lifecycle.ts'
 import { preflight } from './preflight.ts'
 import type { RunRequest } from './request.ts'
@@ -17,8 +18,10 @@ export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, StageFail
 
 export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, build: Build) {
     const prepared = yield* preflight(request, STAGES.build).pipe(Effect.provide(makeOpenSpec()))
-    const settings = yield* buildSettings(request, prepared.config)
-    const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab: ${prepared.workItem.id}`)
+    const settings = yield* buildSettings(request, prepared.config).pipe(withRefusalWorkItem(prepared.workItem.id))
+    const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab: ${prepared.workItem.id}`).pipe(
+        withRefusalWorkItem(prepared.workItem.id),
+    )
 
     const result: RunResult = yield* runStage(
         build({

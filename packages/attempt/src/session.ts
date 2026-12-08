@@ -153,7 +153,7 @@ export const runAgentTurn = (agent: Agent['Service'], vm: string, prompt: string
                     return failure._tag === 'quota'
                         ? { outcome: 'quota' }
                         : {
-                              outcome: failure._tag,
+                              outcome: failure.reason === 'timeout' ? 'timeout' : failure._tag,
                               reason: failure.reason,
                               ...(failure.exitCode !== undefined && { exitCode: failure.exitCode }),
                           }

@@ -1,8 +1,7 @@
 import { Agent, AgentError } from '@loopfab/contracts'
-import type { TranscriptItem, TranscriptSink } from '@loopfab/contracts'
 import { WORK } from '@loopfab/sandbox'
 import type { Command, Vm } from '@loopfab/sandbox'
-import { Cause, Effect, Fiber, Layer, Option, Queue, Ref } from 'effect'
+import { Effect, Layer, Option, Ref, Stream } from 'effect'
 
 import { readOutcome } from './outcome.ts'
 import { saveSession, sessionThread, writeSession } from './session.ts'
@@ -15,43 +14,6 @@ export interface CodexOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 300_000
-const TRANSCRIPT_QUEUE_SIZE = 32
-
-const guestTimeout = () => Effect.fail(new AgentError({ reason: 'timeout' }))
-
-const deliverTranscript = Effect.fnUntraced(function* <E>(
-    run: (sink?: TranscriptSink) => Effect.Effect<void, E>,
-    timeoutMs: number,
-    transcript?: TranscriptSink,
-) {
-    if (transcript === undefined) {
-        return yield* run().pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: guestTimeout }))
-    }
-
-    const queue = yield* Queue.bounded<TranscriptItem, Cause.Done>(TRANSCRIPT_QUEUE_SIZE)
-    const writer = yield* Effect.acquireRelease(
-        Queue.take(queue).pipe(
-            Effect.flatMap((item) => Effect.suspend(() => transcript(item))),
-            Effect.forever,
-            Effect.catchTag('Done', () => Effect.void),
-            Effect.ensuring(Queue.shutdown(queue)),
-            Effect.interruptible,
-            Effect.forkDetach,
-        ),
-        (writer) => Effect.sync(() => writer.interruptUnsafe()).pipe(Effect.andThen(Queue.shutdown(queue))),
-    )
-    const enqueue: TranscriptSink = (item) => Queue.offer(queue, item).pipe(Effect.asVoid)
-
-    return yield* Effect.gen(function* () {
-        const outcome = yield* Effect.result(run(enqueue))
-        yield* Queue.end(queue)
-        yield* Fiber.join(writer)
-
-        if (outcome._tag === 'Failure') {
-            return yield* Effect.fail(outcome.failure)
-        }
-    }).pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: guestTimeout }))
-}, Effect.scoped)
 
 const invocation = (options: CodexOptions): ((thread: string | undefined) => Command) | undefined => {
     const url = URL.parse(options.baseUrl)
@@ -125,18 +87,36 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                         return Effect.fail(new AgentError({ reason: 'configuration' }))
                     }
 
-                    const run = (sink?: TranscriptSink) =>
-                        Effect.scoped(
+                    return Effect.suspend(() => {
+                        let exitCode: number | undefined
+                        const rememberExit = (code: number) =>
+                            Effect.sync(() => {
+                                exitCode = code
+                            })
+                        const run = Effect.scoped(
                             Effect.gen(function* () {
                                 const thread = Option.getOrUndefined(yield* Ref.get(session))
                                 const process = yield* vm.execStreamWithStdin(command(thread))
+
+                                if (transcript !== undefined && process.awaitExit !== undefined) {
+                                    yield* process.awaitExit.pipe(
+                                        Effect.flatMap(rememberExit),
+                                        Effect.ignore,
+                                        Effect.forkChild({ startImmediately: true }),
+                                    )
+                                }
+
                                 yield* Effect.zip(
                                     process.write(prompt).pipe(Effect.andThen(process.closeStdin)),
                                     readOutcome(
-                                        process.events,
+                                        process.events.pipe(
+                                            Stream.tap((event) =>
+                                                event._tag === 'Exit' ? rememberExit(event.code) : Effect.void,
+                                            ),
+                                        ),
                                         thread,
                                         (started) => Ref.set(session, Option.some(started)),
-                                        sink,
+                                        transcript,
                                     ),
                                     { concurrent: true },
                                 )
@@ -145,7 +125,19 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                             Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError({ reason: 'runtime' }))),
                         )
 
-                    return deliverTranscript(run, timeoutMs, transcript)
+                        return run.pipe(
+                            Effect.timeoutOrElse({
+                                duration: timeoutMs,
+                                orElse: () =>
+                                    Effect.fail(
+                                        new AgentError({
+                                            reason: 'timeout',
+                                            ...(exitCode !== undefined && { exitCode }),
+                                        }),
+                                    ),
+                            }),
+                        )
+                    })
                 },
             }
         }),

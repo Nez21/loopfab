@@ -36,14 +36,10 @@ const decodeCommand = Schema.decodeUnknownOption(
         }),
     }),
 )
-const decodeCommandResult = Schema.decodeUnknownOption(
-    Schema.Struct({
-        item: Schema.Struct({
-            aggregated_output: Schema.optionalKey(Schema.String),
-            exit_code: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-        }),
-    }),
+const decodeCommandOutput = Schema.decodeUnknownOption(
+    Schema.Struct({ item: Schema.Struct({ aggregated_output: Schema.String }) }),
 )
+const decodeCommandExit = Schema.decodeUnknownOption(Schema.Struct({ item: Schema.Struct({ exit_code: Schema.Int }) }))
 
 const reportItem = (sink: TranscriptSink, type: string, json: unknown) => {
     if (type === 'item.completed') {
@@ -72,15 +68,16 @@ const reportItem = (sink: TranscriptSink, type: string, json: unknown) => {
         return sink({ type: 'agent.command.started', data: { itemId: id, command } })
     }
 
-    const result = Option.getOrUndefined(decodeCommandResult(json))?.item
+    const output = Option.getOrUndefined(decodeCommandOutput(json))?.item.aggregated_output
+    const exitCode = Option.getOrUndefined(decodeCommandExit(json))?.item.exit_code
 
     return sink({
         type: 'agent.command.ended',
         data: {
             itemId: id,
             command,
-            ...(result?.aggregated_output !== undefined && { output: result.aggregated_output }),
-            ...(typeof result?.exit_code === 'number' && { exitCode: result.exit_code }),
+            ...(output !== undefined && { output }),
+            ...(exitCode !== undefined && { exitCode }),
         },
     })
 }

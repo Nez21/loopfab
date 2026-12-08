@@ -24,8 +24,10 @@ const keyInput = (name: string, input?: string): Terminal.UserInput => ({
     input: Option.fromNullishOr(input),
 })
 
+const unexpectedStation = () => Effect.die('unexpected station')
+
 describe('JSON command output', () => {
-    const modes = ['file', 'terminal', 'separator', 'cancelled'] as const
+    const modes = ['file', 'terminal', 'separator', 'cancelled', 'repeat'] as const
 
     it.effect.each(modes)('keeps questions and %s answers working', (mode, context) =>
         Effect.gen(function* () {
@@ -54,7 +56,7 @@ describe('JSON command output', () => {
                                     finalReview: false,
                                     reviewCandidate: undefined,
                                     reviewStages: [],
-                                    ...(Option.isNone(input.answers)
+                                    ...(mode === 'repeat' || Option.isNone(input.answers)
                                         ? {
                                               _tag: 'questions' as const,
                                               questions: [question],
@@ -84,7 +86,8 @@ describe('JSON command output', () => {
             rmSync(join(repository, request.issue))
             write(repository, issue, '---\nid: fix-widget\n---\nFix the widget.\n')
             const key = "fake'key"
-            const args = ['spec', '--json', '--model', `model ${key}\tvalue`, '--agent-image', IMAGE, '--', issue]
+            const model = mode === 'repeat' ? 'fixture-model' : `model ${key}\tvalue`
+            const args = ['spec', '--json', '--model', model, '--agent-image', IMAGE, '--', issue]
             const run = (argv: string[]) =>
                 cli(argv).pipe(
                     Effect.updateService(Terminal.Terminal, (terminal) => ({
@@ -135,10 +138,14 @@ describe('JSON command output', () => {
                     .find(({ type }) => type === 'question.asked')
                 const resume: string[] = asked.data.rerunArgs
                 expect(
-                    yield* run([resume[1]!, '--answers', join(answers, 'answers.txt'), ...resume.slice(2)]),
+                    yield* run(
+                        resume
+                            .slice(1)
+                            .map((argument) => (argument === '<file>' ? join(answers, 'answers.txt') : argument)),
+                    ),
                 ).toMatchObject({
                     _tag: 'RunEnded',
-                    code: 4,
+                    code: mode === 'repeat' ? 5 : 4,
                 })
                 expect(received).toEqual([Option.none(), Option.some('left')])
             }
@@ -154,26 +161,43 @@ describe('JSON command output', () => {
                     step: 'spec',
                     data: expect.objectContaining({
                         questions: [{ ...question, number: 1, context: 'A design brief' }],
-                        rerunArgs: ['loopfab', ...args.map((argument) => argument.replaceAll(key, '[redacted]'))],
+                        rerunArgs: [
+                            'loopfab',
+                            ...args.slice(0, -2).map((argument) => argument.replaceAll(key, '[redacted]')),
+                            '--answers',
+                            '<file>',
+                            '--',
+                            issue,
+                        ],
                     }),
                 }),
             )
-            const { rerun, rerunArgs } = events.find(({ type }) => type === 'question.asked').data
-            expect(rerun).toBeUndefined()
+            const { rerun, rerunArgs } = events.findLast(({ type }) => type === 'question.asked').data
             expect(rerunArgs.slice(-2)).toEqual(['--', issue])
-            expect(rerunArgs).toContain('model [redacted]\tvalue')
+            expect(rerunArgs).toContain('<file>')
+            expect(rerunArgs.join(' ')).not.toContain('answers.txt')
+
+            if (mode === 'repeat') {
+                expect(rerun).toContain("'--answers' '<file>'")
+                expect(bytes.stderr).toContain("'--answers' '<file>'")
+                expect(bytes.stderr).not.toContain('answers.txt')
+            } else {
+                expect(rerun).toBeUndefined()
+                expect(rerunArgs).toContain('model [redacted]\tvalue')
+            }
 
             if (mode === 'file' || mode === 'separator') {
                 expect(bytes.stderr).toContain('The rerun command cannot be shown exactly.')
             }
 
+            const data =
+                mode === 'repeat'
+                    ? { exitCode: 5, outcome: 'questions', rerunArgs }
+                    : { exitCode: 4, outcome: 'no-changes' }
             expect(events.at(-1)).toMatchObject({
                 type: 'command.ended',
                 workItem: 'fix-widget',
-                data:
-                    mode === 'cancelled'
-                        ? { exitCode: 130, outcome: 'interrupted' }
-                        : { exitCode: 4, outcome: 'no-changes' },
+                data: mode === 'cancelled' ? { exitCode: 130, outcome: 'interrupted' } : data,
             })
         }),
     )
@@ -263,10 +287,53 @@ describe('JSON command output', () => {
                     data: {
                         exitCode,
                         outcome: { saved: 'stop', quota: 'paused', conflict: 'failed', locked: 'failed' }[mode],
-                        ...(mode === 'quota' && { rerunArgs: ['loopfab', ...argv] }),
+                        ...(mode !== 'saved' && { rerunArgs: ['loopfab', ...argv] }),
                     },
                 })
             }),
+    )
+
+    it.effect('includes the resolved work item when workflow preflight refuses', (context) =>
+        Effect.gen(function* () {
+            const { repository, request } = repositoryFixture(context)
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+            context.onTestFinished(() => cwd.mockRestore())
+            const events: unknown[] = []
+            const argv = ['run', 'missing-workflow', request.issue, '--json']
+            const cli = Command.runWith(
+                makeCli(
+                    {
+                        spec: unexpectedStation,
+                        build: unexpectedStation,
+                        archive: unexpectedStation,
+                        review: unexpectedStation,
+                        ask: Option.none(),
+                    },
+                    (channel, text) =>
+                        Effect.sync(() => {
+                            if (channel === 'stdout') {
+                                events.push(JSON.parse(text))
+                            }
+                        }),
+                    argv,
+                ),
+                { version: '0.0.0', renderErrors: false },
+            )
+            const error = yield* cli(argv).pipe(
+                Effect.provide(
+                    Layer.mergeAll(
+                        NodeServices.layer,
+                        makeSandboxFake().layer,
+                        ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fake-key' })),
+                    ),
+                ),
+                Effect.flip,
+            )
+            expect(error).toMatchObject({ code: 2 })
+            expect(events).toMatchObject([
+                { type: 'command.ended', workItem: 'fix-widget', data: { outcome: 'refused', exitCode: 2 } },
+            ])
+        }),
     )
 })
 

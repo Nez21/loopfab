@@ -261,18 +261,21 @@ export const runReview = (shouldRetry: boolean, ...args: Parameters<typeof revie
 
     const attempt = reviewAssignment(...args)
 
-    return reportOperation(
-        attempt.pipe(
-            Effect.flatMap((result) =>
-                shouldRetry &&
-                (result._tag === 'agent-error' ||
-                    (result._tag === 'reviewed' && result.review.result._tag === 'incomplete'))
-                    ? attempt
-                    : Effect.succeed(result),
+    return withEventSource(
+        reportOperation(
+            attempt.pipe(
+                Effect.flatMap((result) =>
+                    shouldRetry &&
+                    (result._tag === 'agent-error' ||
+                        (result._tag === 'reviewed' && result.review.result._tag === 'incomplete'))
+                        ? attempt
+                        : Effect.succeed(result),
+                ),
             ),
+            { type: 'review.group.started', data: { name } },
+            (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
+            (result) => ({ outcome: result._tag === 'reviewed' ? result.review.result._tag : result._tag }),
         ),
-        { type: 'review.group.started', data: { name } },
-        (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
-        (result) => ({ outcome: result._tag === 'reviewed' ? result.review.result._tag : result._tag }),
+        { group: name },
     )
 }

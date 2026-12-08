@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
-import { Config, Console, Effect, Option } from 'effect'
+import { Config, Effect, Option } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import type { Prompt } from 'effect/cli'
 
@@ -8,10 +8,11 @@ import { redirectAsk } from './ask.ts'
 import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
-import { defaultWriter, output, runWithOutput } from './output.ts'
+import { defaultWriter, output, runWithOutput, writeDiagnostic } from './output.ts'
+import type { Protect } from './output.ts'
 import type { AgentRequest } from './request.ts'
 import { BASE_URL_ENV } from './request.ts'
-import { shellCommand } from './rerun.ts'
+import { insertFlags, shellCommand, withAnswersPlaceholder } from './rerun.ts'
 import { reviewPreview, reviewExitCode, reviewOutputLines, reviewResultLines, reviewWork } from './review.ts'
 import type { Review } from './review.ts'
 import { runIssue } from './run.ts'
@@ -113,7 +114,7 @@ const agentRequest = (flags: AgentFlags, key: AgentRequest['key']) => {
     }
 }
 
-const endRefused = (refused: Refused, workItem?: string) =>
+const endRefused = (refused: Refused, workItem = refused.workItem) =>
     output
         .error(`refused: ${refused.reason}`)
         .pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 2, ...(workItem !== undefined && { workItem }) }))))
@@ -144,7 +145,7 @@ const rerunHint =
 
         return command === undefined
             ? 'The rerun command cannot be shown exactly.'
-            : protect(prefix) + '`' + command + '`' + protect(suffix)
+            : prefix + '`' + command + '`' + suffix
     }
 
 const lastStep = (result: WorkflowResult) => {
@@ -173,17 +174,24 @@ const stepDetails = (result: WorkflowResult, answerArgs: readonly string[]) => {
     }
 
     const last = found.value
+    const description = (protect: Protect) => describeStepRun(last, protect)
 
     if (last.stage === 'archive') {
-        return [describeStepRun(last), ...archiveOutputLines(last.outcome).map((line) => labelLines(line, last.step))]
+        return [description, ...archiveOutputLines(last.outcome).map((line) => labelLines(line, last.step))]
     }
 
     if (last.stage === 'review') {
-        return [describeStepRun(last), ...reviewResultLines(last.outcome).map((line) => labelLines(line, last.step))]
+        return [
+            (protect: Protect) =>
+                [
+                    description(protect),
+                    ...reviewResultLines(last.outcome, protect).map((line) => labelLines(line, protect(last.step))),
+                ].join('\n'),
+        ]
     }
 
     if (last.stage !== 'spec') {
-        return [describeStepRun(last)]
+        return [description]
     }
 
     const { outcome } = last
@@ -191,7 +199,7 @@ const stepDetails = (result: WorkflowResult, answerArgs: readonly string[]) => {
     switch (outcome._tag) {
         case 'questions': {
             return [
-                describeStepRun(last),
+                description,
                 ...planningLines(outcome.planning, last.step),
                 ...questionLines(outcome.questions, last.step),
                 rerunHint('answer: write the answers to a file and run ', answerArgs),
@@ -199,32 +207,21 @@ const stepDetails = (result: WorkflowResult, answerArgs: readonly string[]) => {
         }
 
         case 'check-failed': {
-            return [describeStepRun(last), ...problemLines(outcome.problems).map((line) => labelLines(line, last.step))]
+            return [description, ...problemLines(outcome.problems).map((line) => labelLines(line, last.step))]
         }
 
         case 'review-failed': {
-            return [describeStepRun(last), ...findingLines(outcome).map((line) => labelLines(line, last.step))]
+            return [description, ...findingLines(outcome).map((line) => labelLines(line, last.step))]
         }
 
         default: {
-            return [describeStepRun(last)]
+            return [description]
         }
     }
 }
 
 export const makeCli = (stations: Stations, write = defaultWriter, argv = process.argv.slice(2)) => {
     const args = ['loopfab', ...argv]
-
-    const answerArgs = (hasAnswers: boolean) => {
-        if (hasAnswers) {
-            return args
-        }
-
-        const separator = args.indexOf('--')
-        const position = separator === -1 ? args.length : separator
-
-        return [...args.slice(0, position), '--answers', '<file>', ...args.slice(position)]
-    }
 
     const rerun = rerunHint('rerun ', args, ' to continue')
     const paused = rerunHint('paused: rerun ', args, ' to continue')
@@ -249,13 +246,11 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
         },
         (flags) =>
-            runWithOutput(flags.json, 'spec', write, (key, beginShutdown) =>
+            runWithOutput(flags.json, 'spec', write, (key) =>
                 Effect.gen(function* () {
                     const request = agentRequest(flags, key)
                     const answers = yield* readAnswers(flags.answers).pipe(
-                        Effect.catchTag('Refused', (refused) =>
-                            beginShutdown.pipe(Effect.andThen(endRefused(refused))),
-                        ),
+                        Effect.catchTag('Refused', (refused) => endRefused(refused)),
                     )
                     const specRequest = {
                         ...request,
@@ -270,23 +265,21 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         specRequest,
                         stations.spec,
                         redirectAsk(stations.ask, flags.json),
-                        args,
-                    ).pipe(
-                        Effect.catchTag('Refused', (refused) =>
-                            beginShutdown.pipe(Effect.andThen(endRefused(refused))),
-                        ),
-                    )
+                        (finalReview) =>
+                            withAnswersPlaceholder(finalReview && !flags.review ? insertFlags(args, '--review') : args),
+                    ).pipe(Effect.catchTag('Refused', (refused) => endRefused(refused)))
                     const { result } = ran
-                    yield* beginShutdown
+                    const specArgs = ran.finalReview && !flags.review ? insertFlags(args, '--review') : args
 
                     if (result._tag === 'failed') {
-                        yield* printAll(output.error, [...failureDetails('spec', result.failure), rerun])
+                        yield* output.error((protect) => failureDetails('spec', result.failure, protect).join('\n'))
+                        yield* output.error(rerunHint('rerun ', specArgs, ' to continue'))
 
-                        return yield* finish(ran.id, exitCode(result), result._tag)
+                        return yield* finish(ran.id, exitCode(result), result._tag, specArgs)
                     }
 
                     const { outcome } = result
-                    yield* output.log(describeSpecOutcome(outcome))
+                    yield* output.log((protect) => describeSpecOutcome(outcome, protect))
 
                     switch (outcome._tag) {
                         case 'questions': {
@@ -295,7 +288,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                                 ...questionLines(outcome.questions, 'spec'),
                                 rerunHint(
                                     'answer: write the answers to a file and run ',
-                                    answerArgs(Option.isSome(flags.answers)),
+                                    withAnswersPlaceholder(specArgs),
                                 ),
                             ])
                             break
@@ -318,7 +311,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         }
 
                         case 'quota': {
-                            yield* output.log(paused)
+                            yield* output.log(rerunHint('paused: rerun ', specArgs, ' to continue'))
                             break
                         }
 
@@ -334,12 +327,10 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         }
                     }
 
-                    return yield* finish(
-                        ran.id,
-                        exitCode(result),
-                        outcome._tag,
-                        outcome._tag === 'quota' || outcome._tag === 'questions' ? args : undefined,
-                    )
+                    const resume = outcome._tag === 'quota' ? specArgs : undefined
+                    const next = outcome._tag === 'questions' ? withAnswersPlaceholder(specArgs) : resume
+
+                    return yield* finish(ran.id, exitCode(result), outcome._tag, next)
                 }),
             ),
     ).pipe(Command.withDescription('Draft or continue the spec for an issue file'))
@@ -356,7 +347,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             maxRepairs: count('max-repairs', 'Repair turns allowed after a failed check', DEFAULTS.maxRepairs),
         },
         (flags) =>
-            runWithOutput(flags.json, 'build', write, (key, beginShutdown) =>
+            runWithOutput(flags.json, 'build', write, (key) =>
                 Effect.gen(function* () {
                     const ran = yield* runIssue(
                         {
@@ -365,18 +356,14 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                             maxRepairs: flags.maxRepairs,
                         },
                         stations.build,
-                    ).pipe(
-                        Effect.catchTag('Refused', (refused) =>
-                            beginShutdown.pipe(Effect.andThen(endRefused(refused))),
-                        ),
-                    )
-
-                    yield* beginShutdown
+                    ).pipe(Effect.catchTag('Refused', (refused) => endRefused(refused)))
 
                     if (ran.result._tag === 'failed') {
-                        yield* printAll(output.error, [...failureDetails('build', ran.result.failure), rerun])
+                        const { failure } = ran.result
+                        yield* output.error((protect) => failureDetails('build', failure, protect).join('\n'))
+                        yield* output.error(rerun)
                     } else {
-                        yield* output.log(summary(ran.result))
+                        yield* output.log((protect) => summary(ran.result, protect))
 
                         if (ran.result.outcome._tag === 'quota') {
                             yield* output.log(paused)
@@ -387,7 +374,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         ran.id,
                         exitCode(ran.result),
                         ran.result._tag === 'finished' ? ran.result.outcome._tag : ran.result._tag,
-                        ran.result._tag === 'finished' && ran.result.outcome._tag === 'quota' ? args : undefined,
+                        ran.result._tag === 'failed' || ran.result.outcome._tag === 'quota' ? args : undefined,
                     )
                 }),
             ),
@@ -409,14 +396,13 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
         },
         (flags) =>
-            runWithOutput(flags.json, 'run', write, (key, beginShutdown) =>
+            runWithOutput(flags.json, 'run', write, (key) =>
                 Effect.gen(function* () {
                     const request = agentRequest(flags, key)
                     const answers = yield* readAnswers(flags.answers).pipe(
-                        Effect.catchTag('Refused', (refused) =>
-                            beginShutdown.pipe(Effect.andThen(endRefused(refused))),
-                        ),
+                        Effect.catchTag('Refused', (refused) => endRefused(refused)),
                     )
+                    const answersHint = withAnswersPlaceholder(args)
                     const workflowRequest = {
                         ...request,
                         json: flags.json,
@@ -433,30 +419,29 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                             review: stations.review,
                         },
                         redirectAsk(stations.ask, flags.json),
-                        args,
+                        answersHint,
                     ).pipe(
                         Effect.catchTags({
-                            Refused: (refused) => beginShutdown.pipe(Effect.andThen(endRefused(refused))),
+                            Refused: (refused) => endRefused(refused),
                             WorkflowSaveFailure: ({ workItem, failure }) =>
-                                beginShutdown
+                                output
+                                    .error((protect) => failureDetails('workflow', failure, protect).join('\n'))
                                     .pipe(
+                                        Effect.andThen(output.error(rerun)),
                                         Effect.andThen(
-                                            printAll(output.error, [...failureDetails('workflow', failure), rerun]),
+                                            Effect.fail(new RunEnded({ code: 1, workItem, rerunArgs: args })),
                                         ),
-                                    )
-                                    .pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1, workItem })))),
+                                    ),
                         }),
                     )
                     const { result } = ran
-                    const answersHint = answerArgs(Option.isSome(flags.answers))
-                    yield* beginShutdown
 
                     switch (result._tag) {
                         case 'failed': {
-                            yield* printAll(output.error, [
-                                ...failureDetails(`step ${result.step}`, result.failure),
-                                rerun,
-                            ])
+                            yield* output.error((protect) =>
+                                failureDetails('step ' + protect(result.step), result.failure, protect).join('\n'),
+                            )
+                            yield* output.error(rerun)
                             break
                         }
 
@@ -490,11 +475,16 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         }
                     }
 
+                    const requiresAnswers =
+                        result._tag === 'awaiting-approval' ||
+                        (result._tag === 'paused' && result.last.outcome._tag === 'questions')
+                    const resume = result._tag === 'paused' || result._tag === 'failed' ? args : undefined
+
                     return yield* finish(
                         ran.id,
                         workflowExitCode(result),
                         result._tag === 'ended' ? result.end : result._tag,
-                        result._tag === 'paused' || result._tag === 'awaiting-approval' ? args : undefined,
+                        requiresAnswers ? answersHint : resume,
                     )
                 }),
             ),
@@ -506,15 +496,18 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
         Effect.fn(function* ({ id }) {
             const lines = yield* showStatus(process.cwd(), id).pipe(
                 Effect.catchTags({
-                    Refused: (refused) => endRefused(refused),
+                    Refused: (refused) =>
+                        writeDiagnostic(write, `refused: ${refused.reason}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                        ),
                     UnknownRun: (unknown) =>
-                        Console.error(`no run recorded for ${unknown.id}`).pipe(
+                        writeDiagnostic(write, `no run recorded for ${unknown.id}`).pipe(
                             Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
                         ),
                 }),
             )
 
-            yield* printAll(Console.log, lines)
+            yield* printAll((line: string) => write('stdout', line + '\n'), lines)
         }),
     ).pipe(Command.withDescription('Show recorded runs of every stage'))
 
@@ -540,17 +533,14 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             dnsAllowPrivate: agentFlags.dnsAllowPrivate,
         },
         (flags) =>
-            runWithOutput(flags.json, 'review', write, (key, beginShutdown) =>
+            runWithOutput(flags.json, 'review', write, (key) =>
                 Effect.gen(function* () {
                     if (flags.preview) {
                         const { lines, plan } = yield* reviewPreview(process.cwd(), flags.id).pipe(
-                            Effect.catchTag('Refused', (refused) =>
-                                beginShutdown.pipe(Effect.andThen(endRefused(refused, flags.id))),
-                            ),
+                            Effect.catchTag('Refused', (refused) => endRefused(refused, flags.id)),
                         )
 
-                        yield* beginShutdown
-                        yield* printAll(output.log, lines)
+                        yield* output.log((protect) => lines(protect).join('\n'))
 
                         return { workItem: flags.id, exitCode: 0, outcome: 'preview', preview: plan }
                     }
@@ -571,19 +561,20 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         stations.review,
                     ).pipe(
                         Effect.catchTags({
-                            Refused: (refused) => beginShutdown.pipe(Effect.andThen(endRefused(refused, flags.id))),
+                            Refused: (refused) => endRefused(refused, flags.id),
                             StageFailure: (failure) =>
-                                beginShutdown.pipe(
-                                    Effect.andThen(
-                                        printAll(output.error, [...failureDetails('review', failure), rerun]),
+                                output
+                                    .error((protect) => failureDetails('review', failure, protect).join('\n'))
+                                    .pipe(
+                                        Effect.andThen(output.error(rerun)),
+                                        Effect.andThen(
+                                            Effect.fail(new RunEnded({ code: 1, workItem: flags.id, rerunArgs: args })),
+                                        ),
                                     ),
-                                    Effect.andThen(Effect.fail(new RunEnded({ code: 1, workItem: flags.id }))),
-                                ),
                         }),
                     )
 
-                    yield* beginShutdown
-                    yield* printAll(output.log, reviewOutputLines(result.id, result.outcome))
+                    yield* output.log((protect) => reviewOutputLines(result.id, result.outcome, protect).join('\n'))
 
                     if (result.outcome._tag === 'quota') {
                         yield* output.log(paused)

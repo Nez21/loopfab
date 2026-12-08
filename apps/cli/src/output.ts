@@ -1,23 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { fstatSync } from 'node:fs'
 import type { Writable } from 'node:stream'
 
 import { EventReporter, reportEvent, withEventSource } from '@loopfab/contracts'
 import type { EventSource, RunEvent } from '@loopfab/contracts'
-import {
-    Clock,
-    Config,
-    Console,
-    Context,
-    Deferred,
-    Effect,
-    Fiber,
-    Logger,
-    Option,
-    Redacted,
-    Runtime,
-    Semaphore,
-} from 'effect'
+import { Clock, Config, Console, Context, Effect, Fiber, Logger, Option, Redacted, Semaphore } from 'effect'
 import type { Terminal } from 'effect'
 
 import { RunEnded } from './errors.ts'
@@ -27,19 +12,13 @@ import { shellCommand } from './rerun.ts'
 type Channel = 'stdout' | 'stderr'
 type WriteOutput = ((channel: Channel, text: string) => Effect.Effect<void>) & {
     readonly closed?: Effect.Effect<never>
-    readonly drop?: (channel: Channel) => Effect.Effect<void>
-    readonly warn?: (channel: Channel, text: string) => Effect.Effect<void>
 }
-type Protect = (text: string) => string
+export type Protect = (text: string) => string
 type OutputLine = string | ((protect: Protect) => string)
 type Display = (channel: Channel, text: OutputLine, hasTerminalControl?: boolean) => Effect.Effect<void>
 type Key = Option.Option<Redacted.Redacted<string>>
 
-const SHUTDOWN_MS = 5000
 const exitOutcomes: Partial<Record<number, string>> = { 2: 'refused', 130: 'interrupted' }
-const droppedWarning = (count: number) =>
-    `warning: output delivery timed out; dropped ${count} ${count === 1 ? 'event' : 'events'}\n`
-
 const consoleWrite: WriteOutput = (channel, text) =>
     (channel === 'stdout' ? Console.log : Console.error)(text.replace(/\n$/, ''))
 
@@ -132,49 +111,126 @@ interface CommandResult {
     readonly preview?: Extract<RunEvent, { readonly type: 'command.ended' }>['data']['preview']
 }
 
-class OutputClosed extends Error {}
-
-const protectValues = (value: unknown, protect: Protect): unknown => {
-    if (typeof value === 'string') {
-        return protect(value)
-    }
-
-    if (Array.isArray(value)) {
-        return value.map((item: unknown) => protectValues(item, protect))
-    }
-
-    if (value !== null && typeof value === 'object') {
-        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, protectValues(item, protect)]))
-    }
-
-    return value
-}
-
 const protectEvent = (event: RunEvent, protect: Protect): RunEvent => {
-    const protectedEvent = { ...event, data: protectValues(event.data, protect) } as RunEvent
+    switch (event.type) {
+        case 'agent.message': {
+            return { ...event, data: { itemId: protect(event.data.itemId), text: protect(event.data.text) } }
+        }
 
-    if ((event.type === 'question.asked' || event.type === 'command.ended') && event.data.rerunArgs !== undefined) {
-        return {
-            ...protectedEvent,
-            data: { ...protectedEvent.data, rerun: shellCommand(event.data.rerunArgs, protect) },
-        } as RunEvent
+        case 'agent.command.started':
+
+        case 'agent.command.ended': {
+            const { itemId, command } = event.data
+
+            return {
+                ...event,
+                data: {
+                    ...event.data,
+                    itemId: protect(itemId),
+                    command: protect(command),
+                    ...('output' in event.data &&
+                        event.data.output !== undefined && { output: protect(event.data.output) }),
+                },
+            }
+        }
+
+        case 'question.asked':
+
+        case 'command.ended': {
+            const { rerunArgs } = event.data
+            const rerun =
+                rerunArgs === undefined
+                    ? {}
+                    : {
+                          rerunArgs: rerunArgs.map((text) => protect(text)),
+                          rerun: shellCommand(rerunArgs, protect),
+                      }
+
+            if (event.type === 'question.asked') {
+                const questions = event.data.questions.map(({ question, context, options, number }) => ({
+                    question: protect(question),
+                    number,
+                    ...(context !== undefined && { context: protect(context) }),
+                    ...(options !== undefined && { options: options.map((text) => protect(text)) }),
+                }))
+
+                return { ...event, data: { ...event.data, questions, ...rerun } }
+            }
+
+            const { preview } = event.data
+
+            return {
+                ...event,
+                data: {
+                    ...event.data,
+                    ...rerun,
+                    ...(preview !== undefined && {
+                        preview: {
+                            ...preview,
+                            base: protect(preview.base),
+                            head: protect(preview.head),
+                            rules: preview.rules.map((text) => protect(text)),
+                            files: preview.files.map(({ file, rules, ...entry }) => ({
+                                ...entry,
+                                file: {
+                                    path: protect(file.path),
+                                    ...(file.previousPath !== undefined && {
+                                        previousPath: protect(file.previousPath),
+                                    }),
+                                },
+                                ...(rules !== undefined && { rules: rules.map((text) => protect(text)) }),
+                            })),
+                            groups: preview.groups.map((group) => ({
+                                ...group,
+                                files: group.files.map((text) => protect(text)),
+                                rules: group.rules.map((text) => protect(text)),
+                            })),
+                        },
+                    }),
+                },
+            }
+        }
+
+        case 'run.state.saved': {
+            const { ref, revision, checkpointRef, checkpointCommit } = event.data
+
+            return {
+                ...event,
+                data: {
+                    ...event.data,
+                    ref: protect(ref),
+                    revision: protect(revision),
+                    ...(checkpointRef !== undefined && { checkpointRef: protect(checkpointRef) }),
+                    ...(checkpointCommit !== undefined && { checkpointCommit: protect(checkpointCommit) }),
+                },
+            }
+        }
+
+        case 'published': {
+            return { ...event, data: { branch: protect(event.data.branch), commit: protect(event.data.commit) } }
+        }
+
+        default: {
+            return event
+        }
     }
-
-    return protectedEvent
 }
 
 export const streamOutput = (stdout: Writable, stderr: Writable) => {
-    const dropped = new Set<Channel>()
-    const closedOutput = Effect.die(new OutputClosed('output closed'))
-    const getStream = (channel: Channel) => (channel === 'stdout' ? stdout : stderr)
+    const streams = { stdout, stderr }
     const write = (channel: Channel, text: string) =>
         Effect.callback<void>((resume) => {
-            const stream = getStream(channel)
+            const stream = streams[channel]
 
             if (!stream.writable) {
-                resume(closedOutput)
+                resume(Effect.interrupt)
 
                 return
+            }
+
+            const onClose = () => {
+                cleanup()
+                resume(Effect.interrupt)
             }
 
             const cleanup = () => {
@@ -182,229 +238,98 @@ export const streamOutput = (stdout: Writable, stderr: Writable) => {
                 stream.off('close', onClose)
             }
 
-            const onClose = () => {
-                cleanup()
-                resume(closedOutput)
-            }
-
             stream.once('error', onClose)
             stream.once('close', onClose)
-            const accepted = stream.write(text, 'utf8', (error) => {
+            stream.write(text, 'utf8', (error) => {
                 if (error) {
-                    resume(closedOutput)
+                    resume(Effect.interrupt)
                 } else {
                     cleanup()
                     resume(Effect.void)
                 }
             })
-
-            if (text !== '' && accepted && stream.writable && stream.writableLength === 0) {
-                cleanup()
-                resume(Effect.void)
-            }
-
-            return Effect.sync(cleanup)
         })
 
     const closed = Effect.callback<never>((resume) => {
-        const onClose = () => {
-            if (!dropped.has('stdout')) {
-                resume(closedOutput)
+        const onClose = () => resume(Effect.interrupt)
+        const watched = new Set([stdout, stderr])
+
+        for (const stream of watched) {
+            if (!stream.writable) {
+                onClose()
+
+                return
             }
         }
 
-        if (!stdout.writable) {
-            onClose()
-
-            return
+        for (const stream of watched) {
+            stream.on('error', onClose)
+            stream.on('close', onClose)
+            stream.on('finish', onClose)
         }
-
-        stdout.on('error', onClose)
-        stdout.on('close', onClose)
-        stdout.on('finish', onClose)
 
         return Effect.sync(() => {
-            stdout.off('error', onClose)
-            stdout.off('close', onClose)
-            stdout.off('finish', onClose)
+            for (const stream of watched) {
+                stream.off('error', onClose)
+                stream.off('close', onClose)
+                stream.off('finish', onClose)
+            }
         })
     })
 
-    const drop = (channel: Channel) =>
-        Effect.sync(() => {
-            dropped.add(channel)
-            getStream(channel).destroy()
-        })
-    const warn = (channel: Channel, text: string) =>
-        Effect.sync(() => {
-            const stream = getStream(channel)
-
-            if (!stream.writable) {
-                return
-            }
-
-            const cleanup = () => {
-                stream.off('error', cleanup)
-                stream.off('close', cleanup)
-            }
-
-            stream.once('error', cleanup)
-            stream.once('close', cleanup)
-            stream.write(text, 'utf8', (error) => {
-                if (!error) {
-                    cleanup()
-                }
-            })
-        })
-
-    return Object.assign(write, {
-        closed,
-        drop,
-        warn,
-        didDrop: (channel?: Channel) => (channel === undefined ? dropped.size > 0 : dropped.has(channel)),
-    })
+    return Object.assign(write, { closed })
 }
 
-const sleepUntil = (deadline: number) =>
-    Clock.currentTimeMillis.pipe(Effect.flatMap((now) => Effect.sleep(Math.max(0, deadline - now))))
+const protectWorkflowCommands = (text: string) => text.replaceAll(/^(?=[^\S\r\n]*(?:::|##\[))/gm, '| ')
 
-const makeDelivery = Effect.fnUntraced(function* (write: WriteOutput) {
-    const scope = yield* Effect.scope
-    const shutdown = yield* Deferred.make<number>()
-    const beginShutdown = Clock.currentTimeMillis.pipe(
-        Effect.flatMap((now) => Deferred.succeed(shutdown, now + SHUTDOWN_MS)),
-    )
-    const deadlineReached = Deferred.await(shutdown).pipe(Effect.flatMap(sleepUntil), Effect.interruptible)
-    const makeChannel = Effect.fnUntraced(function* (channel: Channel) {
-        const lock = yield* Semaphore.make(1)
-        let pending: Fiber.Fiber<void> | undefined
-        let dropped = 0
+const outputSettings = Effect.gen(function* () {
+    const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
+    const secret = Option.map(key, Redacted.value)
+    const githubActions = yield* Config.String('GITHUB_ACTIONS').pipe(Config.withDefault(''))
+    const protect: Protect = (text) =>
+        Option.isSome(secret) && secret.value !== '' ? text.replaceAll(secret.value, () => '[redacted]') : text
+    const protectCommands = githubActions === 'true' ? protectWorkflowCommands : (text: string) => text
 
-        const drain = Effect.fnUntraced(function* () {
-            const writer = pending
-
-            if (writer === undefined) {
-                return
-            }
-
-            const result =
-                writer.pollUnsafe() ??
-                (yield* Effect.raceFirst(
-                    Fiber.await(writer).pipe(Effect.interruptible),
-                    deadlineReached.pipe(Effect.as(false as const)),
-                ))
-            pending = undefined
-
-            if (result !== false) {
-                return yield* result
-            }
-
-            dropped++
-            writer.interruptUnsafe()
-            yield* write.drop?.(channel) ?? Effect.void
-        })
-        const send = (text: string) =>
-            lock.withPermit(
-                Effect.gen(function* () {
-                    yield* drain()
-
-                    if (dropped > 0) {
-                        dropped++
-
-                        return
-                    }
-
-                    yield* Effect.forkIn(Effect.interruptible(write(channel, text)), scope, {
-                        startImmediately: true,
-                    }).pipe(
-                        Effect.map((fiber) => {
-                            pending = fiber
-                        }),
-                        Effect.uninterruptible,
-                    )
-                    yield* drain()
-                }),
-            )
-
-        return {
-            send,
-            drain: lock.withPermit(drain()),
-            dropped: () => dropped,
-            hasPending: () => pending !== undefined,
-        }
-    })
-    const channels = { stdout: yield* makeChannel('stdout'), stderr: yield* makeChannel('stderr') }
-    const send = (channel: Channel, text: string) => channels[channel].send(text)
-    const finish = Effect.fnUntraced(function* (
-        formatWarning: (channel: Channel, count: number) => Effect.Effect<string>,
-    ) {
-        yield* Effect.all([channels.stdout.drain, channels.stderr.drain], { concurrency: 'unbounded', discard: true })
-        const stdout = channels.stdout.dropped()
-        const stderr = channels.stderr.dropped()
-
-        if ((stdout === 0) === (stderr === 0)) {
-            return
-        }
-
-        const channel = stdout > 0 ? 'stderr' : 'stdout'
-        const text = yield* formatWarning(channel, stdout + stderr)
-        yield* (
-            write.warn?.(channel, text) ??
-                write(channel, text).pipe(Effect.interruptible, Effect.timeoutOption(1), Effect.asVoid)
-        )
-    })
-
-    return { send, beginShutdown, finish, hasPendingStdout: channels.stdout.hasPending }
+    return { key, protect, protectCommands }
 })
+
+export const writeDiagnostic = (write: WriteOutput, text: string) =>
+    outputSettings.pipe(
+        Effect.flatMap(({ protect, protectCommands }) =>
+            write('stderr', protectCommands(escapeDisplay(protect(text))) + '\n'),
+        ),
+    )
 
 export const runWithOutput = <R>(
     isJson: boolean,
     stage: string,
     write: WriteOutput,
-    run: (
-        key: Key,
-        beginShutdown: Effect.Effect<void>,
-    ) => Effect.Effect<CommandResult, RunEnded | Terminal.QuitError, R>,
+    run: (key: Key) => Effect.Effect<CommandResult, RunEnded | Terminal.QuitError, R>,
 ) =>
     Effect.scoped(
         Effect.gen(function* () {
-            const key = yield* Config.option(Config.Redacted(API_KEY_ENV))
-            const secret = Option.map(key, Redacted.value)
-            const protect = (text: string) =>
-                Option.isSome(secret) && secret.value !== '' ? text.replaceAll(secret.value, () => '[redacted]') : text
-            const lock = yield* Semaphore.make(1)
-            const githubActions = yield* Config.String('GITHUB_ACTIONS').pipe(Config.withDefault(''))
-            const token = !isJson && githubActions === 'true' ? randomUUID() : undefined
+            const { key, protect, protectCommands } = yield* outputSettings
+            const stdout = yield* Semaphore.make(1)
+            const stderr = yield* Semaphore.make(1)
+            const context = yield* Effect.context<never>()
+            const send = (channel: Channel, text: string) =>
+                (channel === 'stdout' ? stdout : stderr).withPermit(write(channel, protectCommands(text)))
             let sequence = 0
-            const { send, beginShutdown, finish, hasPendingStdout } = yield* makeDelivery(write)
-            const formatWarning = (channel: Channel, droppedEvents: number) =>
-                isJson && channel === 'stdout'
-                    ? Clock.currentTimeMillis.pipe(
-                          Effect.map(
-                              (now) =>
-                                  JSON.stringify({
-                                      version: 1,
-                                      type: 'output.warning',
-                                      timestamp: new Date(now).toISOString(),
-                                      sequence: ++sequence,
-                                      stage: protect(stage),
-                                      data: { droppedEvents },
-                                  }) + '\n',
-                          ),
-                      )
-                    : Effect.succeed(droppedWarning(droppedEvents))
 
             const reporter = (source: EventSource, event: RunEvent) =>
                 Effect.gen(function* () {
-                    if (event.type === 'turn.ended' && event.data.reason === 'timeout' && hasPendingStdout()) {
-                        yield* beginShutdown
-                    }
-
-                    yield* lock.withPermit(
+                    yield* stdout.withPermit(
                         Effect.gen(function* () {
                             const now = yield* Clock.currentTimeMillis
                             const protectedEvent = protectEvent(event, protect)
-                            const protectedSource = protectValues(source, protect) as EventSource
+                            const protectedSource = {
+                                ...source,
+                                ...(source.workItem !== undefined && { workItem: protect(source.workItem) }),
+                                ...(source.step !== undefined && { step: protect(source.step) }),
+                                ...(source.group !== undefined && { group: protect(source.group) }),
+                                ...(source.reviewer !== undefined && { reviewer: protect(source.reviewer) }),
+                                ...(source.turnLabel !== undefined && { turnLabel: protect(source.turnLabel) }),
+                            }
                             const text = isJson
                                 ? JSON.stringify({
                                       version: 1,
@@ -416,31 +341,34 @@ export const runWithOutput = <R>(
                                 : humanLines(protectedSource, protectedEvent)
 
                             if (text !== '') {
-                                yield* send('stdout', text)
+                                yield* write('stdout', text)
                             }
                         }),
                     )
                 })
-            const log = yield* Console.Console
-            const logger = Logger.make((options) => log.error(escapeDisplay(protect(Logger.formatSimple.log(options)))))
+            const logs = new Set<Fiber.Fiber<void>>()
+            const logger = Logger.make((options) => {
+                const fiber = Effect.runForkWith(context)(
+                    send('stderr', escapeDisplay(protect(Logger.formatSimple.log(options))) + '\n'),
+                )
+                logs.add(fiber)
+                fiber.addObserver(() => logs.delete(fiber))
+            })
 
             const invocation = Effect.gen(function* () {
-                if (token !== undefined) {
-                    yield* send('stdout', `::stop-commands::${token}\n`)
-                }
-
-                const result: CommandResult = yield* run(key, beginShutdown.pipe(Effect.asVoid)).pipe(
+                const result: CommandResult = yield* run(key).pipe(
                     Effect.catchTags({
-                        RunEnded: ({ code, workItem }) =>
+                        RunEnded: ({ code, workItem, rerunArgs }) =>
                             Effect.succeed({
                                 outcome: exitOutcomes[code] ?? 'failed',
                                 exitCode: code,
                                 ...(workItem !== undefined && { workItem }),
+                                ...(rerunArgs !== undefined && { rerunArgs }),
                             }),
                         QuitError: () => Effect.succeed({ outcome: 'interrupted', exitCode: 130 }),
                     }),
                 )
-                yield* beginShutdown
+                yield* Effect.forEach(logs, Fiber.join, { discard: true })
                 const { workItem, ...data } = result
                 yield* withEventSource(reportEvent({ type: 'command.ended', data }), {
                     stage,
@@ -463,62 +391,14 @@ export const runWithOutput = <R>(
                     }),
                 ),
                 Effect.provide(Logger.layer([logger])),
-                Effect.ensuring(
-                    token === undefined
-                        ? Effect.void
-                        : beginShutdown.pipe(Effect.andThen(send('stdout', `::${token}::\n`))),
-                ),
             )
 
-            yield* Effect.uninterruptibleMask((restore) =>
-                Effect.gen(function* () {
-                    const worker = yield* invocation.pipe(Effect.interruptible, Effect.forkChild)
-                    const completion = Fiber.join(worker)
-
-                    return yield* restore(
-                        write.closed === undefined ? completion : Effect.raceFirst(completion, write.closed),
-                    ).pipe(
-                        Effect.ensuring(
-                            beginShutdown.pipe(
-                                Effect.andThen(Fiber.interrupt(worker)),
-                                Effect.andThen(finish(formatWarning).pipe(Effect.ignoreCause)),
-                            ),
-                        ),
-                    )
-                }),
+            yield* (write.closed === undefined ? invocation : Effect.raceFirst(invocation, write.closed)).pipe(
+                Effect.ensuring(Effect.suspend(() => Effect.forEach(logs, Fiber.interrupt, { discard: true }))),
             )
         }),
-    ).pipe(
-        Effect.catchDefect((defect) =>
-            defect instanceof OutputClosed ? Effect.fail(new RunEnded({ code: 1 })) : Effect.die(defect),
-        ),
     )
 
-export const processOutput = () => {
-    const stdout = process.stdout
-    const writer = streamOutput(stdout, process.stderr)
-    const probe = Effect.sleep(250).pipe(
-        Effect.andThen(
-            Effect.suspend(() =>
-                writer.didDrop('stdout') || stdout.writableLength > 0 ? Effect.void : writer('stdout', ''),
-            ),
-        ),
-        Effect.forever,
-    )
-    const write = fstatSync(stdout.fd).isSocket()
-        ? Object.assign(writer, { closed: Effect.raceFirst(writer.closed, probe) })
-        : writer
-    const teardown: Runtime.Teardown = (exit, onExit) =>
-        Runtime.defaultTeardown(exit, (code) => {
-            if (write.didDrop()) {
-                // oxlint-disable-next-line unicorn/no-process-exit
-                process.exit(code)
-            }
-
-            onExit(code)
-        })
-
-    return { write, teardown }
-}
+export const processOutput = () => streamOutput(process.stdout, process.stderr)
 
 export const defaultWriter = consoleWrite

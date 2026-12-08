@@ -51,7 +51,7 @@ export const runInterpretedCheck = Effect.fnUntraced(function* <A extends CheckR
     source: string,
     tree: string,
     interpret: (result: CheckResult) => Effect.Effect<A, E, R>,
-    hasProblems?: (result: A) => boolean,
+    isAccepted?: (result: A) => boolean,
 ) {
     return yield* reportCheck(
         check.label,
@@ -92,7 +92,7 @@ export const runInterpretedCheck = Effect.fnUntraced(function* <A extends CheckR
             }),
         ).pipe(Effect.flatMap(interpret)),
         randomUUID(),
-        hasProblems,
+        isAccepted,
     )
 })
 
@@ -152,7 +152,7 @@ export const reportCheck = <A extends CheckResult, E, R>(
     name: string,
     check: Effect.Effect<A, E, R>,
     vm: string,
-    hasProblems?: (result: A) => boolean,
+    isAccepted?: (result: A) => boolean,
 ) =>
     withEventSource(
         reportOperation(
@@ -163,7 +163,7 @@ export const reportCheck = <A extends CheckResult, E, R>(
                 result._tag === 'timed-out'
                     ? { outcome: 'timed-out' }
                     : {
-                          outcome: result.exitCode === 0 && !hasProblems?.(result) ? 'succeeded' : 'failed',
+                          outcome: (isAccepted?.(result) ?? result.exitCode === 0) ? 'succeeded' : 'failed',
                           exitCode: result.exitCode,
                       },
         ),

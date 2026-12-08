@@ -2,7 +2,7 @@ import { expect, it } from '@effect/vitest'
 import { EventReporter, RunState } from '@loopfab/contracts'
 import type { RunEvent } from '@loopfab/contracts'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
-import { Cause, Effect, Fiber, Option } from 'effect'
+import { Cause, Deferred, Effect, Fiber, Option } from 'effect'
 
 import { makeRecordSaver } from '../record.ts'
 
@@ -39,32 +39,29 @@ it.effect('reports the committed revision and checkpoint only after a successful
     )
 })
 
-it.effect('reports a successful save when interrupted immediately after the write', () =>
+it.effect('can be interrupted during save preparation without reporting a committed revision', () =>
     Effect.gen(function* () {
         const runs = yield* RunState
         const events: RunEvent[] = []
         const save = makeRecordSaver('widget', Option.none(), 'build')
+        const preparing = yield* Deferred.make<void>()
         const fiber = yield* save('finished', Option.none(), new Map()).pipe(
             Effect.updateService(RunState, (state) => ({
                 ...state,
                 save: (...args) =>
-                    state
-                        .save(...args)
-                        .pipe(
-                            Effect.tap(() => Effect.withFiber((fiber) => Effect.sync(() => fiber.interruptUnsafe()))),
-                        ),
+                    Deferred.succeed(preparing, void 0).pipe(
+                        Effect.andThen(Effect.never),
+                        Effect.andThen(state.save(...args)),
+                    ),
             })),
             Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
             Effect.forkChild,
         )
+        yield* Deferred.await(preparing)
+        yield* Fiber.interrupt(fiber)
         const exit = yield* Fiber.await(fiber)
-        const saved = Option.getOrThrow(yield* runs.load('widget'))
         expect(exit._tag === 'Failure' && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-        expect(events).toEqual([
-            {
-                type: 'run.state.saved',
-                data: { ref: 'refs/loopfab/runs/build/widget', revision: saved.revision, status: 'finished' },
-            },
-        ])
+        expect(yield* runs.load('widget')).toEqual(Option.none())
+        expect(events).toEqual([])
     }).pipe(Effect.provide(makeRunStateFake())),
 )

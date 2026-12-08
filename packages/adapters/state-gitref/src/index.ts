@@ -229,7 +229,7 @@ const save =
                 ].join('\n')
                 const updated = yield* runGit(repository, 'update-refs', id, ['update-ref', '--stdin'], {
                     input: transaction,
-                })
+                }).pipe(Effect.uninterruptible)
 
                 if (updated.code === 0) {
                     return commit
