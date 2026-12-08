@@ -70,8 +70,9 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                 }),
             archive: (input) => Effect.succeed({ _tag: 'archived', branch: buildBranch, commit: input.base }),
         }
+        const argv = ['loopfab', 'run', 'feature', '--json', '--check=node --test', '--', request.issue]
         const run = (answers: Option.Option<string>) =>
-            runWorkflow<never>({ ...request, answers }, stations, Option.none()).pipe(
+            runWorkflow<never>({ ...request, answers }, stations, Option.none(), argv).pipe(
                 Effect.map(({ result }) => result),
             )
         const events: { source: EventSource; event: RunEvent }[] = []
@@ -97,7 +98,7 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                 type: 'question.asked',
                 data: expect.objectContaining({
                     questions: [{ ...question, number: 1 }],
-                    rerunArgs: expect.arrayContaining(['--check', 'node --test', '--answers', '<file>', request.issue]),
+                    rerunArgs: argv,
                 }),
             },
         })

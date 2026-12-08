@@ -54,7 +54,7 @@ export function specFixture(
     context: TestContext,
     turns: readonly Turn[],
     options: {
-        readonly checks?: readonly string[]
+        readonly checks?: readonly (string | { readonly stdout: string; readonly exitCode: number })[]
         readonly baseFiles?: Readonly<Record<string, string>>
         readonly brainstorm?: SpecDraft['brainstorm']
         readonly review?: {
@@ -176,9 +176,9 @@ export function specFixture(
                           ...vm,
                           exec: (command) => {
                               if (spec.label === 'spec-check' && command.cmd === 'sh') {
-                                  const stdout = checks[checkIndex++] ?? 'ok'
+                                  const check = checks[checkIndex++] ?? 'ok'
 
-                                  return stdout === 'timeout'
+                                  return check === 'timeout'
                                       ? Effect.fail(
                                             new CommandTimeout({
                                                 vm: vm.name,
@@ -188,7 +188,11 @@ export function specFixture(
                                                 stderr: '',
                                             }),
                                         )
-                                      : Effect.succeed(exited(stdout))
+                                      : Effect.succeed(
+                                            typeof check === 'string'
+                                                ? exited(check)
+                                                : { ...exited(check.stdout), exitCode: check.exitCode },
+                                        )
                               }
 
                               if (command.cmd === 'rm' && command.args?.includes(QUESTIONS_FILE)) {

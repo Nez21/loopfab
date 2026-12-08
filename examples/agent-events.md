@@ -10,7 +10,7 @@ loopfab review fix-widget --preview --json
 loopfab run fix issues/fix-widget.md --json
 ```
 
-With `--json`, stdout carries one UTF-8 JSON object per line. Summaries and interactive prompts go to stderr. With stdout piped, answer an interview by saving your replies to a file and rerunning with `--answers <file>`. The `question.asked` event includes the questions, a shell-quoted rerun command in `rerun`, and its argument vector in `rerunArgs`. Replace the `<file>` argument with the answers file path.
+With `--json`, stdout carries one UTF-8 JSON object per line. Summaries and interactive prompts go to stderr. With stdout piped, answer an interview by saving your replies to a file and rerunning with `--answers <file>`. The `question.asked` event includes the questions and the original invocation in `rerunArgs`, with managed secrets redacted. When the arguments can be displayed exactly, `rerun` contains their POSIX shell representation. Add `--answers <file>` before any `--` separator, or update the existing answers file.
 
 ## Version 1
 
@@ -29,7 +29,7 @@ With `--json`, stdout carries one UTF-8 JSON object per line. Summaries and inte
 }
 ```
 
-Every event has `version`, `type`, `timestamp` (UTC), `sequence` (increasing within one invocation), and `data`. Source fields appear where applicable. A workflow uses its configured step ID. A standalone command uses the stage name as its step. A VM keeps its ID across repair turns, and each turn has a distinct ID.
+Every event has `version`, `type`, `timestamp` (UTC), `sequence` (increasing within one invocation), and `data`. Source fields appear where applicable. A workflow uses its configured step ID. A standalone command uses the stage name as its step. A VM keeps its ID across repair turns, and each turn has a distinct ID. Review turns include `turnLabel` and, where applicable, `group` or `reviewer`.
 
 | Events                                                                       | Data                                                                                                                      |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -40,7 +40,8 @@ Every event has `version`, `type`, `timestamp` (UTC), `sequence` (increasing wit
 | `question.asked`                                                             | `questions` with `number`, `question`, and any `context` or `options`, plus `rerun` and `rerunArgs`                       |
 | `run.state.saved`                                                            | `ref`, `revision`, `status`, and `checkpointRef` and `checkpointCommit` when retained                                     |
 | `published`                                                                  | `branch` and `commit`                                                                                                     |
-| `command.ended`                                                              | `outcome` and `exitCode`, with `preview` for review previews                                                              |
+| `command.ended`                                                              | `outcome` and `exitCode`, plus `preview` for review previews or rerun details for pauses                                  |
+| `output.warning`                                                             | `droppedEvents` when diagnostics could not be written to stderr at shutdown                                               |
 
 ## Keep a paused run in CI
 

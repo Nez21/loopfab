@@ -1,4 +1,4 @@
-export { makeCommit, publishTree, reportCheck, runCheck } from './check.ts'
+export { makeCommit, publishTree, reportCheck, runCheck, runInterpretedCheck } from './check.ts'
 export { fromNode, fromSandbox, sanitizeDetail, StageFailure, stageFailure } from './failure.ts'
 export type { Diagnostics, Phase } from './failure.ts'
 export {

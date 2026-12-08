@@ -15,7 +15,7 @@ import { Clock, Effect, Layer, Option, Schema } from 'effect'
 import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { loadConfig, workflowsOf } from './config.ts'
-import { Refused } from './errors.ts'
+import { Refused, RunEnded } from './errors.ts'
 import { reportQuestions, runStage } from './lifecycle.ts'
 import { output } from './output.ts'
 import {
@@ -32,7 +32,6 @@ import {
 } from './preflight.ts'
 import type { Prepared } from './preflight.ts'
 import type { AgentRequest } from './request.ts'
-import { workflowArgs } from './rerun.ts'
 import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
@@ -120,7 +119,7 @@ const stateFailure = (operation: string) => (error: { readonly _tag: string; rea
     new StageFailure({
         phase: 'state',
         operation,
-        ...(error._tag === 'RunConflict' && { detail: 'the workflow record changed during the run' }),
+        ...(error._tag === 'run-conflict' && { detail: 'the workflow record changed during the run' }),
         ...(error.detail !== undefined && { detail: error.detail }),
     })
 
@@ -513,6 +512,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     request: WorkflowRequest,
     stations: WorkflowStations,
     ask: Option.Option<Ask<R>>,
+    rerunArgs?: readonly string[],
 ) {
     const { prepared, workflow, recorded } = yield* prepareWorkflow(request)
     const stages = new Set(Object.values(workflow.steps).map((step) => kindOf(step)))
@@ -562,7 +562,8 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     })
     let revision = Option.map(recorded, (run) => run.revision)
     let answers = request.answers
-    const answerCommand = workflowArgs(request, true)
+    const askQuestions = (asking: Ask<R>, questions: Parameters<Ask<R>>[0]) =>
+        asking(questions).pipe(Effect.mapError(() => new RunEnded({ code: 130, workItem: id })))
 
     const save = (status: 'running' | 'paused' | 'finished', next: WorkflowRecord) =>
         Effect.gen(function* () {
@@ -632,7 +633,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             const reply = yield* Option.match(stageAnswers, {
                 onSome: (text) => Effect.succeed(text),
                 onNone: () =>
-                    reportQuestions(source, questions, answerCommand).pipe(
+                    reportQuestions(source, questions, rerunArgs).pipe(
                         Effect.andThen(
                             Option.match(ask, {
                                 onNone: () => Effect.succeed(''),
@@ -640,7 +641,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                                     Effect.forEach(questionLines(questions, current.step), output.log, {
                                         discard: true,
                                     }).pipe(
-                                        Effect.andThen(asking(questions)),
+                                        Effect.andThen(askQuestions(asking, questions)),
                                         Effect.map((replies) => replies[0] ?? ''),
                                     ),
                             }),
@@ -651,7 +652,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
 
             if (Option.isNone(decision)) {
                 if (Option.isSome(stageAnswers)) {
-                    yield* reportQuestions(source, questions, answerCommand)
+                    yield* reportQuestions(source, questions, rerunArgs)
                 }
 
                 yield* save('paused', record)
@@ -718,7 +719,12 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
 
         if (run.stage === 'spec' && run.outcome._tag === 'questions') {
             const { questions } = run.outcome
-            yield* reportQuestions(source, questions, answerCommand)
+            yield* reportQuestions(
+                source,
+                questions,
+                rerunArgs,
+                run.outcome.planning?.phase === 'alignment' ? run.outcome.planning.brief : undefined,
+            )
 
             if (Option.isSome(ask)) {
                 yield* Effect.forEach(
@@ -730,7 +736,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                     (line) => output.log(line),
                     { discard: true },
                 )
-                answers = Option.some(formatAnswers(questions, yield* ask.value(questions)))
+                answers = Option.some(formatAnswers(questions, yield* askQuestions(ask.value, questions)))
                 continue
             }
 

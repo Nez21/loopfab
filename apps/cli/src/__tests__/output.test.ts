@@ -305,6 +305,7 @@ it.effect('closes only stalled stderr and delivers a counted warning to JSON std
         expect(stdout.destroyed).toBe(false)
         expect(events).toEqual([
             expect.objectContaining({ type: 'stage.started', sequence: 1 }),
+            expect.objectContaining({ type: 'stage.ended', data: { outcome: 'interrupted' } }),
             expect.objectContaining({ type: 'output.warning', data: { droppedEvents: 1 } }),
         ])
     }).pipe(Effect.provide(configured)),
@@ -359,13 +360,16 @@ it.effect('labels every guest line, stops GitHub workflow commands and prints te
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ GITHUB_ACTIONS: 'true' })))),
 )
 
-it('exits after cleanup when an open stdout pipe stays full', async (context) => {
-    const child = spawn(
-        process.execPath,
-        [
-            '--input-type=module',
-            '-e',
-            `
+it.for([0, 4])(
+    'exits with status %s after cleanup when an open stdout pipe stays full',
+    { timeout: 10_000 },
+    async (exitCode, context) => {
+        const child = spawn(
+            process.execPath,
+            [
+                '--input-type=module',
+                '-e',
+                `
             import { NodeRuntime } from '@effect/platform-node'
             import { Effect } from 'effect'
             import { processOutput, runWithOutput } from './src/output.ts'
@@ -373,27 +377,28 @@ it('exits after cleanup when an open stdout pipe stays full', async (context) =>
             const { write, teardown } = processOutput()
             runWithOutput(true, 'review', write, () => Effect.succeed({
                 outcome: 'preview',
-                exitCode: 0,
+                exitCode: ${exitCode},
                 preview: { base: 'a', head: 'b', rules: ['x'.repeat(2 ** 22)], files: [], groups: [] },
             })).pipe(
                 Effect.ensuring(Effect.sync(() => process.stderr.write('cleaned up\\n'))),
                 NodeRuntime.runMain({ teardown }),
             )
             `,
-        ],
-        { timeout: 9000 },
-    )
-    context.onTestFinished(() => {
-        child.kill()
-    })
-    let diagnostics = ''
-    child.stderr.setEncoding('utf8').on('data', (text: string) => {
-        diagnostics += text
-    })
-    const [code] = await once(child, 'exit')
-    expect(code).toBe(0)
-    expect(diagnostics).toContain('warning: output delivery timed out; dropped 1 event\ncleaned up\n')
-}, 10_000)
+            ],
+            { timeout: 9000 },
+        )
+        context.onTestFinished(() => {
+            child.kill()
+        })
+        let diagnostics = ''
+        child.stderr.setEncoding('utf8').on('data', (text: string) => {
+            diagnostics += text
+        })
+        const [code] = await once(child, 'exit')
+        expect(code).toBe(exitCode)
+        expect(diagnostics).toContain('warning: output delivery timed out; dropped 1 event\ncleaned up\n')
+    },
+)
 
 it.effect('keeps backpressure during an active run and starts the deadline at cancellation', () =>
     Effect.gen(function* () {
@@ -456,3 +461,84 @@ it('cancels a silent invocation when the reader disconnects from its stdout sock
     expect(code).toBe(1)
     expect(diagnostics).toContain('cleaned up\n')
 })
+
+it.effect('preserves an ISO timestamp even when its year is a managed secret', () =>
+    Effect.gen(function* () {
+        yield* TestClock.setTime(Date.UTC(2026, 0, 1))
+        const lines: string[] = []
+        yield* runWithOutput(
+            true,
+            'build',
+            (_, text) => Effect.sync(() => void lines.push(text)),
+            () => Effect.succeed({ workItem: 'item-2026', outcome: 'succeeded', exitCode: 0 }),
+        )
+        expect(JSON.parse(lines[0]!)).toMatchObject({
+            version: 1,
+            type: 'command.ended',
+            timestamp: '2026-01-01T00:00:00.000Z',
+            sequence: 1,
+            workItem: 'item-[redacted]',
+        })
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: '2026' })))),
+)
+
+it.effect('shares one shutdown deadline across summaries and the final event', () =>
+    Effect.gen(function* () {
+        const summary = yield* Deferred.make<void>()
+        const command = yield* runWithOutput(
+            true,
+            'build',
+            (channel, text) => {
+                if (channel === 'stdout') {
+                    return Effect.never
+                }
+
+                return text.startsWith('summary')
+                    ? Effect.sleep(4000).pipe(Effect.andThen(Deferred.done(summary, Exit.void)), Effect.asVoid)
+                    : Effect.void
+            },
+            (_, beginShutdown) =>
+                Effect.sleep(10_000).pipe(
+                    Effect.andThen(beginShutdown),
+                    Effect.andThen(output.log('summary')),
+                    Effect.as({ outcome: 'succeeded', exitCode: 0 }),
+                ),
+        ).pipe(Effect.forkChild)
+        yield* TestClock.adjust(14_000)
+        expect(yield* Deferred.isDone(summary)).toBe(true)
+        expect(command.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust(1000)
+        expect(command.pollUnsafe()).toEqual(Exit.void)
+    }).pipe(Effect.provide(configured)),
+)
+
+it.effect('keeps JSON stdout writable after a shutdown summary stalls stderr', () =>
+    Effect.gen(function* () {
+        const stdout: unknown[] = []
+        const pending = yield* Deferred.make<void>()
+        const writer = streamOutput(
+            new Writable({
+                write(chunk: Buffer, _encoding, callback) {
+                    stdout.push(JSON.parse(chunk.toString()))
+                    callback()
+                },
+            }),
+            new Writable({
+                write() {
+                    Effect.runSync(Deferred.done(pending, Exit.void))
+                },
+            }),
+        )
+        const command = yield* runWithOutput(true, 'review', writer, (_, beginShutdown) =>
+            beginShutdown.pipe(Effect.andThen(output.log('summary')), Effect.as({ outcome: 'preview', exitCode: 0 })),
+        ).pipe(Effect.forkChild)
+
+        yield* Deferred.await(pending)
+        yield* TestClock.adjust(5000)
+        yield* Fiber.join(command)
+        expect(stdout).toMatchObject([
+            { type: 'command.ended', data: { exitCode: 0 } },
+            { type: 'output.warning', data: { droppedEvents: 1 } },
+        ])
+    }).pipe(Effect.provide(configured)),
+)

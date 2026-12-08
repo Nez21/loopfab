@@ -250,10 +250,24 @@ describe('archive station', () => {
                     }),
                 ),
         ],
-    ] as const)('reports a command that %s as archive-failed', ([, run], context) =>
+    ] as const)('reports a command that %s as archive-failed', ([label, run], context) =>
         Effect.gen(function* () {
             const { base, git, input } = repositoryFixture(context)
-            const outcome = yield* runArchive(input).pipe(Effect.provide(sandboxFixture(base, undefined, run).layer))
+            const events: RunEvent[] = []
+            const outcome = yield* runArchive(input).pipe(
+                Effect.provide(sandboxFixture(base, undefined, run).layer),
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
+            expect(events).toEqual([
+                { type: 'check.started', data: { name: 'archive' } },
+                {
+                    type: 'check.ended',
+                    data:
+                        label === 'exits non-zero'
+                            ? { name: 'archive', outcome: 'failed', exitCode: 1 }
+                            : { name: 'archive', outcome: 'timed-out' },
+                },
+            ])
 
             expect(outcome._tag).toBe('archive-failed')
             expect(git('rev-parse', BRANCH)).toBe(base)

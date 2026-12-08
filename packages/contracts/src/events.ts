@@ -10,6 +10,9 @@ export interface EventSource {
     readonly step?: string
     readonly vm?: string
     readonly turn?: string
+    readonly turnLabel?: string
+    readonly group?: string
+    readonly reviewer?: string
 }
 
 interface EventResult {
@@ -70,7 +73,12 @@ type LifecycleEvent =
     | { readonly type: 'published'; readonly data: { readonly branch: string; readonly commit: string } }
     | {
           readonly type: 'command.ended'
-          readonly data: EventResult & { readonly exitCode: number; readonly preview?: ReviewPreview }
+          readonly data: EventResult & {
+              readonly exitCode: number
+              readonly preview?: ReviewPreview
+              readonly rerun?: string
+              readonly rerunArgs?: readonly string[]
+          }
       }
 
 export type RunEvent = TranscriptItem | LifecycleEvent
@@ -97,15 +105,16 @@ export const reportOperation = <A, E, R>(
     start: Extract<RunEvent, { readonly type: `${string}.started` }>,
     ended: (result: EventResult) => RunEvent,
     result: (value: A) => EventResult,
+    failure: (cause: Cause.Cause<E>) => EventResult = (cause) => ({
+        outcome: Cause.hasInterruptsOnly(cause) ? 'interrupted' : 'failed',
+    }),
 ) =>
     Effect.uninterruptibleMask((restore) =>
-        restore(reportEvent(start).pipe(Effect.andThen(operation))).pipe(
-            Effect.onExit((exit) =>
-                reportEvent(
-                    ended(
-                        exit._tag === 'Success'
-                            ? result(exit.value)
-                            : { outcome: Cause.hasInterruptsOnly(exit.cause) ? 'interrupted' : 'failed' },
+        restore(reportEvent(start)).pipe(
+            Effect.andThen(
+                restore(operation).pipe(
+                    Effect.onExit((exit) =>
+                        reportEvent(ended(exit._tag === 'Success' ? result(exit.value) : failure(exit.cause))),
                     ),
                 ),
             ),

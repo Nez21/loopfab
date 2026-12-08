@@ -1,5 +1,5 @@
 import { expect, it } from '@effect/vitest'
-import { Agent } from '@loopfab/contracts'
+import { Agent, AgentError } from '@loopfab/contracts'
 import type { TranscriptItem } from '@loopfab/contracts'
 import type { ExecEvent, Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
@@ -21,10 +21,10 @@ const completion: ExecEvent = {
     ),
 }
 
-const setup = Effect.fnUntraced(function* (open: Vm['execStreamWithStdin']) {
+const setup = Effect.fnUntraced(function* (open: Vm['execStreamWithStdin'], timeoutMs = options.timeoutMs) {
     const fake = makeSandboxFake()
     const vm = yield* fake.service.create({ label: 'codex-test', image: 'fixture:latest', allowUnpinned: true })
-    const layer = makeCodexAgent({ ...vm, execStreamWithStdin: open }, options)
+    const layer = makeCodexAgent({ ...vm, execStreamWithStdin: open }, { ...options, timeoutMs })
     const agent = yield* Agent.pipe(Effect.provide(layer))
 
     return agent
@@ -87,7 +87,7 @@ it.effect('delivers only supported transcript items before exit', () =>
     }),
 )
 
-it.effect('backpressures a burst and delivers every command result outside the guest deadline', () =>
+it.effect('backpressures a burst and delivers every result through a slow sink before the deadline', () =>
     Effect.gen(function* () {
         const started = yield* Deferred.make<void>()
         const consume = yield* Deferred.make<void>()
@@ -108,31 +108,34 @@ it.effect('backpressures a burst and delivers every command result outside the g
                 exit_code: exitCode,
             }),
         )
-        const agent = yield* setup(() =>
-            Effect.succeed({
-                events: Stream.make(stdout(burst[0]!)).pipe(
-                    Stream.concat(
-                        Stream.unwrap(
-                            Deferred.await(started).pipe(
-                                Effect.as(
-                                    Stream.make(stdout(burst.slice(1).join('')), completion, {
-                                        _tag: 'Exit',
-                                        code: 0,
-                                    } satisfies ExecEvent),
+        const agent = yield* setup(
+            () =>
+                Effect.succeed({
+                    events: Stream.make(stdout(burst[0]!)).pipe(
+                        Stream.concat(
+                            Stream.unwrap(
+                                Deferred.await(started).pipe(
+                                    Effect.as(
+                                        Stream.make(stdout(burst.slice(1).join('')), completion, {
+                                            _tag: 'Exit',
+                                            code: 0,
+                                        } satisfies ExecEvent),
+                                    ),
                                 ),
                             ),
                         ),
+                        Stream.ensuring(Deferred.done(finished, Exit.void)),
                     ),
-                    Stream.ensuring(Deferred.done(finished, Exit.void)),
-                ),
-                write: () => Effect.void,
-                closeStdin: Effect.void,
-            }),
+                    write: () => Effect.void,
+                    closeStdin: Effect.void,
+                }),
+            20_000,
         )
         const turn = yield* agent
             .run('fixture', (event) =>
                 Deferred.done(started, Exit.void).pipe(
                     Effect.andThen(Deferred.await(consume)),
+                    Effect.andThen(Effect.sleep(100)),
                     Effect.andThen(Effect.sync(() => void seen.push(event))),
                 ),
             )
@@ -142,32 +145,46 @@ it.effect('backpressures a burst and delivers every command result outside the g
         yield* TestClock.adjust(200)
         expect(yield* Deferred.isDone(finished)).toBe(false)
         yield* Deferred.done(consume, Exit.void)
+        yield* TestClock.adjust(10_000)
         yield* Fiber.join(turn)
         expect(seen).toEqual(results.map((data) => ({ type: 'agent.command.ended', data })))
     }),
 )
 
-it.effect('returns after a bounded drain even when the sink cannot be interrupted', () =>
+it.effect.each([false, true])('times out a stuck uninterruptible sink (guest has exited: %s)', (hasExited) =>
     Effect.gen(function* () {
         const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const stopped = yield* Deferred.make<void>()
+        const transcript = Array.from({ length: hasExited ? 1 : 100 }, (_, id) =>
+            stdout(item('item.completed', { type: 'agent_message', id: String(id), text: 'working' })),
+        )
         const agent = yield* setup(() =>
-            Effect.succeed({
-                events: Stream.make(
-                    stdout(item('item.completed', { type: 'agent_message', id: '1', text: 'working' })),
-                    completion,
-                    { _tag: 'Exit', code: 0 } satisfies ExecEvent,
-                ),
-                write: () => Effect.void,
-                closeStdin: Effect.void,
-            }),
+            Effect.acquireRelease(
+                Effect.succeed({
+                    events: hasExited
+                        ? Stream.make(...transcript, completion, { _tag: 'Exit', code: 0 } satisfies ExecEvent)
+                        : Stream.make(...transcript).pipe(Stream.concat(Stream.never)),
+                    write: () => Effect.void,
+                    closeStdin: Effect.void,
+                }),
+                () => Deferred.done(stopped, Exit.void),
+            ),
         )
         const turn = yield* agent
             .run('fixture', () =>
-                Effect.uninterruptible(Deferred.done(started, Exit.void).pipe(Effect.andThen(Effect.never))),
+                Effect.uninterruptible(Deferred.done(started, Exit.void).pipe(Effect.andThen(Deferred.await(release)))),
             )
             .pipe(Effect.forkChild)
         yield* Deferred.await(started)
-        yield* TestClock.adjust(5000)
-        yield* Fiber.join(turn)
+        yield* TestClock.adjust(options.timeoutMs - 1)
+        expect(turn.pollUnsafe()).toBeUndefined()
+        expect(yield* Deferred.isDone(stopped)).toBe(hasExited)
+        yield* TestClock.adjust(1)
+        const exit = turn.pollUnsafe()
+        const didStop = yield* Deferred.isDone(stopped)
+        yield* Deferred.done(release, Exit.void)
+        expect(exit).toEqual(Exit.fail(new AgentError({ reason: 'timeout' })))
+        expect(didStop).toBe(true)
     }),
 )

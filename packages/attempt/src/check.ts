@@ -41,6 +41,18 @@ export const runCheck = Effect.fnUntraced(function* (
     source: string,
     tree: string,
 ) {
+    return yield* runInterpretedCheck(input, check, directory, source, tree, Effect.succeed)
+})
+
+export const runInterpretedCheck = Effect.fnUntraced(function* <A extends CheckResult, E, R>(
+    input: AttemptInput,
+    check: CheckSpec,
+    directory: string,
+    source: string,
+    tree: string,
+    interpret: (result: CheckResult) => Effect.Effect<A, E, R>,
+    hasProblems?: (result: A) => boolean,
+) {
     return yield* reportCheck(
         check.label,
         Effect.scoped(
@@ -78,8 +90,9 @@ export const runCheck = Effect.fnUntraced(function* (
                         }),
                     )
             }),
-        ),
+        ).pipe(Effect.flatMap(interpret)),
         randomUUID(),
+        hasProblems,
     )
 })
 
@@ -135,7 +148,12 @@ export const publishTree = Effect.fnUntraced(function* (
     })
 })
 
-export const reportCheck = <A extends CheckResult, E, R>(name: string, check: Effect.Effect<A, E, R>, vm: string) =>
+export const reportCheck = <A extends CheckResult, E, R>(
+    name: string,
+    check: Effect.Effect<A, E, R>,
+    vm: string,
+    hasProblems?: (result: A) => boolean,
+) =>
     withEventSource(
         reportOperation(
             check,
@@ -144,7 +162,10 @@ export const reportCheck = <A extends CheckResult, E, R>(name: string, check: Ef
             (result) =>
                 result._tag === 'timed-out'
                     ? { outcome: 'timed-out' }
-                    : { outcome: result.exitCode === 0 ? 'succeeded' : 'failed', exitCode: result.exitCode },
+                    : {
+                          outcome: result.exitCode === 0 && !hasProblems?.(result) ? 'succeeded' : 'failed',
+                          exitCode: result.exitCode,
+                      },
         ),
         { vm },
     )

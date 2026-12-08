@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Spec, SpecError } from '@loopfab/contracts'
+import { EventReporter, Spec, SpecError } from '@loopfab/contracts'
+import type { RunEvent } from '@loopfab/contracts'
 import { makeRunStateFake, makeSpecFake } from '@loopfab/contracts/testing'
 import { Effect, Layer, Option } from 'effect'
 
@@ -56,10 +57,18 @@ describe('spec drafting', () => {
     it.effect('repairs the draft from the listed problems', (context) =>
         Effect.gen(function* () {
             const run = specFixture(context, [{ files: DRAFT }, { files: { 'specs/fixture/spec.md': '# Fixed\n' } }], {
-                checks: ['missing scenario,bad header', 'ok'],
+                checks: [{ stdout: 'missing scenario,bad header', exitCode: 0 }, 'ok'],
             })
-            const outcome = yield* runSpec(run.input).pipe(Effect.provide(run.layer))
+            const events: RunEvent[] = []
+            const outcome = yield* runSpec(run.input).pipe(
+                Effect.provide(run.layer),
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
 
+            expect(events.filter(({ type }) => type === 'check.ended')).toEqual([
+                { type: 'check.ended', data: { name: 'spec-check', outcome: 'failed', exitCode: 0 } },
+                { type: 'check.ended', data: { name: 'spec-check', outcome: 'succeeded', exitCode: 0 } },
+            ])
             expect(outcome).toMatchObject({ _tag: 'published' })
             expect(outcome.checks.map((check) => check.problems)).toEqual([
                 [{ message: 'missing scenario' }, { message: 'bad header' }],

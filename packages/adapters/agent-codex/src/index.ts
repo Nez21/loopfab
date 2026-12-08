@@ -2,7 +2,7 @@ import { Agent, AgentError } from '@loopfab/contracts'
 import type { TranscriptItem, TranscriptSink } from '@loopfab/contracts'
 import { WORK } from '@loopfab/sandbox'
 import type { Command, Vm } from '@loopfab/sandbox'
-import { Cause, Clock, Deferred, Effect, Fiber, Layer, Option, Queue, Ref } from 'effect'
+import { Cause, Effect, Fiber, Layer, Option, Queue, Ref } from 'effect'
 
 import { readOutcome } from './outcome.ts'
 import { saveSession, sessionThread, writeSession } from './session.ts'
@@ -16,7 +16,6 @@ export interface CodexOptions {
 
 const DEFAULT_TIMEOUT_MS = 300_000
 const TRANSCRIPT_QUEUE_SIZE = 32
-const TRANSCRIPT_DRAIN_MS = 5000
 
 const guestTimeout = () => Effect.fail(new AgentError({ reason: 'timeout' }))
 
@@ -30,82 +29,28 @@ const deliverTranscript = Effect.fnUntraced(function* <E>(
     }
 
     const queue = yield* Queue.bounded<TranscriptItem, Cause.Done>(TRANSCRIPT_QUEUE_SIZE)
-    const pauses = yield* Queue.bounded<{ startedAt: bigint; resumedAt: Deferred.Deferred<bigint> }>(1)
-    const clock = yield* Clock.Clock
-    let received = 0
-    let delivered = 0
     const writer = yield* Effect.acquireRelease(
         Queue.take(queue).pipe(
             Effect.flatMap((item) => Effect.suspend(() => transcript(item))),
-            Effect.tap(() =>
-                Effect.sync(() => {
-                    delivered++
-                }),
-            ),
             Effect.forever,
             Effect.catchTag('Done', () => Effect.void),
             Effect.ensuring(Queue.shutdown(queue)),
             Effect.interruptible,
             Effect.forkDetach,
         ),
-        (writer) =>
-            Effect.gen(function* () {
-                writer.interruptUnsafe()
-                yield* Queue.shutdown(queue)
-                const omitted = received - delivered
-
-                if (omitted > 0) {
-                    yield* Effect.logWarning(`Dropped ${omitted} Codex transcript events`)
-                }
-            }),
+        (writer) => Effect.sync(() => writer.interruptUnsafe()).pipe(Effect.andThen(Queue.shutdown(queue))),
     )
-    const enqueue: TranscriptSink = Effect.fnUntraced(function* (item) {
-        received++
+    const enqueue: TranscriptSink = (item) => Queue.offer(queue, item).pipe(Effect.asVoid)
 
-        if (Queue.offerUnsafe(queue, item)) {
-            return
+    return yield* Effect.gen(function* () {
+        const outcome = yield* Effect.result(run(enqueue))
+        yield* Queue.end(queue)
+        yield* Fiber.join(writer)
+
+        if (outcome._tag === 'Failure') {
+            return yield* Effect.fail(outcome.failure)
         }
-
-        const startedAt = clock.currentTimeNanosUnsafe()
-        const resumedAt = yield* Deferred.make<bigint>()
-        yield* Queue.offer(pauses, { startedAt, resumedAt })
-        yield* Queue.offer(queue, item).pipe(
-            Effect.ensuring(Effect.suspend(() => Deferred.succeed(resumedAt, clock.currentTimeNanosUnsafe()))),
-        )
-    })
-    const timeout = Effect.gen(function* () {
-        let deadline = clock.currentTimeNanosUnsafe() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n
-
-        for (;;) {
-            const remaining = Number(deadline - clock.currentTimeNanosUnsafe()) / 1_000_000
-            const pause = yield* Queue.take(pauses).pipe(
-                Effect.timeoutOrElse({ duration: Math.max(0, remaining), orElse: guestTimeout }),
-            )
-
-            if (pause.startedAt >= deadline) {
-                return yield* guestTimeout()
-            }
-
-            const resumedAt = yield* Deferred.await(pause.resumedAt)
-            deadline += resumedAt - pause.startedAt
-        }
-    })
-
-    return yield* Effect.raceFirst(run(enqueue), timeout).pipe(
-        Effect.onExit((exit) =>
-            Effect.gen(function* () {
-                yield* Queue.end(queue)
-
-                if (exit._tag !== 'Failure' || !Cause.hasInterruptsOnly(exit.cause)) {
-                    yield* Fiber.await(writer).pipe(
-                        Effect.interruptible,
-                        Effect.timeoutOption(TRANSCRIPT_DRAIN_MS),
-                        Effect.asVoid,
-                    )
-                }
-            }),
-        ),
-    )
+    }).pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: guestTimeout }))
 }, Effect.scoped)
 
 const invocation = (options: CodexOptions): ((thread: string | undefined) => Command) | undefined => {

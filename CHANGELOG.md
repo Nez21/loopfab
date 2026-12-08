@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `loopfab spec`, `build`, `review`, and `run` stream agent activity and lifecycle events as they happen. Use `--json` for JSON Lines, including committed run and checkpoint refs. Rerun instructions preserve workflow flags and include shell-quoted text and a JSON argument vector.
+- `loopfab spec`, `build`, `review`, and `run` stream agent activity and lifecycle events as they happen. Use `--json` for JSON Lines, including committed run and checkpoint refs. Rerun instructions preserve the original arguments in a JSON vector and use POSIX shell quoting when the arguments can be shown exactly.
 - `loopfab build <issue.md> --check <command>` runs one Codex build turn in a microVM against any Responses API endpoint and publishes `loopfab/build/<id>` when the check passes in a fresh offline VM.
 - A failed check gets up to `--max-repairs` repair turns in the same agent session.
 - A build candidate that only changes existing tests gets a repair turn asking the agent to restore them, sharing the `--max-repairs` budget, instead of ending as `gate-changed`.

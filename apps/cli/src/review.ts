@@ -17,7 +17,7 @@ import type {
 import type { Sandbox } from '@loopfab/sandbox'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Effect, Option, Schema } from 'effect'
+import { Cause, Effect, Option, Schema } from 'effect'
 
 import { agentAccess } from './agent.ts'
 import { loadConfig } from './config.ts'
@@ -156,6 +156,17 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
         }),
         { workItem: request.id, stage: 'review', step: 'review' },
         (outcome) => outcome._tag,
+        (cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+                return { outcome: 'interrupted' }
+            }
+
+            const error = Cause.findErrorOption(cause)
+
+            return {
+                outcome: Option.exists(error, (failure) => failure._tag === 'ReviewRefused') ? 'refused' : 'failed',
+            }
+        },
     ).pipe(
         Effect.catchTag('ReviewRefused', (refused) => refuse(refused.reason)),
         Effect.provide(makeGitRunState(scope.repository, 'review')),

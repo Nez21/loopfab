@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { EventReporter } from '@loopfab/contracts'
-import type { RunEvent } from '@loopfab/contracts'
+import type { EventSource, RunEvent } from '@loopfab/contracts'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Layer, Option } from 'effect'
 
@@ -65,6 +65,14 @@ describe('review station', () => {
         return Effect.gen(function* () {
             const outcome = yield* runReview(reviewInput(head))
             expect(outcome._tag).toBe(result)
+            expect(events.findLast(({ type }) => type === 'run.state.saved')).toEqual({
+                type: 'run.state.saved',
+                data: {
+                    ref: 'refs/loopfab/runs/review/fix-widget',
+                    revision: expect.any(String),
+                    status: result === 'quota' ? 'paused' : 'finished',
+                },
+            })
             expect(events.filter(({ type }) => type !== 'run.state.saved')).toEqual([
                 { type: 'review.group.started', data: { name: 'group-1' } },
                 { type: 'turn.started', data: {} },
@@ -630,4 +638,40 @@ describe('spec conformance', () => {
             expect(resumed).toMatchObject({ _tag: 'clean', conformance: { status: 'complete' } })
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
+})
+
+it.effect('correlates fake transcripts with two distinct group turns and journal saves', (context) => {
+    const { commit, reviewInput, sandbox } = stationFixture(context, {
+        transcript: true,
+        reply: (turn) => (isGrouping(turn) ? 'none' : report()),
+    })
+    const head = commit(FOUR_FILES)
+    const events: { event: RunEvent; source: EventSource }[] = []
+
+    return Effect.gen(function* () {
+        expect((yield* runReview(reviewInput(head)))._tag).toBe('clean')
+        const starts = events.filter(({ event, source }) => event.type === 'turn.started' && source.group !== undefined)
+        expect(starts.map(({ source }) => source.group!).toSorted((left, right) => left.localeCompare(right))).toEqual([
+            'group-1',
+            'group-2',
+        ])
+        expect(new Set(starts.map(({ source }) => source.vm)).size).toBe(2)
+        expect(new Set(starts.map(({ source }) => source.turn)).size).toBe(2)
+
+        for (const { source } of starts) {
+            expect(source.turnLabel).toMatch(/^review-g[12]-r1$/)
+            expect(events).toContainEqual({
+                source,
+                event: { type: 'agent.message', data: { itemId: 'reviewing', text: source.turnLabel } },
+            })
+            expect(events).toContainEqual({ source, event: { type: 'turn.ended', data: { outcome: 'succeeded' } } })
+        }
+
+        const saves = events.filter(({ event }) => event.type === 'run.state.saved').map(({ event }) => event.data)
+        expect(saves[0]).toMatchObject({ status: 'running' })
+        expect(saves.at(-1)).toMatchObject({ status: 'finished' })
+    }).pipe(
+        Effect.provide(Layer.merge(sandbox, makeRunStateFake())),
+        Effect.provideService(EventReporter, (source, event) => Effect.sync(() => void events.push({ source, event }))),
+    )
 })

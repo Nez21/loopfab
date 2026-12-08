@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 
 import { runAgentTurn, fetchArgs, fromNode, fromSandbox, git } from '@loopfab/attempt'
 import type { AttemptInput } from '@loopfab/attempt'
-import { Agent } from '@loopfab/contracts'
+import { Agent, withEventSource } from '@loopfab/contracts'
 import type { AgentErrorReason } from '@loopfab/contracts'
 import { Sandbox, WORK, exportFile, stopGuestProcesses } from '@loopfab/sandbox'
 import { Context, Effect, Layer, Option, Schema } from 'effect'
@@ -77,7 +77,9 @@ export const agentTurn = <Value extends Schema.Top & { readonly DecodingServices
                 })
                 .pipe(Effect.mapError(fromSandbox('check', 'create-review-vm')))
             const agent = Context.get(yield* Layer.build(input.bindAgent(vm)), Agent)
-            const ran = yield* runAgentTurn(agent, randomUUID(), turn.prompt)
+            const ran = yield* withEventSource(runAgentTurn(agent, randomUUID(), turn.prompt), {
+                turnLabel: turn.label,
+            })
 
             if (ran._tag === 'Failure') {
                 return ran.failure._tag === 'quota'

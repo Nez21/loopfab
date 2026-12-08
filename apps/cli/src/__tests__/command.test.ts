@@ -59,55 +59,60 @@ describe('loopfab spec', () => {
             const inputs: SpecInput[] = []
             let agentCalls = 0
             const output: string[] = []
-            const cli = Command.runWith(
-                makeCli({
-                    build: () => Effect.die('not a build'),
-                    archive: () => Effect.die('not an archive'),
-                    review: () => Effect.die('not a review'),
-                    spec: (input) => {
-                        inputs.push(input)
+            const cli = (argv: string[]) =>
+                Command.runWith(
+                    makeCli(
+                        {
+                            build: () => Effect.die('not a build'),
+                            archive: () => Effect.die('not an archive'),
+                            review: () => Effect.die('not a review'),
+                            spec: (input) => {
+                                inputs.push(input)
 
-                        if (inputs.length === 1) {
-                            return Effect.succeed({
-                                _tag: 'no-changes',
-                                id: input.workItem.id,
-                                base: input.base,
-                                checks: [],
-                                reviews: [],
-                                finalReview: false,
-                                reviewCandidate: undefined,
-                                reviewStages: [],
-                            })
-                        }
+                                if (inputs.length === 1) {
+                                    return Effect.succeed({
+                                        _tag: 'no-changes',
+                                        id: input.workItem.id,
+                                        base: input.base,
+                                        checks: [],
+                                        reviews: [],
+                                        finalReview: false,
+                                        reviewCandidate: undefined,
+                                        reviewStages: [],
+                                    })
+                                }
 
-                        if (inputs.length === 4) {
-                            return Effect.succeed({
-                                _tag: 'questions',
-                                id: input.workItem.id,
-                                base: input.base,
-                                checks: [],
-                                reviews: [],
-                                finalReview: true,
-                                reviewCandidate: undefined,
-                                reviewStages: [],
-                                questions: [{ question: 'Do you agree?' }],
-                            })
-                        }
+                                if (inputs.length === 4) {
+                                    return Effect.succeed({
+                                        _tag: 'questions',
+                                        id: input.workItem.id,
+                                        base: input.base,
+                                        checks: [],
+                                        reviews: [],
+                                        finalReview: true,
+                                        reviewCandidate: undefined,
+                                        reviewStages: [],
+                                        questions: [{ question: 'Do you agree?' }],
+                                    })
+                                }
 
-                        return runSpec({
-                            ...input,
-                            bindAgent: () =>
-                                makeAgentFake(() => {
-                                    agentCalls++
+                                return runSpec({
+                                    ...input,
+                                    bindAgent: () =>
+                                        makeAgentFake(() => {
+                                            agentCalls++
 
-                                    return Effect.fail(new Quota())
-                                }),
-                        })
-                    },
-                    ask: Option.none(),
-                }),
-                { version: '0.0.0', renderErrors: false },
-            )
+                                            return Effect.fail(new Quota())
+                                        }),
+                                })
+                            },
+                            ask: Option.none(),
+                        },
+                        undefined,
+                        argv,
+                    ),
+                    { version: '0.0.0', renderErrors: false },
+                )(argv)
             const args = ['spec', request.issue, '--model', 'fixture', '--agent-image', IMAGE]
             const testConsole: Console.Console = Object.assign(Object.create(console), {
                 log: (line: string) => {
@@ -137,17 +142,15 @@ describe('loopfab spec', () => {
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 4 })
             expect(inputs[0]).not.toHaveProperty('finalReview')
 
-            const resume = expect.stringMatching(
-                /paused: rerun `'loopfab' 'spec' .*'--review' '--' 'issues\/fix-widget\.md'` to continue/,
-            )
+            const command = `'loopfab' 'spec' 'issues/fix-widget.md' '--model' '[redacted]' '--agent-image' '${IMAGE}'`
             expect(yield* run([...args, '--review'])).toMatchObject({ _tag: 'RunEnded', code: 3 })
             expect(inputs[1]?.finalReview).toBe(true)
-            expect(output).toEqual(expect.arrayContaining([resume]))
+            expect(output).toEqual(expect.arrayContaining(['paused: rerun `' + command + " '--review'` to continue"]))
 
             output.length = 0
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 3 })
             expect(inputs[2]).not.toHaveProperty('finalReview')
-            expect(output).toEqual(expect.arrayContaining([resume]))
+            expect(output).toEqual(expect.arrayContaining(['paused: rerun `' + command + '` to continue']))
 
             output.length = 0
             const reference = 'refs/loopfab/runs/spec/fix-widget'
@@ -168,9 +171,7 @@ describe('loopfab spec', () => {
             expect(inputs[3]).not.toHaveProperty('finalReview')
             expect(output).toEqual(
                 expect.arrayContaining([
-                    expect.stringMatching(
-                        /answer: write the answers to a file and run `'loopfab' 'spec' .*'--review' '--answers' '<file>' '--' 'issues\/fix-widget\.md'`/,
-                    ),
+                    'answer: write the answers to a file and run `' + command + " '--answers' '<file>'`",
                 ]),
             )
         }),

@@ -7,19 +7,25 @@ import { createInterface } from 'node:readline'
 import { NodeServices } from '@effect/platform-node'
 import { describe, expect, it } from '@effect/vitest'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { ConfigProvider, Effect, Layer, Option, Terminal } from 'effect'
+import { Cause, ConfigProvider, Effect, Layer, Option, Queue, Terminal } from 'effect'
 import { Command } from 'effect/cli'
 import { vi } from 'vitest'
 
+import { askInTerminal } from '../ask.ts'
 import { makeCli } from '../command.ts'
+import { shellCommand } from '../rerun.ts'
 
 import { IMAGE, repositoryFixture, temporaryDirectory, write } from './fixture.ts'
 import { pipedBuildFixture } from './piped-build.ts'
 
 const { FORCE_COLOR: _forceColor, ...childEnv } = process.env
+const keyInput = (name: string, input?: string): Terminal.UserInput => ({
+    key: { name, ctrl: false, meta: false, shift: false },
+    input: Option.fromNullishOr(input),
+})
 
 describe('JSON command output', () => {
-    const modes = ['file', 'terminal', 'separator'] as const
+    const modes = ['file', 'terminal', 'separator', 'cancelled'] as const
 
     it.effect.each(modes)('keeps questions and %s answers working', (mode, context) =>
         Effect.gen(function* () {
@@ -30,50 +36,49 @@ describe('JSON command output', () => {
             const received: Option.Option<string>[] = []
             let prompt = ''
             const bytes = { stdout: '', stderr: '' }
-            const cli = Command.runWith(
-                makeCli(
-                    {
-                        build: () => Effect.die('unexpected build'),
-                        archive: () => Effect.die('unexpected archive'),
-                        review: () => Effect.die('unexpected review'),
-                        spec: (input) => {
-                            received.push(input.answers)
+            const cli = (argv: string[]) =>
+                Command.runWith(
+                    makeCli(
+                        {
+                            build: () => Effect.die('unexpected build'),
+                            archive: () => Effect.die('unexpected archive'),
+                            review: () => Effect.die('unexpected review'),
+                            spec: (input) => {
+                                received.push(input.answers)
 
-                            return Effect.succeed({
-                                id: input.workItem.id,
-                                base: input.base,
-                                checks: [],
-                                reviews: [],
-                                finalReview: false,
-                                reviewCandidate: undefined,
-                                reviewStages: [],
-                                ...(Option.isNone(input.answers)
-                                    ? { _tag: 'questions' as const, questions: [question] }
-                                    : { _tag: 'no-changes' as const }),
-                            })
+                                return Effect.succeed({
+                                    id: input.workItem.id,
+                                    base: input.base,
+                                    checks: [],
+                                    reviews: [],
+                                    finalReview: false,
+                                    reviewCandidate: undefined,
+                                    reviewStages: [],
+                                    ...(Option.isNone(input.answers)
+                                        ? {
+                                              _tag: 'questions' as const,
+                                              questions: [question],
+                                              planning: { phase: 'alignment' as const, brief: 'A design brief' },
+                                          }
+                                        : { _tag: 'no-changes' as const }),
+                                })
+                            },
+                            ask:
+                                mode === 'terminal' || mode === 'cancelled'
+                                    ? Option.some(askInTerminal)
+                                    : Option.none(),
                         },
-                        ask:
-                            mode === 'terminal'
-                                ? Option.some(() =>
-                                      Effect.gen(function* () {
-                                          const terminal = yield* Terminal.Terminal
-                                          yield* terminal.display('Answer 1').pipe(Effect.orDie)
-
-                                          return [yield* terminal.readLine]
-                                      }),
-                                  )
-                                : Option.none(),
+                        (channel, text) =>
+                            Effect.sync(() => {
+                                bytes[channel] += text
+                            }),
+                        argv,
+                    ),
+                    {
+                        version: '0.0.0',
+                        renderErrors: false,
                     },
-                    (channel, text) =>
-                        Effect.sync(() => {
-                            bytes[channel] += text
-                        }),
-                ),
-                {
-                    version: '0.0.0',
-                    renderErrors: false,
-                },
-            )
+                )(argv)
 
             const issue = mode === 'separator' ? '--' : "issues/with space '$(exit 99)'/fix-widget.md"
             rmSync(join(repository, request.issue))
@@ -84,7 +89,18 @@ describe('JSON command output', () => {
                 cli(argv).pipe(
                     Effect.updateService(Terminal.Terminal, (terminal) => ({
                         ...terminal,
-                        readLine: Effect.succeed('left'),
+                        readInput: Effect.gen(function* () {
+                            const queue = yield* Queue.unbounded<Terminal.UserInput, Cause.Done>()
+
+                            yield* mode === 'cancelled'
+                                ? Queue.end(queue)
+                                : Queue.offerAll(queue, [
+                                      ...[...'left'].map((letter) => keyInput(letter, letter)),
+                                      keyInput('return'),
+                                  ])
+
+                            return queue
+                        }),
                         display: (text) =>
                             Effect.sync(() => {
                                 prompt += text
@@ -105,6 +121,9 @@ describe('JSON command output', () => {
                 expect(received).toEqual([Option.none(), Option.some('1. Choose a widget.\nAnswer: left')])
                 expect(bytes.stderr).toContain('Answer 1')
                 expect(prompt).toBe('')
+            } else if (mode === 'cancelled') {
+                expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 130 })
+                expect(received).toEqual([Option.none()])
             } else {
                 expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 5 })
                 const answers = temporaryDirectory(context)
@@ -116,11 +135,7 @@ describe('JSON command output', () => {
                     .find(({ type }) => type === 'question.asked')
                 const resume: string[] = asked.data.rerunArgs
                 expect(
-                    yield* run(
-                        resume
-                            .slice(1)
-                            .map((argument) => (argument === '<file>' ? join(answers, 'answers.txt') : argument)),
-                    ),
+                    yield* run([resume[1]!, '--answers', join(answers, 'answers.txt'), ...resume.slice(2)]),
                 ).toMatchObject({
                     _tag: 'RunEnded',
                     code: 4,
@@ -138,102 +153,120 @@ describe('JSON command output', () => {
                     stage: 'spec',
                     step: 'spec',
                     data: expect.objectContaining({
-                        questions: [{ ...question, number: 1 }],
-                        rerunArgs: expect.arrayContaining(['loopfab', 'spec', '--json', '--answers', '<file>', issue]),
+                        questions: [{ ...question, number: 1, context: 'A design brief' }],
+                        rerunArgs: ['loopfab', ...args.map((argument) => argument.replaceAll(key, '[redacted]'))],
                     }),
                 }),
             )
             const { rerun, rerunArgs } = events.find(({ type }) => type === 'question.asked').data
-            const shell = spawnSync('bash', ['-c', `loopfab() { printf '%s\\n' "$@"; }; ${rerun}`], {
-                encoding: 'utf8',
-            })
-            expect(rerunArgs.slice(-4)).toEqual(['--answers', '<file>', '--', issue])
+            expect(rerun).toBeUndefined()
+            expect(rerunArgs.slice(-2)).toEqual(['--', issue])
             expect(rerunArgs).toContain('model [redacted]\tvalue')
 
-            if (mode !== 'terminal') {
-                expect(bytes.stderr).toContain('answer: write the answers to a file and run `' + rerun + '`')
+            if (mode === 'file' || mode === 'separator') {
+                expect(bytes.stderr).toContain('The rerun command cannot be shown exactly.')
             }
 
-            expect(shell.status).toBe(0)
-            expect(shell.stdout.trimEnd().split('\n')).toEqual(rerunArgs.slice(1))
             expect(events.at(-1)).toMatchObject({
                 type: 'command.ended',
-                data: { exitCode: 4, outcome: 'no-changes' },
+                workItem: 'fix-widget',
+                data:
+                    mode === 'cancelled'
+                        ? { exitCode: 130, outcome: 'interrupted' }
+                        : { exitCode: 4, outcome: 'no-changes' },
             })
         }),
     )
 
-    it.effect.each([false, true])('reports the workflow work item (save fails: %s)', (saveFails, context) =>
-        Effect.gen(function* () {
-            const { repository, request } = repositoryFixture(context)
-            const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
-            context.onTestFinished(() => cwd.mockRestore())
-            const lines: string[] = []
-            const cli = Command.runWith(
-                makeCli(
-                    {
-                        build: (input) =>
+    it.effect.each(['saved', 'locked', 'conflict', 'quota'] as const)(
+        'reports the workflow work item (%s)',
+        (mode, context) =>
+            Effect.gen(function* () {
+                const { repository, request } = repositoryFixture(context)
+                const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+                context.onTestFinished(() => cwd.mockRestore())
+                const lines: string[] = []
+                const diagnostics: string[] = []
+                const argv = [
+                    'run',
+                    'fix',
+                    request.issue,
+                    '--json',
+                    '--check=true',
+                    '--model',
+                    'model-a',
+                    '--agent-image',
+                    IMAGE,
+                ]
+                const stageOutcome = mode === 'quota' ? 'quota' : 'no-changes'
+                const cli = Command.runWith(
+                    makeCli(
+                        {
+                            build: (input) =>
+                                Effect.sync(() => {
+                                    if (mode === 'conflict') {
+                                        rmSync(join(repository, '.git/refs/loopfab/runs/workflow/fix-widget'))
+                                    } else if (mode === 'locked') {
+                                        write(repository, '.git/refs/loopfab/runs/workflow/fix-widget.lock', '')
+                                    }
+
+                                    return { _tag: stageOutcome, id: input.workItem.id, base: input.base, checks: [] }
+                                }),
+                            archive: () => Effect.die('unexpected archive'),
+                            review: () => Effect.die('unexpected review'),
+                            spec: () => Effect.die('unexpected spec'),
+                            ask: Option.none(),
+                        },
+                        (channel, text) =>
                             Effect.sync(() => {
-                                if (saveFails) {
-                                    write(repository, '.git/refs/loopfab/runs/workflow/fix-widget.lock', '')
+                                if (channel === 'stdout') {
+                                    lines.push(text)
+                                } else {
+                                    diagnostics.push(text)
                                 }
-
-                                return { _tag: 'no-changes', id: input.workItem.id, base: input.base, checks: [] }
                             }),
-                        archive: () => Effect.die('unexpected archive'),
-                        review: () => Effect.die('unexpected review'),
-                        spec: () => Effect.die('unexpected spec'),
-                        ask: Option.none(),
-                    },
-                    (channel, text) =>
-                        Effect.sync(() => {
-                            if (channel === 'stdout') {
-                                lines.push(text)
-                            }
-                        }),
-                ),
-                { version: '0.0.0', renderErrors: false },
-            )
-
-            const result = yield* cli([
-                'run',
-                'fix',
-                request.issue,
-                '--json',
-                '--check',
-                'true',
-                '--model',
-                'model-a',
-                '--agent-image',
-                IMAGE,
-            ]).pipe(
-                Effect.provide(
-                    Layer.mergeAll(
-                        NodeServices.layer,
-                        makeSandboxFake().layer,
-                        ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fake-key' })),
+                        argv,
                     ),
-                ),
-                Effect.flip,
-            )
+                    { version: '0.0.0', renderErrors: false },
+                )
 
-            const exitCode = saveFails ? 1 : 4
-            expect(result).toMatchObject({ _tag: 'RunEnded', code: exitCode })
-            const events = lines.map((line) => JSON.parse(line))
-            expect(events).toContainEqual(
-                expect.objectContaining({
-                    type: 'stage.ended',
-                    stage: 'build',
-                    step: 'build',
-                    data: { outcome: 'no-changes' },
-                }),
-            )
-            expect(events.at(-1)).toMatchObject({
-                type: 'command.ended',
-                workItem: 'fix-widget',
-                data: { exitCode, outcome: saveFails ? 'failed' : 'stop' },
-            })
-        }),
+                const result = yield* cli(argv).pipe(
+                    Effect.provide(
+                        Layer.mergeAll(
+                            NodeServices.layer,
+                            makeSandboxFake().layer,
+                            ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fake-key' })),
+                        ),
+                    ),
+                    Effect.flip,
+                )
+
+                const exitCode = { saved: 4, quota: 3, conflict: 1, locked: 1 }[mode]
+
+                if (mode === 'conflict') {
+                    expect(diagnostics.join('')).toContain('the workflow record changed during the run')
+                }
+
+                expect(result).toMatchObject({ _tag: 'RunEnded', code: exitCode })
+                const events = lines.map((line) => JSON.parse(line))
+                expect(events).toContainEqual(
+                    expect.objectContaining({
+                        type: 'stage.ended',
+                        stage: 'build',
+                        step: 'build',
+                        data: { outcome: stageOutcome },
+                    }),
+                )
+                expect(events.at(-1)).toMatchObject({
+                    type: 'command.ended',
+                    workItem: 'fix-widget',
+                    data: {
+                        exitCode,
+                        outcome: { saved: 'stop', quota: 'paused', conflict: 'failed', locked: 'failed' }[mode],
+                        ...(mode === 'quota' && { rerunArgs: ['loopfab', ...argv] }),
+                    },
+                })
+            }),
     )
 })
 
@@ -329,5 +362,31 @@ it('streams the build turn and resolvable checkpoint refs to a piped consumer', 
     const [code] = await closed
     expect(code, diagnostics).toBe(3)
     expect([isTranscript, wasTurnObserved, wasSaveObserved, hasStageEnded]).toEqual([true, true, true, true])
-    expect(events.at(-1)).toMatchObject({ type: 'command.ended', data: { outcome: 'quota', exitCode: 3 } })
+    expect(events.at(-1)).toMatchObject({
+        type: 'command.ended',
+        data: {
+            outcome: 'quota',
+            exitCode: 3,
+            rerunArgs: [
+                'loopfab',
+                'build',
+                request.issue,
+                '--json',
+                '--check',
+                'true',
+                '--model',
+                'model-a',
+                '--agent-image',
+                IMAGE,
+            ],
+        },
+    })
 }, 15_000)
+
+it('round-trips quoted rerun arguments in POSIX sh', () => {
+    const args = ['loopfab', 'review', "a'b", '--json', '$(exit 99)', '', 'two words']
+    const rerun = shellCommand(args)
+    const shell = spawnSync('sh', ['-c', `loopfab() { printf '%s\\n' "$@"; }; ${rerun}`], { encoding: 'utf8' })
+    expect(shell.status).toBe(0)
+    expect(shell.stdout).toBe(args.slice(1).join('\n') + '\n')
+})

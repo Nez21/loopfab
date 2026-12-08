@@ -104,7 +104,13 @@ it.effect('correlates parallel review groups with independent VM turns', (contex
 
         for (const message of messages) {
             const start = turns.find(({ fiberId }) => fiberId === message.fiberId)
-            expect(start?.source).toMatchObject({ vm: expect.any(String), turn: expect.any(String) })
+            const reviewer = reviewers.find(({ prompt }) => prompt === message.event.data.text)!
+            expect(start?.source).toMatchObject({
+                vm: expect.any(String),
+                turn: expect.any(String),
+                reviewer: reviewer.id,
+                turnLabel: 'review-' + reviewer.id,
+            })
             expect(message.source).toEqual(start?.source)
             const matched = turnEnds.filter(({ source }) => source.turn === start?.source.turn)
             expect(matched).toHaveLength(1)

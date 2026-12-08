@@ -8,12 +8,11 @@ import { Effect, Layer, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
-import { Refused } from './errors.ts'
+import { Refused, RunEnded } from './errors.ts'
 import { runStage, reportQuestions } from './lifecycle.ts'
 import { output } from './output.ts'
 import { preflight } from './preflight.ts'
 import type { SpecRequest } from './request.ts'
-import { specArgs } from './rerun.ts'
 import { specSettings } from './settings.ts'
 import { STAGES } from './stage.ts'
 import { formatAnswers, planningLines, questionLines } from './summary.ts'
@@ -61,6 +60,7 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
     request: SpecRequest,
     station: SpecStation,
     ask: Option.Option<Ask<R>>,
+    rerunArgs?: readonly string[],
 ) {
     let answers = request.answers
 
@@ -76,7 +76,8 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
         yield* reportQuestions(
             { workItem: ran.id, stage: 'spec', step: 'spec' },
             questions,
-            specArgs(request, ran.finalReview, true),
+            rerunArgs,
+            result.outcome.planning?.phase === 'alignment' ? result.outcome.planning.brief : undefined,
         )
 
         if (Option.isNone(ask)) {
@@ -94,6 +95,11 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
                 discard: true,
             },
         )
-        answers = Option.some(formatAnswers(questions, yield* ask.value(questions)))
+        answers = Option.some(
+            formatAnswers(
+                questions,
+                yield* ask.value(questions).pipe(Effect.mapError(() => new RunEnded({ code: 130, workItem: ran.id }))),
+            ),
+        )
     }
 })

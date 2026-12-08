@@ -75,6 +75,7 @@ export function stationFixture(
     context: TestContext,
     options: {
         readonly base?: Files
+        readonly transcript?: boolean
         readonly reply: (turn: Turn, index: number) => Reply
         readonly filter?: (turn: Turn, index: number) => Reply
         readonly conformance?: (turn: Turn, index: number) => Reply
@@ -131,7 +132,7 @@ export function stationFixture(
     }
 
     const bindAgent = (vm: Vm) =>
-        makeAgentFake((prompt) =>
+        makeAgentFake((prompt, transcript) =>
             Effect.suspend((): Effect.Effect<void, Quota | AgentError> => {
                 const inputs = vm.mounts.find((mount) => mount.guest === '/tmp/loopfab-review-input')
                 const turn: Turn = {
@@ -156,7 +157,12 @@ export function stationFixture(
                     reports.set(vm.name, 'raw' in reply ? reply.raw : JSON.stringify(reply.report))
                 }
 
-                return Effect.void
+                return options.transcript
+                    ? (transcript?.({
+                          type: 'agent.message',
+                          data: { itemId: 'reviewing', text: turn.label },
+                      }) ?? Effect.void)
+                    : Effect.void
             }),
         )
     const reviewInput = (head: string, overrides: Partial<ReviewInput> = {}): ReviewInput => ({
