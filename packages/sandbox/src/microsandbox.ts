@@ -103,11 +103,6 @@ const sdkPort: SdkPort = {
                 const sink = command.hasStdin ? await handle.takeStdin() : undefined
 
                 const wrapped: SdkExecHandle = {
-                    wait: async () => {
-                        const { code } = await handle.wait()
-
-                        return code
-                    },
                     recv: async () => (await handle.recv()) ?? undefined,
                     write: async (data) => {
                         if (sink === undefined || sink === null) {

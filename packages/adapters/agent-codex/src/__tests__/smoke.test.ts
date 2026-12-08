@@ -108,10 +108,12 @@ it.live.skipIf(!isEnabled)(
             const saved = yield* Effect.scoped(
                 Effect.gen(function* () {
                     const vm = yield* agentVm('codex-smoke')
+                    const transcript: string[] = []
                     const session = yield* Agent.use((agent) =>
                         Effect.gen(function* () {
                             yield* agent.run(
                                 'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Do not change any other files.',
+                                (event) => Effect.sync(() => void transcript.push(event.type)),
                             )
                             yield* agent.run(
                                 'Append the line you wrote in your previous turn to /work/hello.txt once more. Do not change any other files.',
@@ -120,6 +122,8 @@ it.live.skipIf(!isEnabled)(
                             return yield* agent.save
                         }),
                     ).pipe(Effect.provide(bind(vm)))
+
+                    expect(transcript).toContain('agent.message')
 
                     const file = yield* vm.exec({ cmd: 'cat', args: ['/work/hello.txt'] })
                     expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\nloopfab-codex-smoke\n').toBe(
