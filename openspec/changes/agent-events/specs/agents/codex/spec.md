@@ -36,8 +36,8 @@ When the caller enables transcript delivery, the adapter SHALL forward recognize
 #### Scenario: The transcript sink is slow
 
 - **WHEN** the caller's transcript sink takes time to accept items while Codex runs
-- **THEN** the adapter delivers every supported item in order and that waiting counts toward the turn's execution deadline
-- **AND** when the deadline passes, the turn fails as `timeout` and the adapter stops the guest process without waiting on the sink
+- **THEN** the adapter delivers every supported item in order, waiting for the sink to accept each item before reading the next
+- **AND** the turn's execution deadline keeps its existing meaning: when it passes, the turn fails as `timeout` and the guest process is stopped
 
 #### Scenario: Caller does not enable transcript delivery
 

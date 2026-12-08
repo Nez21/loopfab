@@ -80,33 +80,34 @@ Loopfab SHALL protect values it holds as secrets before emitting any event in ei
 - **WHEN** a managed secret equals part of a generated envelope value such as the timestamp
 - **THEN** the CLI leaves `version`, `type`, `timestamp` and `sequence` as generated and protects only strings derived from run inputs, guest output and recorded state
 
-### Requirement: Bound delivery to a slow consumer
+#### Scenario: A generated outcome matches a secret
 
-While an operation runs, the CLI SHALL deliver events in order with write backpressure and SHALL NOT drop them. Time an agent turn spends waiting on event delivery SHALL count toward that turn's execution deadline.
+- **WHEN** a managed secret equals a value Loopfab generates, such as the outcome `published` or an exit code
+- **THEN** that generated value is emitted unchanged
 
-#### Scenario: A reader stalls during a turn
+#### Scenario: Guest text looks like a GitHub workflow command
 
-- **WHEN** the stdout reader stops reading but keeps the pipe open while an agent turn runs
-- **THEN** the turn ends as `timeout` when its execution deadline passes, and no transcript item is dropped before that
+- **WHEN** a run under GitHub Actions writes guest-derived text that contains a line starting with `::`, in either mode and on either stream
+- **THEN** the CLI writes it so the runner does not treat it as a workflow command, and JSON stdout stays valid JSON Lines
+
+### Requirement: Write events with plain backpressure
+
+The CLI SHALL write events in order with normal write backpressure, and SHALL NOT drop events or put a deadline on their delivery. A reader that stops reading but keeps the pipe open SHALL stall the command, as it would any command-line tool. Agent turn deadlines SHALL keep their existing meaning and SHALL NOT be started, paused or extended by output delivery. When the reader closes the pipe, the command SHALL end through its interruption path and run its cleanup.
 
 #### Scenario: A slow reader keeps up
 
-- **WHEN** a reader is slower than the agent but drains each write before the turn's deadline
+- **WHEN** a reader is slower than the agent but keeps reading
 - **THEN** every supported transcript item and lifecycle event is delivered in order, and the final `command.ended` record follows them
 
-### Requirement: Bound output at shutdown
+#### Scenario: A reader stalls
 
-Once the command is shutting down, the CLI SHALL give pending writes and the final `command.ended` record a fixed deadline of 5 seconds. It SHALL then drop what remains, write one warning with the number of dropped records to the other output stream when that stream is writable, and exit with the handled exit code.
+- **WHEN** the stdout reader stops reading but keeps the pipe open
+- **THEN** the command waits on the write without dropping events, and continues when the reader resumes
 
-#### Scenario: A stalled reader at shutdown
+#### Scenario: The reader closes the pipe
 
-- **WHEN** the stdout reader still is not reading after the operation ended
-- **THEN** the command exits within the shutdown deadline with its handled exit code and warns how many records were dropped
-
-#### Scenario: One output stream stalls at shutdown
-
-- **WHEN** a pending write on one stream does not complete within the shutdown deadline
-- **THEN** only that stream's pending records are dropped, and the warning goes to the other stream
+- **WHEN** the stdout reader closes the pipe while the command runs
+- **THEN** the command stops, runs its cleanup and exits with the interrupted exit code
 
 ### Requirement: Rerun instructions are exact
 
@@ -116,6 +117,17 @@ Human rerun instructions SHALL be POSIX `sh` commands that reproduce the origina
 
 - **WHEN** a build, review, spec or workflow run started with `--json` pauses for quota or questions
 - **THEN** the emitted rerun arguments include `--json` and the original resume flags
+- **AND** a spec run that selected final review keeps `--review` in its rerun arguments, even when the current invocation omitted it
+
+#### Scenario: A run pauses for new answers
+
+- **WHEN** a run started with `--answers <file>` reaches another question round or approval gate
+- **THEN** the rerun instructions name a new answers file placeholder instead of the previous file, in both human output and JSON
+
+#### Scenario: A stage fails
+
+- **WHEN** a command ends with a stage failure that can be retried
+- **THEN** its `command.ended` record carries the retry argument vector as `rerunArgs`
 
 #### Scenario: An argument holds a tab
 
