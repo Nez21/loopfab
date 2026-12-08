@@ -23,6 +23,12 @@ Use a provider-neutral, typed event reporter in `packages/contracts/src`, with a
 
 Use a single reporter per command in `apps/cli/src`. Assign a UTC timestamp and an increasing sequence at serialized emission. Write whole records in sequence, with bounded memory and normal write backpressure. Await the state-save notification write before continuing past its reporting boundary. If the stream closes, end output using the CLI's failure or interruption path and let existing resource cleanup run.
 
+Delivery is plain backpressure. Events are written in order, each write waits for the stream, and nothing is dropped or put on a deadline. A reader that stops reading but keeps the pipe open stalls the command, as it would any command-line tool; a reader that closes the pipe interrupts the command and cleanup runs. Agent turn deadlines are unchanged and independent of output. Earlier designs added delivery deadlines and drops on top of backpressure (a 5 second shutdown deadline, turn deadlines that counted time spent waiting on the reader). Each fix to how those deadlines interacted with turns, workflows and shutdown opened new cases, and CI readers do not stall, so they were removed. Effect logs and diagnostics go through the same stderr writer as other output.
+
+Under GitHub Actions, guest-derived text on either stream, in either mode, is written so a line starting with `::` is not read as a workflow command; JSON stdout carries such text inside JSON strings, which already keeps it off line starts.
+
+Rerun instructions are POSIX `sh` commands built from the original argument vector, including `--json` and resume flags, with managed secrets redacted per argument before quoting. An argument holding a control character cannot be shown exactly in a terminal, so human output says so instead of printing an altered command; JSON keeps the exact `rerunArgs`.
+
 Version 1 uses an envelope with `version`, `type`, `timestamp` and `sequence`, applicable source fields `workItem`, `stage`, `step`, `vm` and `turn`, and a type-specific `data` object. Event names are:
 
 | Types                                                                                                                                      | Data                                                                                  |
@@ -38,12 +44,12 @@ Add `--json` to the four command definitions in `command.ts`. JSON stdout carrie
 
 ### Protect secrets before formatting
 
-Keep credentials in the existing secret boundary. The CLI reporter uses only Loopfab-managed secret values already available to the invocation, registered before any data derived from them can be emitted. Redact complete framed fields before serialization or terminal display, including structured questions and summaries. Avoid serializing whole errors, environments, prompts, session files, or provider records. Do not expose unredacted text when redaction cannot be performed. Recursively apply protection to emitted string fields and verify rendered output paths. Exact managed values split across VM transport chunks are handled by framing before mapping. Free-form repository content remains visible, as requested, and the examples explain that users should only run against repositories whose files they can expose in CI logs.
+Keep credentials in the existing secret boundary. The CLI reporter uses only Loopfab-managed secret values already available to the invocation, registered before any data derived from them can be emitted. Redact complete framed fields before serialization or terminal display, including structured questions and summaries. Avoid serializing whole errors, environments, prompts, session files, or provider records. Do not expose unredacted text when redaction cannot be performed. Recursively apply protection to emitted string fields derived from inputs, guest output and recorded state, but not to generated envelope fields (`version`, `type`, `timestamp`, `sequence`), generated values such as outcomes, event names and exit codes, or JSON keys, and verify rendered output paths. Exact managed values split across VM transport chunks are handled by framing before mapping. Free-form repository content remains visible, as requested, and the examples explain that users should only run against repositories whose files they can expose in CI logs.
 
 ## Risks / Trade-offs
 
 - Turn end can precede capture and save. Consumers that need persisted state should wait for `run.state.saved` and use its revision rather than infer persistence from turn success.
-- A slow output consumer can slow the stream. Use bounded delivery and backpressure to preserve ordering without accumulating an unbounded transcript.
+- A slow output consumer slows the run, and a stalled one stalls it. Backpressure preserves ordering without an unbounded transcript buffer; CI readers keep reading, and an interactive user can stop the command.
 - Concurrent operations can interleave. Match source IDs and sequence instead of relying on adjacent records.
 - Abrupt process termination can cut off delivery. The save remains authoritative in Git and an emitted save record confirms the reported revision. A consumer should act as it receives records.
 

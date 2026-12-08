@@ -74,3 +74,62 @@ Loopfab SHALL protect values it holds as secrets before emitting any event in ei
 
 - **WHEN** a transcript item or lifecycle event includes a value held by Loopfab as a secret
 - **THEN** neither renderer emits that value, including when the incoming record was split across transport chunks
+
+#### Scenario: Generated envelope fields match a secret
+
+- **WHEN** a managed secret equals part of a generated envelope value such as the timestamp
+- **THEN** the CLI leaves `version`, `type`, `timestamp` and `sequence` as generated and protects only strings derived from run inputs, guest output and recorded state
+
+#### Scenario: A generated outcome matches a secret
+
+- **WHEN** a managed secret equals a value Loopfab generates, such as the outcome `published` or an exit code
+- **THEN** that generated value is emitted unchanged
+
+#### Scenario: Guest text looks like a GitHub workflow command
+
+- **WHEN** a run under GitHub Actions writes guest-derived text that contains a line starting with `::`, in either mode and on either stream
+- **THEN** the CLI writes it so the runner does not treat it as a workflow command, and JSON stdout stays valid JSON Lines
+
+### Requirement: Write events with plain backpressure
+
+The CLI SHALL write events in order with normal write backpressure, and SHALL NOT drop events or put a deadline on their delivery. A reader that stops reading but keeps the pipe open SHALL stall the command, as it would any command-line tool. Agent turn deadlines SHALL keep their existing meaning and SHALL NOT be started, paused or extended by output delivery. When the reader closes the pipe, the command SHALL end through its interruption path and run its cleanup.
+
+#### Scenario: A slow reader keeps up
+
+- **WHEN** a reader is slower than the agent but keeps reading
+- **THEN** every supported transcript item and lifecycle event is delivered in order, and the final `command.ended` record follows them
+
+#### Scenario: A reader stalls
+
+- **WHEN** the stdout reader stops reading but keeps the pipe open
+- **THEN** the command waits on the write without dropping events, and continues when the reader resumes
+
+#### Scenario: The reader closes the pipe
+
+- **WHEN** the stdout reader closes the pipe while the command runs
+- **THEN** the command stops, runs its cleanup and exits with the interrupted exit code
+
+### Requirement: Rerun instructions are exact
+
+Human rerun instructions SHALL be POSIX `sh` commands that reproduce the original arguments, including `--json` and the flags needed to resume, with managed secrets protected in each argument before quoting. When an argument holds a control character, human output SHALL say that the command cannot be shown exactly and SHALL NOT print an altered command. JSON output SHALL carry the exact argument vector as `rerunArgs`.
+
+#### Scenario: A paused JSON run is resumed
+
+- **WHEN** a build, review, spec or workflow run started with `--json` pauses for quota or questions
+- **THEN** the emitted rerun arguments include `--json` and the original resume flags
+- **AND** a spec run that selected final review keeps `--review` in its rerun arguments, even when the current invocation omitted it
+
+#### Scenario: A run pauses for new answers
+
+- **WHEN** a run started with `--answers <file>` reaches another question round or approval gate
+- **THEN** the rerun instructions name a new answers file placeholder instead of the previous file, in both human output and JSON
+
+#### Scenario: A stage fails
+
+- **WHEN** a command ends with a stage failure that can be retried
+- **THEN** its `command.ended` record carries the retry argument vector as `rerunArgs`
+
+#### Scenario: An argument holds a tab
+
+- **WHEN** a rerun argument contains a tab
+- **THEN** human output does not print a rerun command and JSON output carries the exact argument

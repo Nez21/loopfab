@@ -1,15 +1,19 @@
 import { readFileSync } from 'node:fs'
 
+import { NodeServices } from '@effect/platform-node'
 import { describe, expect, it } from '@effect/vitest'
 import { StageFailure, runBuild } from '@loopfab/build'
 import { Quota } from '@loopfab/contracts'
 import { makeAgentFake } from '@loopfab/contracts/testing'
-import { runReview } from '@loopfab/review'
+import { ReviewRefused, runReview } from '@loopfab/review'
 import type { Finding, ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Option, Redacted } from 'effect'
+import { ConfigProvider, Effect, Layer, Option, Redacted } from 'effect'
+import { Command } from 'effect/cli'
+import { vi } from 'vitest'
 import type { TestContext } from 'vitest'
 
+import { makeCli } from '../command.ts'
 import type { ReviewRequest } from '../request.ts'
 import { previewReview, reviewExitCode, reviewOutputLines, reviewStatusLines, reviewWork } from '../review.ts'
 import type { Review } from '../review.ts'
@@ -273,10 +277,10 @@ describe('loopfab review', () => {
             })
             expect(reviewOutputLines(result.id, result.outcome)).toEqual([
                 'review fix-widget: 1 finding(s), 2 group(s)',
-                '- [high bug] src/app.ts:2: Two is off by one.',
-                '  suggestion:',
-                '    Use one.',
-                '    Or three.',
+                '[fix-widget] - [high bug] src/app.ts:2: Two is off by one.',
+                '[fix-widget]   suggestion:',
+                '[fix-widget]     Use one.',
+                '[fix-widget]     Or three.',
             ])
             expect(reviewExitCode(result.outcome)).toBe(4)
         }).pipe(Effect.provide(sandbox)),
@@ -364,13 +368,13 @@ describe('loopfab review', () => {
 
             expect(reviewOutputLines('a', outcome)).toEqual([
                 'review a: 3 finding(s), 2 group(s)',
-                '- [high bug] src/app.ts:4: Two is off by one.',
-                'conformance:',
-                '- [high completeness] Show the name: The name is never shown.',
-                '- [medium correctness] Total every item: The first item is skipped.',
-                '  at: src/total.ts:3-4',
-                '  suggestion:',
-                '    Start at zero.',
+                '[a] - [high bug] src/app.ts:4: Two is off by one.',
+                '[a] conformance:',
+                '[a] - [high completeness] Show the name: The name is never shown.',
+                '[a] - [medium correctness] Total every item: The first item is skipped.',
+                '[a]   at: src/total.ts:3-4',
+                '[a]   suggestion:',
+                '[a]     Start at zero.',
                 'dropped 1 conformance finding(s) whose code was not found',
             ])
             expect(reviewStatusLines('a', { status: 'finished', outcome })).toContain('conformance: complete')
@@ -421,7 +425,7 @@ describe('loopfab review', () => {
 
             expect(reviewOutputLines('a', outcome)).toEqual([
                 'review a: 1 finding(s), 2 group(s)',
-                '- [high bug] src/app.ts:4: kept problem',
+                '[a] - [high bug] src/app.ts:4: kept problem',
                 'filter dropped 1 finding(s) and rejected 1 drop proposal(s)',
             ])
             expect(reviewExitCode(outcome)).toBe(4)
@@ -460,6 +464,82 @@ describe('loopfab review', () => {
             expect(refusal).toMatchObject({ _tag: 'Refused', reason })
             expect(inputs).toEqual([])
         }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each(['failure', 'refused', 'preview', 'quota'] as const)(
+        'reports the work item for review %s',
+        (mode, context) =>
+            Effect.gen(function* () {
+                const { repository, publish } = yield* recordedFixture(context)
+
+                if (mode !== 'preview') {
+                    publish({ 'src/app.ts': 'one\n' })
+                }
+
+                const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+                context.onTestFinished(() => cwd.mockRestore())
+                const events: unknown[] = []
+                const argv = [
+                    'review',
+                    'fix-widget',
+                    '--json',
+                    ...(mode === 'preview'
+                        ? ['--preview']
+                        : ['--rounds', '2', '--model', 'model-a', '--agent-image', IMAGE]),
+                ]
+                const cli = Command.runWith(
+                    makeCli(
+                        {
+                            build: () => Effect.die('unexpected build'),
+                            spec: () => Effect.die('unexpected spec'),
+                            archive: () => Effect.die('unexpected archive'),
+                            review:
+                                mode === 'quota'
+                                    ? paused
+                                    : () =>
+                                          Effect.fail(
+                                              mode === 'refused'
+                                                  ? new ReviewRefused({ reason: 'invalid rules' })
+                                                  : new StageFailure({ phase: 'check', operation: 'create-review-vm' }),
+                                          ),
+                            ask: Option.none(),
+                        },
+                        (channel, text) =>
+                            Effect.sync(() => {
+                                if (channel === 'stdout') {
+                                    events.push(JSON.parse(text))
+                                }
+                            }),
+                        argv,
+                    ),
+                    { version: '0.0.0', renderErrors: false },
+                )
+                const error = yield* cli(argv).pipe(
+                    Effect.provide(
+                        Layer.mergeAll(
+                            NodeServices.layer,
+                            ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fake-key' })),
+                        ),
+                    ),
+                    Effect.flip,
+                )
+
+                const exitCode = { quota: 3, failure: 1, refused: 2, preview: 2 }[mode]
+                const outcome = { quota: 'quota', failure: 'failed', refused: 'refused', preview: 'refused' }[mode]
+                expect(error).toMatchObject({ _tag: 'RunEnded', code: exitCode })
+
+                if (mode === 'refused') {
+                    expect(events).toContainEqual(
+                        expect.objectContaining({ type: 'stage.ended', data: { outcome: 'refused' } }),
+                    )
+                }
+
+                expect(events.at(-1)).toMatchObject({
+                    type: 'command.ended',
+                    workItem: 'fix-widget',
+                    data: { outcome, exitCode, ...(mode === 'quota' && { rerunArgs: ['loopfab', ...argv] }) },
+                })
+            }).pipe(Effect.provide(sandbox)),
     )
 
     it.effect('passes a stage failure through', (context) =>

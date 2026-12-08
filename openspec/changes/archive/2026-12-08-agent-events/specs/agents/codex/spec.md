@@ -33,6 +33,12 @@ When the caller enables transcript delivery, the adapter SHALL forward recognize
 - **THEN** the caller receives both items before the process exits, with a shared item identity
 - **AND** the command result carries the available output and exit status
 
+#### Scenario: The transcript sink is slow
+
+- **WHEN** the caller's transcript sink takes time to accept items while Codex runs
+- **THEN** the adapter delivers every supported item in order, waiting for the sink to accept each item before reading the next
+- **AND** the turn's execution deadline keeps its existing meaning: when it passes, the turn fails as `timeout` and the guest process is stopped
+
 #### Scenario: Caller does not enable transcript delivery
 
 - **WHEN** the caller runs a turn without requesting transcript delivery

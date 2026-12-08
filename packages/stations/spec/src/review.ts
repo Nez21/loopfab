@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import { BASE_REF, COMMIT_ID, fetchArgs, fromNode, fromSandbox, git, makeCommit } from '@loopfab/attempt'
+import { runAgentTurn, BASE_REF, COMMIT_ID, fetchArgs, fromNode, fromSandbox, git, makeCommit } from '@loopfab/attempt'
 import type { AttemptInput } from '@loopfab/attempt'
-import { Agent } from '@loopfab/contracts'
+import { reportOperation, Agent, withEventSource } from '@loopfab/contracts'
 import type { SpecReviewAssignment, SpecReviewStage } from '@loopfab/contracts'
 import { Sandbox, WORK, exportFile, stopGuestProcesses } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
@@ -143,7 +144,7 @@ export const draftWorkspace = Effect.fnUntraced(function* (directory: string, wo
     return projection
 })
 
-export const runReview = Effect.fnUntraced(function* (
+const reviewAssignment = Effect.fnUntraced(function* (
     input: AttemptInput,
     directory: string,
     workspace: string,
@@ -184,6 +185,7 @@ export const runReview = Effect.fnUntraced(function* (
                   'false-compromise':
                       ' Also include a nonempty string "falseCompromise" stating the false-compromise assessment, even if none were found.',
               }[reviewer.report]
+    const label = `review-${reviewer.id}`
     const view = reviewer.workspace === 'draft' ? 'The draft' : 'The repository'
 
     return yield* Effect.scoped(
@@ -191,15 +193,18 @@ export const runReview = Effect.fnUntraced(function* (
             const vm = yield* sandbox
                 .create({
                     ...input.agentVm,
-                    label: `review-${reviewer.id}`,
+                    label,
                     mounts,
                 })
                 .pipe(Effect.mapError(fromSandbox('check', 'create-review-vm')))
             const agent = Context.get(yield* Layer.build(input.bindAgent(vm)), Agent)
-            const turn = yield* Effect.result(
-                agent.run(
+            const turn = yield* withEventSource(
+                runAgentTurn(
+                    agent,
+                    randomUUID(),
                     `${reviewer.prompt ?? ''}\n\n${view} is mounted read-only at ${WORK}.${prior} Write only the report to ${REPORT_FILE}, then end your turn. Write a JSON object with a "findings" array (at most 20 entries; use [] if clean). Each entry has "severity" ("blocker", "major", or "nit"), "location" (affected file/range or subsystem), and "message" (the problem and actionable recommendation). Include "scopeQuestion" only if resolving a blocker or major requires a user decision about scope; phrase it as a question for the user.${reportFields}`,
                 ),
+                { reviewer: reviewer.id, turnLabel: label },
             )
 
             if (turn._tag === 'Failure') {
@@ -248,5 +253,29 @@ const readReport = (vm: Vm, hostPath: string, report: SpecReviewAssignment['repo
                 ? Effect.fail(fromSandbox('check', 'export-review-report')(error))
                 : Effect.succeed(Option.none()),
         ),
+    )
+}
+
+export const runReview = (shouldRetry: boolean, ...args: Parameters<typeof reviewAssignment>) => {
+    const name = args[4].id
+
+    const attempt = reviewAssignment(...args)
+
+    return withEventSource(
+        reportOperation(
+            attempt.pipe(
+                Effect.flatMap((result) =>
+                    shouldRetry &&
+                    (result._tag === 'agent-error' ||
+                        (result._tag === 'reviewed' && result.review.result._tag === 'incomplete'))
+                        ? attempt
+                        : Effect.succeed(result),
+                ),
+            ),
+            { type: 'review.group.started', data: { name } },
+            (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
+            (result) => ({ outcome: result._tag === 'reviewed' ? result.review.result._tag : result._tag }),
+        ),
+        { group: name },
     )
 }

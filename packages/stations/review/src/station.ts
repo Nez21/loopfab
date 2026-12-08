@@ -1,6 +1,6 @@
 import { git, runGit, scratchDirectory, stageFailure } from '@loopfab/attempt'
 import type { StageFailure } from '@loopfab/attempt'
-import { WorkItemId } from '@loopfab/contracts'
+import { reportOperation, WorkItemId, withEventSource } from '@loopfab/contracts'
 import type { RunState, SpecConformance } from '@loopfab/contracts'
 import { Effect, Option, Schema, Semaphore } from 'effect'
 
@@ -284,7 +284,19 @@ const reviewScope = Effect.fnUntraced(function* (
             .entries()
             .filter(([, group]) => !isGroupFinished(group))
             .toArray(),
-        ([index, group]) => reviewGroup(input, plan, directory, workspace, files, index, group, update),
+        ([index, group]) => {
+            const name = `group-${index + 1}`
+
+            return withEventSource(
+                reportOperation(
+                    reviewGroup(input, plan, directory, workspace, files, index, group, update),
+                    { type: 'review.group.started', data: { name } },
+                    (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
+                    (outcome) => ({ outcome }),
+                ),
+                { group: name },
+            )
+        },
         { concurrency: GROUP_CONCURRENCY },
     )
     const checked = needsConformance
@@ -548,7 +560,7 @@ const reviewGroup = Effect.fnUntraced(function* (
         yield* update(index, group)
     }
 
-    return 'reviewed' as const
+    return group.rounds.some((round) => round.status === 'incomplete') ? ('incomplete' as const) : ('reviewed' as const)
 })
 
 const filterGroup = Effect.fnUntraced(function* (

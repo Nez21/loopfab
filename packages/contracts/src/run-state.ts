@@ -41,6 +41,7 @@ export const isRunFilePath = (path: string): boolean =>
 export class RunState extends Context.Service<
     RunState,
     {
+        readonly namespace?: string
         readonly load: (id: string) => Effect.Effect<Option.Option<StoredRun>, RunStateError>
         readonly save: (
             id: string,
@@ -50,3 +51,8 @@ export class RunState extends Context.Service<
         readonly list: Effect.Effect<readonly RunSummary[], RunStateError>
     }
 >()('@loopfab/contracts/RunState') {}
+
+export const runReferencePrefixes = (namespace: string) => ({
+    runs: `refs/loopfab/runs/${namespace}/`,
+    checkpoints: `refs/loopfab/checkpoints/${namespace}/`,
+})

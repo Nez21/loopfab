@@ -6,6 +6,8 @@ import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
+import { withRefusalWorkItem } from './errors.ts'
+import { runStage } from './lifecycle.ts'
 import { preflight } from './preflight.ts'
 import type { RunRequest } from './request.ts'
 import { buildSettings } from './settings.ts'
@@ -16,20 +18,26 @@ export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, StageFail
 
 export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, build: Build) {
     const prepared = yield* preflight(request, STAGES.build, request.feedback).pipe(Effect.provide(makeOpenSpec()))
-    const settings = yield* buildSettings(request, prepared.config)
+    const settings = yield* buildSettings(request, prepared.config).pipe(withRefusalWorkItem(prepared.workItem.id))
     const message = Option.match(prepared.round, {
         onNone: () => `loopfab: ${prepared.workItem.id}`,
         onSome: (round) => `loopfab: ${prepared.workItem.id} feedback ${round}`,
     })
-    const attempt = yield* attemptInput(request, settings.agent, prepared, message)
+    const attempt = yield* attemptInput(request, settings.agent, prepared, message).pipe(
+        withRefusalWorkItem(prepared.workItem.id),
+    )
 
-    const result: RunResult = yield* build({
-        ...attempt,
-        check: settings.check,
-        maxRepairs: settings.maxRepairs,
-        fixed: prepared.fixed,
-        revision: Option.isSome(prepared.round),
-    }).pipe(
+    const result: RunResult = yield* runStage(
+        build({
+            ...attempt,
+            check: settings.check,
+            maxRepairs: settings.maxRepairs,
+            fixed: prepared.fixed,
+            revision: Option.isSome(prepared.round),
+        }),
+        { workItem: prepared.workItem.id, stage: 'build', step: 'build' },
+        (outcome) => outcome._tag,
+    ).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
         Effect.catchTag('StageFailure', (failure) => Effect.succeed({ _tag: 'failed', failure } as const)),
         Effect.provide(makeGitRunState(prepared.repository, prepared.namespace)),

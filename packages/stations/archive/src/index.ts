@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { join, posix, resolve } from 'node:path'
 
 import {
@@ -8,6 +9,7 @@ import {
     git,
     inspectTree,
     publishTree,
+    reportCheck,
     scratchDirectory,
     seedSource,
     stageFailure,
@@ -48,28 +50,36 @@ const invalid = (path?: string): ArchiveOutcome => ({
 })
 
 const runCommand = Effect.fnUntraced(function* (input: ArchiveInput, source: string, command: string, bundle: string) {
-    const sandbox = yield* Sandbox
-    const vm = yield* sandbox
-        .create({ label: 'archive', image: input.image, mounts: [{ host: source, guest: SOURCE }] })
-        .pipe(Effect.mapError(fromSandbox('capture', 'create-vm')))
-    yield* cloneWorkspace(vm, input.base).pipe(Effect.mapError(fromSandbox('capture', 'clone-workspace')))
+    const { vm, ...check } = yield* reportCheck(
+        'archive',
+        Effect.gen(function* () {
+            const sandbox = yield* Sandbox
+            const vm = yield* sandbox
+                .create({ label: 'archive', image: input.image, mounts: [{ host: source, guest: SOURCE }] })
+                .pipe(Effect.mapError(fromSandbox('capture', 'create-vm')))
+            yield* cloneWorkspace(vm, input.base).pipe(Effect.mapError(fromSandbox('capture', 'clone-workspace')))
 
-    const check = yield* vm
-        .exec({
-            cmd: 'sh',
-            args: ['-c', command],
-            cwd: WORK,
-            timeoutMs: input.timeoutMs,
-            maxOutputBytes: MAX_OUTPUT_BYTES,
-        })
-        .pipe(
-            Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
-            Effect.catchTags({
-                CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
-                    Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
-                RuntimeFailure: (failure) => Effect.fail(fromSandbox('capture', 'run-archive')(failure)),
-            }),
-        )
+            const result = yield* vm
+                .exec({
+                    cmd: 'sh',
+                    args: ['-c', command],
+                    cwd: WORK,
+                    timeoutMs: input.timeoutMs,
+                    maxOutputBytes: MAX_OUTPUT_BYTES,
+                })
+                .pipe(
+                    Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
+                    Effect.catchTags({
+                        CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
+                            Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
+                        RuntimeFailure: (failure) => Effect.fail(fromSandbox('capture', 'run-archive')(failure)),
+                    }),
+                )
+
+            return { ...result, vm }
+        }),
+        randomUUID(),
+    )
 
     if (check._tag !== 'exited' || check.exitCode !== 0) {
         return { _tag: 'archive-failed', check } as const

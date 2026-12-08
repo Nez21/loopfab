@@ -15,7 +15,7 @@ import {
     openSession,
     publishTree,
     roundsLeft,
-    runCheck,
+    runInterpretedCheck,
     scratchDirectory,
     seedSource,
     stageFailure,
@@ -385,18 +385,10 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     return { _tag: 'review-failed', reason: 'missing-prompt' } as const
                 }
 
-                const turn = runReview(input, directory, view, tree, { ...reviewer, prompt }, prior, {
+                const reviewed = yield* runReview(true, input, directory, view, tree, { ...reviewer, prompt }, prior, {
                     host: target,
                     guest: REVIEW_INPUT,
                 })
-                let reviewed = yield* turn
-
-                if (
-                    reviewed._tag === 'agent-error' ||
-                    (reviewed._tag === 'reviewed' && reviewed.review.result._tag === 'incomplete')
-                ) {
-                    reviewed = yield* turn
-                }
 
                 if (reviewed._tag === 'agent-error') {
                     progress = {
@@ -661,7 +653,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     return selected
                 }
 
-                const result = yield* runCheck(
+                const check: SpecCheck = yield* runInterpretedCheck(
                     input,
                     {
                         label: 'spec-check',
@@ -672,8 +664,9 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     directory,
                     source,
                     selected.tree,
+                    (result) => problemsOf(result).pipe(Effect.map((problems) => ({ ...result, problems }))),
+                    (result) => result.problems.length === 0,
                 )
-                const check: SpecCheck = { ...result, problems: yield* problemsOf(result) }
                 progress = { ...progress, checks: [...progress.checks, check], reviewCandidate: undefined }
 
                 if (check.problems.length > 0) {

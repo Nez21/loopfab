@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { RunState } from '@loopfab/contracts'
+import { RunState, reportSaved } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
@@ -146,7 +146,7 @@ export const loadRecord = (id: string) =>
             )
     })
 
-export const makeRecordSaver = (id: string, revision: Option.Option<string>) => {
+export const makeRecordSaver = (id: string, revision: Option.Option<string>, stage: string) => {
     let current = revision
 
     return Effect.fnUntraced(function* (
@@ -155,7 +155,13 @@ export const makeRecordSaver = (id: string, revision: Option.Option<string>) => 
         files: ReadonlyMap<string, Uint8Array>,
     ) {
         const state = yield* RunState
-        const saved = yield* state.save(id, { status, checkpoint, files }, current).pipe(
+        yield* state.save(id, { status, checkpoint, files }, current).pipe(
+            Effect.tap((saved) => {
+                current = Option.some(saved)
+
+                return reportSaved(state.namespace ?? stage, id, saved, status, checkpoint)
+            }),
+            Effect.uninterruptible,
             Effect.mapError((error) =>
                 stageFailure('state', 'save-run', {
                     detail:
@@ -165,6 +171,5 @@ export const makeRecordSaver = (id: string, revision: Option.Option<string>) => 
                 }),
             ),
         )
-        current = Option.some(saved)
     })
 }

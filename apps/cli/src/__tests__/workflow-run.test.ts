@@ -2,14 +2,16 @@ import { describe, expect, it } from '@effect/vitest'
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure } from '@loopfab/build'
 import type { BuildInput, BuildOutcome } from '@loopfab/build'
-import { RunState } from '@loopfab/contracts'
+import { EventReporter, RunState } from '@loopfab/contracts'
+import type { RunEvent } from '@loopfab/contracts'
 import { ReviewRefused } from '@loopfab/review'
 import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
-import { Effect, Option } from 'effect'
+import { Effect, Option, Terminal } from 'effect'
 
 import type { Ask } from '../ask.ts'
+import { runWithOutput } from '../output.ts'
 import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
 import type { SpecStation } from '../spec.ts'
@@ -520,6 +522,57 @@ const replies =
         Effect.succeed([answers.shift() ?? ''])
 
 describe('approval gates', () => {
+    it.effect('keeps the work item on a cancelled workflow prompt', (context) =>
+        Effect.gen(function* () {
+            const { request } = reviewedFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+            const events: unknown[] = []
+            const result = yield* runWithOutput(
+                true,
+                'run',
+                (channel, text) =>
+                    Effect.sync(() => {
+                        if (channel === 'stdout') {
+                            events.push(JSON.parse(text))
+                        }
+                    }),
+                () =>
+                    runWorkflow(
+                        request,
+                        fake.stations,
+                        Option.some(() => Effect.fail(new Terminal.QuitError())),
+                    ).pipe(
+                        Effect.catchTags({ Refused: Effect.die, WorkflowSaveFailure: Effect.die }),
+                        Effect.as({ outcome: 'done', exitCode: 0 }),
+                    ),
+            ).pipe(Effect.flip)
+            expect(result).toMatchObject({ code: 130 })
+            expect(events.at(-1)).toMatchObject({
+                type: 'command.ended',
+                workItem: 'fix-widget',
+                data: { outcome: 'interrupted', exitCode: 130 },
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('asks for approval only after the pause is saved', (context) =>
+        Effect.gen(function* () {
+            const { request } = reviewedFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+            const events: RunEvent[] = []
+
+            yield* runAll(request, fake.stations, none).pipe(
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
+            const paused = events.findIndex(
+                (event) => event.type === 'run.state.saved' && event.data.status === 'paused',
+            )
+            const asked = events.findIndex((event) => event.type === 'question.asked')
+            expect(paused).toBeGreaterThanOrEqual(0)
+            expect(asked).toBeGreaterThan(paused)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('waits for approval and builds the approved spec on rerun', (context) =>
         Effect.gen(function* () {
             const { request, record } = reviewedFixture(context)
@@ -532,9 +585,22 @@ describe('approval gates', () => {
                 commit: SPEC_COMMIT(1),
             })
             expect(record()).toMatchObject({ steps: [{ step: 'spec' }, { step: 'approve', stage: 'approval' }] })
-            expect(yield* runAll({ ...request, answers: Option.some('  \n') }, fake.stations, none)).toMatchObject({
-                _tag: 'awaiting-approval',
-            })
+            const events: RunEvent[] = []
+            expect(
+                yield* runAll({ ...request, answers: Option.some('  \n') }, fake.stations, none).pipe(
+                    Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+                ),
+            ).toMatchObject({ _tag: 'awaiting-approval' })
+            expect(events).toContainEqual(
+                expect.objectContaining({
+                    type: 'question.asked',
+                    data: expect.objectContaining({
+                        questions: [
+                            expect.objectContaining({ number: 1, question: expect.stringContaining('Approve') }),
+                        ],
+                    }),
+                }),
+            )
             expect(fake.buildInputs).toHaveLength(0)
 
             const result = yield* runAll({ ...request, answers: Option.some('YES\n') }, fake.stations, none)

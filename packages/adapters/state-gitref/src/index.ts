@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { RunConflict, RunState, RunStatus, WorkItemId, isRunFilePath } from '@loopfab/contracts'
+import { RunConflict, RunState, RunStatus, WorkItemId, isRunFilePath, runReferencePrefixes } from '@loopfab/contracts'
 import type { RunSnapshot, RunStateError, RunSummary, StoredRun } from '@loopfab/contracts'
 import { Effect, Layer, Option, Schema } from 'effect'
 
@@ -178,42 +178,46 @@ const save =
         Effect.scoped(
             Effect.gen(function* () {
                 const checkpoint = Option.getOrUndefined(snapshot.checkpoint)
+                const commit = yield* Effect.interruptible(
+                    Effect.gen(function* () {
+                        if (
+                            !isWorkItemId(id) ||
+                            snapshot.files.keys().some((path) => !isRunFilePath(path)) ||
+                            (checkpoint !== undefined && !COMMIT_ID.test(checkpoint)) ||
+                            Option.exists(expected, (revision) => !COMMIT_ID.test(revision))
+                        ) {
+                            return yield* stateError('validate', id, 'invalid run id, file path or revision')
+                        }
 
-                if (
-                    !isWorkItemId(id) ||
-                    snapshot.files.keys().some((path) => !isRunFilePath(path)) ||
-                    (checkpoint !== undefined && !COMMIT_ID.test(checkpoint)) ||
-                    Option.exists(expected, (revision) => !COMMIT_ID.test(revision))
-                ) {
-                    return yield* stateError('validate', id, 'invalid run id, file path or revision')
-                }
+                        if (checkpoint !== undefined) {
+                            const exists = yield* runGit(repository, 'verify-checkpoint', id, [
+                                'cat-file',
+                                '-e',
+                                checkpoint + '^{commit}',
+                            ])
 
-                if (checkpoint !== undefined) {
-                    const exists = yield* runGit(repository, 'verify-checkpoint', id, [
-                        'cat-file',
-                        '-e',
-                        checkpoint + '^{commit}',
-                    ])
+                            if (exists.code !== 0) {
+                                return yield* stateError(
+                                    'verify-checkpoint',
+                                    id,
+                                    'checkpoint is not a commit in the repository',
+                                )
+                            }
+                        }
 
-                    if (exists.code !== 0) {
-                        return yield* stateError(
-                            'verify-checkpoint',
-                            id,
-                            'checkpoint is not a commit in the repository',
-                        )
-                    }
-                }
+                        const tree = yield* writeTree(repository, id, snapshot)
 
-                const tree = yield* writeTree(repository, id, snapshot)
-                const commit = (yield* git(repository, 'write-commit', id, [
-                    'commit-tree',
-                    tree,
-                    ...Option.match(expected, { onNone: () => [], onSome: (parent) => ['-p', parent] }),
-                    '-m',
-                    `loopfab run ${id}: ${snapshot.status}`,
-                ]))
-                    .toString('utf8')
-                    .trim()
+                        return (yield* git(repository, 'write-commit', id, [
+                            'commit-tree',
+                            tree,
+                            ...Option.match(expected, { onNone: () => [], onSome: (parent) => ['-p', parent] }),
+                            '-m',
+                            `loopfab run ${id}: ${snapshot.status}`,
+                        ]))
+                            .toString('utf8')
+                            .trim()
+                    }),
+                )
                 const transaction = [
                     'start',
                     Option.match(expected, {
@@ -229,7 +233,7 @@ const save =
                 ].join('\n')
                 const updated = yield* runGit(repository, 'update-refs', id, ['update-ref', '--stdin'], {
                     input: transaction,
-                })
+                }).pipe(Effect.uninterruptible)
 
                 if (updated.code === 0) {
                     return commit
@@ -288,9 +292,10 @@ export const makeGitRunState = (repository: string, stage: string): Layer.Layer<
         })
     }
 
-    const namespace = { runs: `refs/loopfab/runs/${stage}/`, checkpoints: `refs/loopfab/checkpoints/${stage}/` }
+    const namespace = runReferencePrefixes(stage)
 
     return Layer.succeed(RunState, {
+        namespace: stage,
         load: load(repository, namespace),
         save: save(repository, namespace),
         list: list(repository, namespace),

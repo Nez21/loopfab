@@ -1,4 +1,5 @@
 import { AgentError, Quota } from '@loopfab/contracts'
+import type { TranscriptSink } from '@loopfab/contracts'
 import type { ExecEvent } from '@loopfab/sandbox'
 import { Effect, Option, Schema, Stream } from 'effect'
 
@@ -21,6 +22,66 @@ const decodeCompletion = Schema.decodeUnknownOption(
 const decodeThread = Schema.decodeUnknownOption(Schema.Struct({ thread_id: Schema.String.check(Schema.isUUID()) }))
 const decodeFailure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }))
 
+const decodeMessage = Schema.decodeUnknownOption(
+    Schema.Struct({
+        item: Schema.Struct({ type: Schema.Literal('agent_message'), id: Schema.String, text: Schema.String }),
+    }),
+)
+const decodeCommand = Schema.decodeUnknownOption(
+    Schema.Struct({
+        item: Schema.Struct({
+            type: Schema.Literal('command_execution'),
+            id: Schema.String,
+            command: Schema.String,
+        }),
+    }),
+)
+const decodeCommandOutput = Schema.decodeUnknownOption(
+    Schema.Struct({ item: Schema.Struct({ aggregated_output: Schema.String }) }),
+)
+const decodeCommandExit = Schema.decodeUnknownOption(Schema.Struct({ item: Schema.Struct({ exit_code: Schema.Int }) }))
+
+const reportItem = (sink: TranscriptSink, type: string, json: unknown) => {
+    if (type === 'item.completed') {
+        const message = decodeMessage(json)
+
+        if (Option.isSome(message)) {
+            const { id, text } = message.value.item
+
+            return sink({ type: 'agent.message', data: { itemId: id, text } })
+        }
+    }
+
+    if (type !== 'item.started' && type !== 'item.completed') {
+        return Effect.void
+    }
+
+    const item = decodeCommand(json)
+
+    if (Option.isNone(item)) {
+        return Effect.void
+    }
+
+    const { id, command } = item.value.item
+
+    if (type === 'item.started') {
+        return sink({ type: 'agent.command.started', data: { itemId: id, command } })
+    }
+
+    const output = Option.getOrUndefined(decodeCommandOutput(json))?.item.aggregated_output
+    const exitCode = Option.getOrUndefined(decodeCommandExit(json))?.item.exit_code
+
+    return sink({
+        type: 'agent.command.ended',
+        data: {
+            itemId: id,
+            command,
+            ...(output !== undefined && { output }),
+            ...(exitCode !== undefined && { exitCode }),
+        },
+    })
+}
+
 type Terminal = 'completed' | 'failed' | 'quota'
 
 class Outcome {
@@ -34,13 +95,51 @@ class Outcome {
 
     private readonly expected: string | undefined
 
+    private readonly transcript: TranscriptSink | undefined
+
+    private stdout = Effect.fnUntraced(function* (this: Outcome, bytes: Uint8Array) {
+        let start = 0
+
+        for (;;) {
+            const newline = bytes.indexOf(10, start)
+
+            if (newline === -1) {
+                if (start !== bytes.length && !this.append(bytes.subarray(start))) {
+                    return yield* new AgentError({ reason: 'protocol' })
+                }
+
+                return
+            }
+
+            const line = bytes.subarray(start, newline)
+
+            if (this.pending === 0) {
+                if (line.length > MAX_RECORD_BYTES) {
+                    return yield* new AgentError({ reason: 'protocol' })
+                }
+
+                yield* this.accept(line)
+            } else {
+                if (!this.append(line)) {
+                    return yield* new AgentError({ reason: 'protocol' })
+                }
+
+                yield* this.accept(this.buffer.subarray(0, this.pending))
+                this.pending = 0
+            }
+
+            start = newline + 1
+        }
+    })
+
     thread: string | undefined
 
-    constructor(expected: string | undefined) {
+    constructor(expected: string | undefined, transcript: TranscriptSink | undefined) {
         this.expected = expected
+        this.transcript = transcript
     }
 
-    private record(bytes: Uint8Array): boolean {
+    private record(bytes: Uint8Array): boolean | Effect.Effect<void> {
         let text: string
 
         try {
@@ -103,7 +202,7 @@ class Outcome {
             }
 
             default: {
-                return true
+                return this.transcript === undefined ? true : reportItem(this.transcript, event.value.type, json.value)
             }
         }
     }
@@ -127,37 +226,19 @@ class Outcome {
         return true
     }
 
-    private stdout(bytes: Uint8Array): boolean {
-        let start = 0
+    private accept(bytes: Uint8Array) {
+        const record = this.record(bytes)
 
-        for (;;) {
-            const newline = bytes.indexOf(10, start)
-
-            if (newline === -1) {
-                return start === bytes.length || this.append(bytes.subarray(start))
-            }
-
-            const line = bytes.subarray(start, newline)
-
-            if (this.pending === 0) {
-                if (line.length > MAX_RECORD_BYTES || !this.record(line)) {
-                    return false
-                }
-            } else {
-                if (!this.append(line) || !this.record(this.buffer.subarray(0, this.pending))) {
-                    return false
-                }
-
-                this.pending = 0
-            }
-
-            start = newline + 1
+        if (typeof record !== 'boolean') {
+            return record
         }
+
+        return record ? Effect.void : Effect.fail(new AgentError({ reason: 'protocol' }))
     }
 
-    push(event: ExecEvent): boolean {
+    push(event: ExecEvent): Effect.Effect<void, AgentError> {
         if (this.exit !== undefined) {
-            return false
+            return Effect.fail(new AgentError({ reason: 'protocol' }))
         }
 
         switch (event._tag) {
@@ -166,13 +247,13 @@ class Outcome {
             }
 
             case 'Stderr': {
-                return true
+                return Effect.void
             }
 
             case 'Exit': {
                 this.exit = event.code
 
-                return this.pending === 0 || this.record(this.buffer.subarray(0, this.pending))
+                return this.pending === 0 ? Effect.void : this.accept(this.buffer.subarray(0, this.pending))
             }
         }
     }
@@ -210,13 +291,12 @@ export const readOutcome = <E>(
     events: Stream.Stream<ExecEvent, E>,
     expected: string | undefined,
     record: (thread: string) => Effect.Effect<void>,
+    transcript?: TranscriptSink,
 ): Effect.Effect<void, E | AgentError | Quota> => {
-    const outcome = new Outcome(expected)
+    const outcome = new Outcome(expected, transcript)
 
     return Effect.gen(function* () {
-        yield* Stream.runForEach(events, (event) =>
-            outcome.push(event) ? Effect.void : Effect.fail(new AgentError({ reason: 'protocol' })),
-        )
+        yield* Stream.runForEach(events, (event) => outcome.push(event))
         yield* outcome.finish()
     }).pipe(
         Effect.ensuring(Effect.suspend(() => (outcome.thread === undefined ? Effect.void : record(outcome.thread)))),

@@ -5,8 +5,10 @@ import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
 import { CANDIDATE_REF } from '@loopfab/attempt'
+import { EventReporter } from '@loopfab/contracts'
+import type { EventSource, RunEvent } from '@loopfab/contracts'
 import { makeSpecFake } from '@loopfab/contracts/testing'
-import { CommandTimeout, Sandbox } from '@loopfab/sandbox'
+import { CommandTimeout, CreateFailed, Sandbox } from '@loopfab/sandbox'
 import type { Command, ExecResult } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Effect, Layer, Stream } from 'effect'
@@ -152,9 +154,17 @@ describe('archive station', () => {
         Effect.gen(function* () {
             const { base, git, candidate, input } = repositoryFixture(context)
             const sandbox = sandboxFixture(base, candidate(ARCHIVED))
-            const outcome = yield* runArchive(input).pipe(Effect.provide(sandbox.layer))
+            const events: RunEvent[] = []
+            const outcome = yield* runArchive(input).pipe(
+                Effect.provide(sandbox.layer),
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
 
             expect(outcome._tag).toBe('archived')
+            expect(events.filter(({ type }) => type === 'check.started' || type === 'check.ended')).toEqual([
+                { type: 'check.started', data: { name: 'archive' } },
+                { type: 'check.ended', data: { name: 'archive', outcome: 'succeeded', exitCode: 0 } },
+            ])
             const head = git('rev-parse', BRANCH)
             expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head })
             expect(git('rev-parse', `${head}^`)).toBe(base)
@@ -182,6 +192,33 @@ describe('archive station', () => {
                     spec: expect.objectContaining({ allow: [], secret: undefined }),
                 }),
             )
+        }),
+    )
+
+    it.effect('reports both check boundaries when archive VM creation fails', (context) =>
+        Effect.gen(function* () {
+            const { base, input } = repositoryFixture(context)
+            const events: { source: EventSource; event: RunEvent }[] = []
+            const failure = yield* runArchive(input).pipe(
+                Effect.updateService(Sandbox, (sandbox) => ({
+                    ...sandbox,
+                    create: (spec) => Effect.fail(new CreateFailed({ vm: spec.label, message: 'unavailable' })),
+                })),
+                Effect.provide(sandboxFixture(base).layer),
+                Effect.provideService(EventReporter, (source, event) =>
+                    Effect.sync(() => void events.push({ source, event })),
+                ),
+                Effect.flip,
+            )
+
+            expect(failure).toMatchObject({ phase: 'capture', operation: 'create-vm' })
+            expect(events).toEqual([
+                { source: { vm: expect.any(String) }, event: { type: 'check.started', data: { name: 'archive' } } },
+                {
+                    source: events[0]?.source,
+                    event: { type: 'check.ended', data: { name: 'archive', outcome: 'failed' } },
+                },
+            ])
         }),
     )
 
@@ -221,10 +258,24 @@ describe('archive station', () => {
                     }),
                 ),
         ],
-    ] as const)('reports a command that %s as archive-failed', ([, run], context) =>
+    ] as const)('reports a command that %s as archive-failed', ([label, run], context) =>
         Effect.gen(function* () {
             const { base, git, input } = repositoryFixture(context)
-            const outcome = yield* runArchive(input).pipe(Effect.provide(sandboxFixture(base, undefined, run).layer))
+            const events: RunEvent[] = []
+            const outcome = yield* runArchive(input).pipe(
+                Effect.provide(sandboxFixture(base, undefined, run).layer),
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
+            expect(events).toEqual([
+                { type: 'check.started', data: { name: 'archive' } },
+                {
+                    type: 'check.ended',
+                    data:
+                        label === 'exits non-zero'
+                            ? { name: 'archive', outcome: 'failed', exitCode: 1 }
+                            : { name: 'archive', outcome: 'timed-out' },
+                },
+            ])
 
             expect(outcome._tag).toBe('archive-failed')
             expect(git('rev-parse', BRANCH)).toBe(base)

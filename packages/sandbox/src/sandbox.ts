@@ -28,6 +28,7 @@ export type ExecEvent =
     | { readonly _tag: 'Exit'; readonly code: number }
 
 export interface InteractiveExec {
+    readonly awaitExit?: Effect.Effect<number, RuntimeFailure>
     readonly events: Stream.Stream<ExecEvent, RuntimeFailure>
     readonly write: (data: Uint8Array | string) => Effect.Effect<void, RuntimeFailure>
     readonly closeStdin: Effect.Effect<void, RuntimeFailure>

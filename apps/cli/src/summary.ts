@@ -3,6 +3,7 @@ import type { BuildCandidate, BuildOutcome, StageFailure } from '@loopfab/build'
 import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
 
+import type { Protect } from './output.ts'
 import { describeReview } from './review.ts'
 import type { StepRun, WorkflowResult } from './workflow-run.ts'
 
@@ -42,20 +43,22 @@ export const exitCode = (result: RunResult | SpecResult): number => {
     }
 }
 
-export const failureDetails = (stage: string, failure: StageFailure): string[] => [
+export const failureDetails = (stage: string, failure: StageFailure, protect: Protect): string[] => [
     `${stage} failed during ${failure.phase} (${failure.operation})`,
     ...(failure.exitCode === undefined ? [] : [`exit code: ${failure.exitCode}`]),
-    ...(failure.detail === undefined ? [] : [failure.detail]),
+    ...(failure.detail === undefined ? [] : [labelLines(protect(failure.detail), stage)]),
 ]
 
-export const summary = (result: RunResult): string => {
+const identity: Protect = (text) => text
+
+export const summary = (result: RunResult, protect: Protect = identity): string => {
     if (result._tag === 'failed') {
         const { phase, operation } = result.failure
 
         return `build failed during ${phase} (${operation})`
     }
 
-    return describeOutcome(result.outcome)
+    return describeOutcome(result.outcome, protect)
 }
 
 export const candidateLines = (candidates: readonly BuildCandidate[], isPublished: boolean): string[] => {
@@ -76,16 +79,16 @@ export const candidateLines = (candidates: readonly BuildCandidate[], isPublishe
 const repairSuffix = (repairs: number) =>
     repairs > 0 ? ` after ${repairs} ${repairs === 1 ? 'repair' : 'repairs'}` : ''
 
-export const describeOutcome = (outcome: BuildOutcome): string => {
+export const describeOutcome = (outcome: BuildOutcome, protect: Protect = identity): string => {
     const repairs = 'check' in outcome ? outcome.checks.length - 1 : outcome.checks.length
 
-    return `${disposition(outcome)}${repairSuffix(repairs)}`
+    return `${disposition(outcome, protect)}${repairSuffix(repairs)}`
 }
 
-const disposition = (outcome: BuildOutcome) => {
+const disposition = (outcome: BuildOutcome, protect: Protect) => {
     switch (outcome._tag) {
         case 'published': {
-            return `published ${outcome.branch} at ${outcome.commit}`
+            return `published ${protect(outcome.branch)} at ${protect(outcome.commit)}`
         }
 
         case 'agent-error': {
@@ -93,7 +96,7 @@ const disposition = (outcome: BuildOutcome) => {
         }
 
         case 'gate-changed': {
-            return `gate-changed: ${outcome.path}`
+            return `gate-changed: ${protect(outcome.path)}`
         }
 
         case 'check-failed':
@@ -113,13 +116,13 @@ const disposition = (outcome: BuildOutcome) => {
     }
 }
 
-export const describeSpecOutcome = (outcome: SpecOutcome): string =>
-    `${specDisposition(outcome)}${repairSuffix(Math.max(0, outcome.checks.length - 1))}`
+export const describeSpecOutcome = (outcome: SpecOutcome, protect: Protect = identity): string =>
+    `${specDisposition(outcome, protect)}${repairSuffix(Math.max(0, outcome.checks.length - 1))}`
 
-const specDisposition = (outcome: SpecOutcome) => {
+const specDisposition = (outcome: SpecOutcome, protect: Protect) => {
     switch (outcome._tag) {
         case 'published': {
-            return `published ${outcome.branch} at ${outcome.commit}`
+            return `published ${protect(outcome.branch)} at ${protect(outcome.commit)}`
         }
 
         case 'agent-error': {
@@ -160,20 +163,28 @@ export const findingLines = (run: Parameters<typeof blockingFindings>[0]): strin
     ]
 }
 
-export const planningLines = (planning: SpecOutcome['planning']): string[] =>
+export const labelLines = (text: string, source: string): string =>
+    text
+        .split('\n')
+        .map((line) => `[${source}] ${line}`)
+        .join('\n')
+
+export const planningLines = (planning: SpecOutcome['planning'], source: string): string[] =>
     planning === undefined
         ? []
         : [
               `planning phase: ${planning.phase}`,
-              ...(planning.brief === undefined ? [] : [`planning brief:\n${planning.brief}`]),
+              ...(planning.brief === undefined ? [] : [`planning brief:\n${labelLines(planning.brief, source)}`]),
           ]
 
-export const questionLines = (questions: readonly SpecQuestion[]): string[] =>
-    questions.flatMap((question, index) => [
-        `${index + 1}. ${question.question}`,
-        ...(question.context === undefined ? [] : [`   context: ${question.context}`]),
-        ...(question.options === undefined ? [] : [`   options: ${question.options.join(' | ')}`]),
-    ])
+export const questionLines = (questions: readonly SpecQuestion[], source: string): string[] =>
+    questions.flatMap((question, index) =>
+        [
+            `${index + 1}. ${question.question}`,
+            ...(question.context === undefined ? [] : [`   context: ${question.context}`]),
+            ...(question.options === undefined ? [] : [`   options: ${question.options.join(' | ')}`]),
+        ].map((line) => labelLines(line, source)),
+    )
 
 export const problemLines = (problems: readonly SpecProblem[]): string[] =>
     problems.map(({ path, message }) => `- ${path === undefined ? '' : `${path}: `}${message}`)
@@ -185,10 +196,10 @@ export const formatAnswers = (questions: readonly SpecQuestion[], replies: reado
 
 const ARCHIVE_OUTPUT_LINES = 20
 
-const describeArchiveOutcome = (outcome: ArchiveOutcome): string => {
+const describeArchiveOutcome = (outcome: ArchiveOutcome, protect: Protect): string => {
     switch (outcome._tag) {
         case 'archived': {
-            return `archived ${outcome.branch} at ${outcome.commit}`
+            return `archived ${protect(outcome.branch)} at ${protect(outcome.commit)}`
         }
 
         case 'skipped': {
@@ -202,7 +213,7 @@ const describeArchiveOutcome = (outcome: ArchiveOutcome): string => {
         }
 
         case 'invalid-candidate': {
-            return outcome.path === undefined ? 'invalid-candidate' : `invalid-candidate: ${outcome.path}`
+            return outcome.path === undefined ? 'invalid-candidate' : `invalid-candidate: ${protect(outcome.path)}`
         }
 
         case 'branch-conflict': {
@@ -222,22 +233,22 @@ export const archiveOutputLines = (outcome: ArchiveOutcome): string[] =>
               .map((line) => `  ${line}`)
         : []
 
-const describeRun = (run: StepRun): string => {
+const describeRun = (run: StepRun, protect: Protect): string => {
     switch (run.stage) {
         case 'build': {
-            return describeOutcome(run.outcome)
+            return describeOutcome(run.outcome, protect)
         }
 
         case 'spec': {
-            return describeSpecOutcome(run.outcome)
+            return describeSpecOutcome(run.outcome, protect)
         }
 
         case 'approval': {
-            return `${run.outcome._tag} ${run.outcome.branch} at ${run.outcome.commit}`
+            return `${run.outcome._tag} ${protect(run.outcome.branch)} at ${protect(run.outcome.commit)}`
         }
 
         case 'archive': {
-            return describeArchiveOutcome(run.outcome)
+            return describeArchiveOutcome(run.outcome, protect)
         }
 
         case 'review': {
@@ -246,7 +257,8 @@ const describeRun = (run: StepRun): string => {
     }
 }
 
-export const describeStepRun = (run: StepRun): string => `step ${run.step} (${run.stage}): ${describeRun(run)}`
+export const describeStepRun = (run: StepRun, protect: Protect = identity): string =>
+    `step ${protect(run.step)} (${run.stage}): ${describeRun(run, protect)}`
 
 export const workflowExitCode = (result: WorkflowResult): number => {
     switch (result._tag) {

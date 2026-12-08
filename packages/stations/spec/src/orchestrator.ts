@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { fromNode, fromSandbox } from '@loopfab/attempt'
+import { runAgentTurn, fromNode, fromSandbox } from '@loopfab/attempt'
 import type { AttemptInput, StageFailure } from '@loopfab/attempt'
 import type { AgentError, Quota, SpecDraft, SpecReviewStage } from '@loopfab/contracts'
 import { Sandbox, WORK, stopGuestProcesses } from '@loopfab/sandbox'
@@ -108,14 +109,15 @@ export const openOrchestrator = Effect.fnUntraced(function* (
         })
         .pipe(Effect.mapError(fromSandbox('check', 'start-review-orchestrator')))
     const agent = yield* bindAgent(input, vm)
+    const vmId = randomUUID()
 
     return Effect.fnUntraced(function* (stage: SpecReviewStage) {
         const ids = stage.assignments.map(({ id }) => id)
         yield* clearMessage(vm, DISPATCH)
-        const result = yield* Effect.result(
-            agent.run(
-                `${prompt}\n\nCurrent stage: ${stage.name}. Request only this stage's assignments, using exactly these IDs in order: ${ids.join(', ')}. Write /tmp/${DISPATCH} as {"assignments":[{"id":"<ID>","prompt":"<complete Goldfish instructions from the skill for this role>"}]} and end the turn. The host supplies the target and mounts only authorized reports at /tmp/loopfab-prior-reports/reports.json. Refer to permitted reports by path instead of quoting findings. The host supplies fixed instructions to the cold reader.`,
-            ),
+        const result = yield* runAgentTurn(
+            agent,
+            vmId,
+            `${prompt}\n\nCurrent stage: ${stage.name}. Request only this stage's assignments, using exactly these IDs in order: ${ids.join(', ')}. Write /tmp/${DISPATCH} as {"assignments":[{"id":"<ID>","prompt":"<complete Goldfish instructions from the skill for this role>"}]} and end the turn. The host supplies the target and mounts only authorized reports at /tmp/loopfab-prior-reports/reports.json. Refer to permitted reports by path instead of quoting findings. The host supplies fixed instructions to the cold reader.`,
         )
 
         if (result._tag === 'Failure') {

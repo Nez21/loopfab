@@ -1,7 +1,7 @@
 import { Agent, AgentError } from '@loopfab/contracts'
 import { WORK } from '@loopfab/sandbox'
 import type { Command, Vm } from '@loopfab/sandbox'
-import { Effect, Layer, Option, Ref } from 'effect'
+import { Effect, Layer, Option, Ref, Stream } from 'effect'
 
 import { readOutcome } from './outcome.ts'
 import { saveSession, sessionThread, writeSession } from './session.ts'
@@ -82,30 +82,62 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                         yield* writeSession(vm, path, data)
                         yield* Ref.set(session, Option.some(thread))
                     }),
-                run: (prompt) => {
+                run: (prompt, transcript) => {
                     if (command === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
                         return Effect.fail(new AgentError({ reason: 'configuration' }))
                     }
 
-                    return Effect.scoped(
-                        Effect.gen(function* () {
-                            const thread = Option.getOrUndefined(yield* Ref.get(session))
-                            const process = yield* vm.execStreamWithStdin(command(thread))
-                            yield* Effect.zip(
-                                process.write(prompt).pipe(Effect.andThen(process.closeStdin)),
-                                readOutcome(process.events, thread, (started) =>
-                                    Ref.set(session, Option.some(started)),
-                                ),
-                                { concurrent: true },
-                            )
-                        }),
-                    ).pipe(
-                        Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError({ reason: 'runtime' }))),
-                        Effect.timeoutOrElse({
-                            duration: timeoutMs,
-                            orElse: () => Effect.fail(new AgentError({ reason: 'timeout' })),
-                        }),
-                    )
+                    return Effect.suspend(() => {
+                        let exitCode: number | undefined
+                        const rememberExit = (code: number) =>
+                            Effect.sync(() => {
+                                exitCode = code
+                            })
+                        const run = Effect.scoped(
+                            Effect.gen(function* () {
+                                const thread = Option.getOrUndefined(yield* Ref.get(session))
+                                const process = yield* vm.execStreamWithStdin(command(thread))
+
+                                if (transcript !== undefined && process.awaitExit !== undefined) {
+                                    yield* process.awaitExit.pipe(
+                                        Effect.flatMap(rememberExit),
+                                        Effect.ignore,
+                                        Effect.forkChild({ startImmediately: true }),
+                                    )
+                                }
+
+                                yield* Effect.zip(
+                                    process.write(prompt).pipe(Effect.andThen(process.closeStdin)),
+                                    readOutcome(
+                                        process.events.pipe(
+                                            Stream.tap((event) =>
+                                                event._tag === 'Exit' ? rememberExit(event.code) : Effect.void,
+                                            ),
+                                        ),
+                                        thread,
+                                        (started) => Ref.set(session, Option.some(started)),
+                                        transcript,
+                                    ),
+                                    { concurrent: true },
+                                )
+                            }),
+                        ).pipe(
+                            Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError({ reason: 'runtime' }))),
+                        )
+
+                        return run.pipe(
+                            Effect.timeoutOrElse({
+                                duration: timeoutMs,
+                                orElse: () =>
+                                    Effect.fail(
+                                        new AgentError({
+                                            reason: 'timeout',
+                                            ...(exitCode !== undefined && { exitCode }),
+                                        }),
+                                    ),
+                            }),
+                        )
+                    })
                 },
             }
         }),

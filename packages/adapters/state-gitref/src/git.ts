@@ -48,7 +48,7 @@ export const runGit = (
     options?: GitOptions,
 ): Effect.Effect<GitResult, RunStateError> =>
     Effect.tryPromise({
-        try: () => {
+        try: (signal) => {
             const { promise, resolve, reject } = Promise.withResolvers<GitResult>()
             const child = execFile(
                 'git',
@@ -66,6 +66,7 @@ export const runGit = (
                 ],
                 {
                     cwd: repository,
+                    signal,
                     env: { ...GIT_ENV, ...options?.env },
                     encoding: 'buffer',
                     timeout: 60_000,
@@ -88,7 +89,7 @@ export const runGit = (
             return promise
         },
         catch: (error) => stateError(operation, id, error instanceof Error ? error.message : undefined),
-    }).pipe(Effect.uninterruptible)
+    })
 
 export const git = Effect.fnUntraced(function* (
     repository: string,

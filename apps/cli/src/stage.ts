@@ -162,11 +162,11 @@ const specStage: Stage = {
                         (check, index) =>
                             `check ${index + 1}: ${describeCheck(check)}, ${plural(check.problems.length, 'problem')}`,
                     ),
-                    ...planningLines(run.planning),
+                    ...planningLines(run.planning, 'spec'),
                     ...reviewLines(run),
                     ...Option.match(run.interview.pending, {
                         onNone: () => [],
-                        onSome: (questions) => ['pending questions:', ...questionLines(questions)],
+                        onSome: (questions) => ['pending questions:', ...questionLines(questions, 'spec')],
                     }),
                     ...footer(namespace, run),
                 ]),

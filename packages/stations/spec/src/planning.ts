@@ -44,6 +44,7 @@ export const brainstorm = Effect.fnUntraced(function* (
         missing,
         ({ id, prompt }) =>
             runReview(
+                false,
                 input,
                 directory,
                 workspace,

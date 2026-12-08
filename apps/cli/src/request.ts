@@ -28,6 +28,7 @@ export interface RunRequest extends AgentRequest {
 }
 
 export interface SpecRequest extends AgentRequest {
+    readonly json?: boolean
     readonly checkTimeoutSeconds: Option.Option<number>
     readonly maxRepairs: Option.Option<number>
     readonly maxQuestionRounds: Option.Option<number>

@@ -13,7 +13,7 @@ import type { Redacted } from 'effect'
 
 import { loadConfig } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
-import { Refused } from './errors.ts'
+import { Refused, withRefusalWorkItem } from './errors.ts'
 import { feedbackNamespace, lastRound, withFeedback } from './feedback.ts'
 import { git } from './git.ts'
 import { API_KEY_ENV } from './request.ts'
@@ -280,66 +280,70 @@ export const preflight = Effect.fn('cli.preflight')(function* (
         onSome: (text) => ({ ...source.workItem, body: withFeedback(source.workItem.body, text) }),
     })
 
-    const repository = yield* repositoryOf(request.cwd)
     const id = workItem.id
-    const { namespace, round, recorded } = yield* roundOf(repository, id, stage, feedback)
 
-    if (Option.isSome(recorded)) {
-        const run = recorded.value
+    return yield* Effect.gen(function* () {
+        const repository = yield* repositoryOf(request.cwd)
+        const { namespace, round, recorded } = yield* roundOf(repository, id, stage, feedback)
 
-        if (run.status === 'finished') {
-            const outcome = Option.getOrElse(run.outcome, () => 'no outcome')
+        if (Option.isSome(recorded)) {
+            const run = recorded.value
 
-            return yield* refuse(
-                `run ${id} already finished (${outcome}); delete it with \`git update-ref -d ${runReferenceOf(stage.name, id)}\` to start over`,
-            )
+            if (run.status === 'finished') {
+                const outcome = Option.getOrElse(run.outcome, () => 'no outcome')
+
+                return yield* refuse(
+                    `run ${id} already finished (${outcome}); delete it with \`git update-ref -d ${runReferenceOf(stage.name, id)}\` to start over`,
+                )
+            }
+
+            if (run.issue !== issueDigest(workItem.body)) {
+                return yield* refuse(
+                    Option.match(round, {
+                        onNone: () => `the issue changed since run ${id} started`,
+                        onSome: (value) =>
+                            `the issue or feedback changed since feedback build ${value} of ${id} started`,
+                    }),
+                )
+            }
         }
 
-        if (run.issue !== issueDigest(workItem.body)) {
-            return yield* refuse(
-                Option.match(round, {
-                    onNone: () => `the issue changed since run ${id} started`,
-                    onSome: (value) => `the issue or feedback changed since feedback build ${value} of ${id} started`,
-                }),
-            )
+        const base =
+            Option.isNone(recorded) && Option.isSome(feedback)
+                ? yield* publishedBuild(repository, id)
+                : yield* resolveBase(
+                      repository,
+                      Option.map(recorded, (run) => run.base),
+                      id,
+                  )
+        yield* checkSubmodules(repository, base)
+        const config = yield* loadConfig(repository, base)
+
+        yield* checkChangeFolder(repository, issuePath, base, fixed)
+
+        if (Option.isNone(recorded)) {
+            yield* cleanWorktree(repository, issuePath)
         }
-    }
 
-    const base =
-        Option.isNone(recorded) && Option.isSome(feedback)
-            ? yield* publishedBuild(repository, id)
-            : yield* resolveBase(
-                  repository,
-                  Option.map(recorded, (run) => run.base),
-                  id,
-              )
-    yield* checkSubmodules(repository, base)
-    const config = yield* loadConfig(repository, base)
+        if (Option.isNone(feedback)) {
+            yield* refuseExistingBranch(repository, branchOf(stage.name, id))
+        }
 
-    yield* checkChangeFolder(repository, issuePath, base, fixed)
+        const author = yield* authorOf(repository)
+        yield* checkSandbox
 
-    if (Option.isNone(recorded)) {
-        yield* cleanWorktree(repository, issuePath)
-    }
-
-    if (Option.isNone(feedback)) {
-        yield* refuseExistingBranch(repository, branchOf(stage.name, id))
-    }
-
-    const author = yield* authorOf(repository)
-    yield* checkSandbox
-
-    return {
-        repository,
-        base,
-        recorded,
-        workItem,
-        fixed,
-        author,
-        key,
-        endpoint,
-        config,
-        namespace,
-        round,
-    } satisfies Prepared & Round
+        return {
+            repository,
+            base,
+            recorded,
+            workItem,
+            fixed,
+            author,
+            key,
+            endpoint,
+            config,
+            namespace,
+            round,
+        } satisfies Prepared & Round
+    }).pipe(withRefusalWorkItem(id))
 })

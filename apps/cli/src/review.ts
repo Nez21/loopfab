@@ -17,17 +17,20 @@ import type {
 import type { Sandbox } from '@loopfab/sandbox'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Effect, Option, Schema } from 'effect'
+import { Cause, Effect, Option, Schema } from 'effect'
 
 import { agentAccess } from './agent.ts'
 import { loadConfig } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { runStage } from './lifecycle.ts'
+import type { Protect } from './output.ts'
 import { checkHost, checkSandbox, refuse, repositoryOf } from './preflight.ts'
 import type { ReviewRequest } from './request.ts'
 import { reviewSettings } from './settings.ts'
 import { STAGES, branchOf, runReferenceOf } from './stage.ts'
+import { labelLines } from './summary.ts'
 
 const isWorkItemId = (id: string) => Schema.is(WorkItemId)(id)
 
@@ -44,29 +47,29 @@ const skipReason = (decision: Extract<FileDecision, { _tag: 'skipped' }>, maxFil
         ? `too-large (${decision.file.lines} changed line(s), limit ${maxFileLines})`
         : decision.reason
 
-const describeFile = (decision: FileDecision, maxFileLines: number) => {
+const describeFile = (decision: FileDecision, maxFileLines: number, protect: Protect) => {
     const { file } = decision
-    const renamed = file.previousPath === undefined ? '' : ` (renamed from ${file.previousPath})`
+    const renamed = file.previousPath === undefined ? '' : ` (renamed from ${protect(file.previousPath)})`
 
     return decision._tag === 'reviewed'
-        ? `  review ${file.path}${renamed}: ${file.lines} changed line(s), rules: ${listOf(decision.rules)}`
-        : `  skip   ${file.path}${renamed}: ${skipReason(decision, maxFileLines)}`
+        ? `  review ${protect(file.path)}${renamed}: ${file.lines} changed line(s), rules: ${listOf(decision.rules.map((rule) => protect(rule)))}`
+        : `  skip   ${protect(file.path)}${renamed}: ${skipReason(decision, maxFileLines)}`
 }
 
-const planLines = (id: string, plan: ReviewPlan, maxFileLines: number): string[] => {
+const planLines = (id: string, plan: ReviewPlan, maxFileLines: number, protect: Protect): string[] => {
     const reviewed = plan.files.filter((decision) => decision._tag === 'reviewed').length
 
     return [
-        `review: ${id}`,
-        `base: ${plan.base}`,
-        `head: ${plan.head}`,
-        `rules: ${listOf(plan.rules.map((rule) => rule.id))}`,
+        `review: ${protect(id)}`,
+        `base: ${protect(plan.base)}`,
+        `head: ${protect(plan.head)}`,
+        `rules: ${listOf(plan.rules.map((rule) => protect(rule.id)))}`,
         `files: ${reviewed} reviewed, ${plan.files.length - reviewed} skipped`,
-        ...plan.files.map((decision) => describeFile(decision, maxFileLines)),
+        ...plan.files.map((decision) => describeFile(decision, maxFileLines, protect)),
         `groups: ${plan.groups.length}`,
         ...plan.groups.flatMap((group, index) => [
-            `  group ${index + 1}: ${group.files.length} file(s), ${group.lines} changed line(s), rules: ${listOf(group.rules)}`,
-            ...group.files.map((path) => `    ${path}`),
+            `  group ${index + 1}: ${group.files.length} file(s), ${group.lines} changed line(s), rules: ${listOf(group.rules.map((rule) => protect(rule)))}`,
+            ...group.files.map((path) => `    ${protect(path)}`),
         ]),
     ]
 }
@@ -108,12 +111,24 @@ const refusedPlan = <A, R>(effect: Effect.Effect<A, ReviewRefused | StageFailure
         }),
     )
 
-export const previewReview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
+export const reviewPreview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
     const { repository, base, head, selection } = yield* reviewScope(cwd, id)
     const plan = yield* refusedPlan(planReview({ repository, base, head, selection }))
 
-    return planLines(id, plan, selection.maxFileLines)
+    return {
+        lines: (protect: Protect = identity) => planLines(id, plan, selection.maxFileLines, protect),
+        plan: {
+            base: plan.base,
+            head: plan.head,
+            rules: plan.rules.map(({ id }) => id),
+            files: plan.files,
+            groups: plan.groups,
+        },
+    }
 })
+
+export const previewReview = (cwd: string, id: string) =>
+    reviewPreview(cwd, id).pipe(Effect.map(({ lines }) => lines()))
 
 export type Review = (
     input: ReviewInput,
@@ -131,16 +146,31 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
     yield* checkSandbox
 
     const spec = yield* Spec.pipe(Effect.provide(makeOpenSpec()))
-    const outcome = yield* review({
-        repository: scope.repository,
-        id: request.id,
-        base: scope.base,
-        head: scope.head,
-        selection: scope.selection,
-        rounds: settings.rounds,
-        conformance: Option.some(spec.conformance(request.id)),
-        ...agentAccess(request, settings.agent, access),
-    }).pipe(
+    const outcome = yield* runStage(
+        review({
+            repository: scope.repository,
+            id: request.id,
+            base: scope.base,
+            head: scope.head,
+            selection: scope.selection,
+            rounds: settings.rounds,
+            conformance: Option.some(spec.conformance(request.id)),
+            ...agentAccess(request, settings.agent, access),
+        }),
+        { workItem: request.id, stage: 'review', step: 'review' },
+        (outcome) => outcome._tag,
+        (cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+                return { outcome: 'interrupted' }
+            }
+
+            const error = Cause.findErrorOption(cause)
+
+            return {
+                outcome: Option.exists(error, (failure) => failure._tag === 'ReviewRefused') ? 'refused' : 'failed',
+            }
+        },
+    ).pipe(
         Effect.catchTag('ReviewRefused', (refused) => refuse(refused.reason)),
         Effect.provide(makeGitRunState(scope.repository, 'review')),
     )
@@ -153,34 +183,38 @@ const lineRange = (finding: Pick<Finding, 'startLine' | 'endLine'>) =>
 
 const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
 
-const reviewFindingLines = (findings: readonly Finding[]): string[] =>
+const reviewFindingLines = (findings: readonly Finding[], protect: Protect): string[] =>
     findings.flatMap((finding) => [
-        `- [${finding.severity} ${finding.category}] ${finding.path}:${lineRange(finding)}: ${finding.message}`,
-        ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(finding.suggestion)]),
+        `- [${finding.severity} ${finding.category}] ${protect(finding.path)}:${lineRange(finding)}: ${protect(finding.message)}`,
+        ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(protect(finding.suggestion))]),
     ])
 
-const conformanceLines = (conformance: Conformance | undefined): string[] =>
+const conformanceLines = (conformance: Conformance | undefined, protect: Protect): string[] =>
     conformance === undefined || conformance.findings.length === 0
         ? []
         : [
               'conformance:',
               ...conformance.findings.flatMap((finding) => [
-                  `- [${finding.severity} ${finding.dimension}] ${finding.requirement}: ${finding.message}`,
+                  `- [${finding.severity} ${finding.dimension}] ${protect(finding.requirement)}: ${protect(finding.message)}`,
                   ...(finding.path === undefined
                       ? []
                       : [
-                            `  at: ${finding.path}` +
+                            `  at: ${protect(finding.path)}` +
                                 (finding.startLine === undefined || finding.endLine === undefined
                                     ? ''
                                     : `:${lineRange({ startLine: finding.startLine, endLine: finding.endLine })}`),
                         ]),
-                  ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(finding.suggestion)]),
+                  ...(finding.suggestion === undefined
+                      ? []
+                      : ['  suggestion:', ...indented(protect(finding.suggestion))]),
               ]),
           ]
 
-export const reviewResultLines = (outcome: ReviewOutcome): string[] => [
-    ...reviewFindingLines(outcome.findings),
-    ...conformanceLines(outcome.conformance),
+const identity: Protect = (text) => text
+
+export const reviewResultLines = (outcome: ReviewOutcome, protect: Protect = identity): string[] => [
+    ...reviewFindingLines(outcome.findings, protect),
+    ...conformanceLines(outcome.conformance, protect),
 ]
 
 const findingCount = (outcome: ReviewOutcome) =>
@@ -227,9 +261,9 @@ const droppedFindingLines = (dropped: readonly DroppedFinding[]): string[] =>
         `  evidence: ${finding.evidence.path}:${lineRange(finding.evidence)}`,
     ])
 
-export const reviewOutputLines = (id: string, outcome: ReviewOutcome): string[] => [
-    `review ${id}: ${describeReview(outcome)}`,
-    ...reviewResultLines(outcome),
+export const reviewOutputLines = (id: string, outcome: ReviewOutcome, protect: Protect = identity): string[] => [
+    `review ${protect(id)}: ${describeReview(outcome)}`,
+    ...reviewResultLines(outcome, protect).map((line) => labelLines(line, protect(id))),
     ...(outcome.unanchored === 0 ? [] : [`dropped ${outcome.unanchored} finding(s) not anchored to a changed line`]),
     ...((outcome.conformance?.unanchored ?? 0) === 0
         ? []

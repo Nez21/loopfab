@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
+import { reportEvent, reportOperation, withEventSource } from '@loopfab/contracts'
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
@@ -39,42 +41,58 @@ export const runCheck = Effect.fnUntraced(function* (
     source: string,
     tree: string,
 ) {
-    const snapshot = yield* makeCommit('check', input, source, tree, 'Loopfab check snapshot')
-    const checkSource = join(directory, 'check.git')
-    yield* initBare(directory, checkSource, input.base)
-    yield* git('check', checkSource, 'seed-check-source', fetchArgs(source, `${snapshot}:${BASE_REF}`))
-    yield* git('check', checkSource, 'select-check-snapshot', ['symbolic-ref', 'HEAD', BASE_REF])
+    return yield* runInterpretedCheck(input, check, directory, source, tree, Effect.succeed)
+})
 
-    return yield* Effect.scoped(
-        Effect.gen(function* () {
-            const sandbox = yield* Sandbox
-            const vm = yield* sandbox
-                .create({
-                    label: check.label,
-                    image: check.image,
-                    mounts: [{ host: checkSource, guest: SOURCE }],
-                    ...check.resources,
-                })
-                .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
-            yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
+export const runInterpretedCheck = Effect.fnUntraced(function* <A extends CheckResult, E, R>(
+    input: AttemptInput,
+    check: CheckSpec,
+    directory: string,
+    source: string,
+    tree: string,
+    interpret: (result: CheckResult) => Effect.Effect<A, E, R>,
+    isAccepted?: (result: A) => boolean,
+) {
+    return yield* reportCheck(
+        check.label,
+        Effect.scoped(
+            Effect.gen(function* () {
+                const snapshot = yield* makeCommit('check', input, source, tree, 'Loopfab check snapshot')
+                const checkSource = join(directory, 'check.git')
+                yield* initBare(directory, checkSource, input.base)
+                yield* git('check', checkSource, 'seed-check-source', fetchArgs(source, `${snapshot}:${BASE_REF}`))
+                yield* git('check', checkSource, 'select-check-snapshot', ['symbolic-ref', 'HEAD', BASE_REF])
+                const sandbox = yield* Sandbox
+                const vm = yield* sandbox
+                    .create({
+                        label: check.label,
+                        image: check.image,
+                        mounts: [{ host: checkSource, guest: SOURCE }],
+                        ...check.resources,
+                    })
+                    .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
+                yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
 
-            return yield* vm
-                .exec({
-                    cmd: 'sh',
-                    args: ['-c', check.command],
-                    cwd: WORK,
-                    timeoutMs: check.timeoutMs,
-                    maxOutputBytes: MAX_CHECK_OUTPUT_BYTES,
-                })
-                .pipe(
-                    Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
-                    Effect.catchTags({
-                        CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
-                            Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
-                        RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-check')(failure)),
-                    }),
-                )
-        }),
+                return yield* vm
+                    .exec({
+                        cmd: 'sh',
+                        args: ['-c', check.command],
+                        cwd: WORK,
+                        timeoutMs: check.timeoutMs,
+                        maxOutputBytes: MAX_CHECK_OUTPUT_BYTES,
+                    })
+                    .pipe(
+                        Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
+                        Effect.catchTags({
+                            CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
+                                Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
+                            RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-check')(failure)),
+                        }),
+                    )
+            }),
+        ).pipe(Effect.flatMap(interpret)),
+        randomUUID(),
+        isAccepted,
     )
 })
 
@@ -98,7 +116,12 @@ export const publishTree = Effect.fnUntraced(function* (
                 onSome: (old) => `option no-deref\nupdate ${reference} ${commit} ${old}\n`,
             }),
         ),
-    })
+    }).pipe(
+        Effect.tap((result) =>
+            result.code === 0 ? reportEvent({ type: 'published', data: { branch, commit } }) : Effect.void,
+        ),
+        Effect.uninterruptible,
+    )
 
     if (update.code === 0) {
         return { _tag: 'published', branch, commit } as const
@@ -124,3 +147,25 @@ export const publishTree = Effect.fnUntraced(function* (
         detail: update.stderr.toString('utf8'),
     })
 })
+
+export const reportCheck = <A extends CheckResult, E, R>(
+    name: string,
+    check: Effect.Effect<A, E, R>,
+    vm: string,
+    isAccepted?: (result: A) => boolean,
+) =>
+    withEventSource(
+        reportOperation(
+            check,
+            { type: 'check.started', data: { name } },
+            (result) => ({ type: 'check.ended', data: { name, ...result } }),
+            (result) =>
+                result._tag === 'timed-out'
+                    ? { outcome: 'timed-out' }
+                    : {
+                          outcome: (isAccepted?.(result) ?? result.exitCode === 0) ? 'succeeded' : 'failed',
+                          exitCode: result.exitCode,
+                      },
+        ),
+        { vm },
+    )
