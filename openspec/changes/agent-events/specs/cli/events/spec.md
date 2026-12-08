@@ -74,3 +74,50 @@ Loopfab SHALL protect values it holds as secrets before emitting any event in ei
 
 - **WHEN** a transcript item or lifecycle event includes a value held by Loopfab as a secret
 - **THEN** neither renderer emits that value, including when the incoming record was split across transport chunks
+
+#### Scenario: Generated envelope fields match a secret
+
+- **WHEN** a managed secret equals part of a generated envelope value such as the timestamp
+- **THEN** the CLI leaves `version`, `type`, `timestamp` and `sequence` as generated and protects only strings derived from run inputs, guest output and recorded state
+
+### Requirement: Bound delivery to a slow consumer
+
+While an operation runs, the CLI SHALL deliver events in order with write backpressure and SHALL NOT drop them. Time an agent turn spends waiting on event delivery SHALL count toward that turn's execution deadline.
+
+#### Scenario: A reader stalls during a turn
+
+- **WHEN** the stdout reader stops reading but keeps the pipe open while an agent turn runs
+- **THEN** the turn ends as `timeout` when its execution deadline passes, and no transcript item is dropped before that
+
+#### Scenario: A slow reader keeps up
+
+- **WHEN** a reader is slower than the agent but drains each write before the turn's deadline
+- **THEN** every supported transcript item and lifecycle event is delivered in order, and the final `command.ended` record follows them
+
+### Requirement: Bound output at shutdown
+
+Once the command is shutting down, the CLI SHALL give pending writes and the final `command.ended` record a fixed deadline of 5 seconds. It SHALL then drop what remains, write one warning with the number of dropped records to the other output stream when that stream is writable, and exit with the handled exit code.
+
+#### Scenario: A stalled reader at shutdown
+
+- **WHEN** the stdout reader still is not reading after the operation ended
+- **THEN** the command exits within the shutdown deadline with its handled exit code and warns how many records were dropped
+
+#### Scenario: One output stream stalls at shutdown
+
+- **WHEN** a pending write on one stream does not complete within the shutdown deadline
+- **THEN** only that stream's pending records are dropped, and the warning goes to the other stream
+
+### Requirement: Rerun instructions are exact
+
+Human rerun instructions SHALL be POSIX `sh` commands that reproduce the original arguments, including `--json` and the flags needed to resume, with managed secrets protected in each argument before quoting. When an argument holds a control character, human output SHALL say that the command cannot be shown exactly and SHALL NOT print an altered command. JSON output SHALL carry the exact argument vector as `rerunArgs`.
+
+#### Scenario: A paused JSON run is resumed
+
+- **WHEN** a build, review, spec or workflow run started with `--json` pauses for quota or questions
+- **THEN** the emitted rerun arguments include `--json` and the original resume flags
+
+#### Scenario: An argument holds a tab
+
+- **WHEN** a rerun argument contains a tab
+- **THEN** human output does not print a rerun command and JSON output carries the exact argument
