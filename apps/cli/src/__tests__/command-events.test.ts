@@ -19,7 +19,9 @@ import { pipedBuildFixture } from './piped-build.ts'
 const { FORCE_COLOR: _forceColor, ...childEnv } = process.env
 
 describe('JSON command output', () => {
-    it.effect.each(['file', 'terminal'] as const)('keeps questions and %s answers working', (mode, context) =>
+    const modes = ['file', 'terminal', 'separator'] as const
+
+    it.effect.each(modes)('keeps questions and %s answers working', (mode, context) =>
         Effect.gen(function* () {
             const { repository, request } = repositoryFixture(context)
             const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
@@ -51,16 +53,16 @@ describe('JSON command output', () => {
                             })
                         },
                         ask:
-                            mode === 'file'
-                                ? Option.none()
-                                : Option.some(() =>
+                            mode === 'terminal'
+                                ? Option.some(() =>
                                       Effect.gen(function* () {
                                           const terminal = yield* Terminal.Terminal
                                           yield* terminal.display('Answer 1').pipe(Effect.orDie)
 
                                           return [yield* terminal.readLine]
                                       }),
-                                  ),
+                                  )
+                                : Option.none(),
                     },
                     (channel, text) =>
                         Effect.sync(() => {
@@ -73,10 +75,11 @@ describe('JSON command output', () => {
                 },
             )
 
-            const issue = "issues/with space '$(exit 99)'/fix-widget.md"
+            const issue = mode === 'separator' ? '--' : "issues/with space '$(exit 99)'/fix-widget.md"
             rmSync(join(repository, request.issue))
-            write(repository, issue, 'Fix the widget.\n')
-            const args = ['spec', issue, '--json', '--model', 'model-a', '--agent-image', IMAGE]
+            write(repository, issue, '---\nid: fix-widget\n---\nFix the widget.\n')
+            const key = "fake'key"
+            const args = ['spec', '--json', '--model', `model ${key}\tvalue`, '--agent-image', IMAGE, '--', issue]
             const run = (argv: string[]) =>
                 cli(argv).pipe(
                     Effect.updateService(Terminal.Terminal, (terminal) => ({
@@ -91,13 +94,18 @@ describe('JSON command output', () => {
                         Layer.mergeAll(
                             NodeServices.layer,
                             makeSandboxFake().layer,
-                            ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fake-key' })),
+                            ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: key })),
                         ),
                     ),
                     Effect.flip,
                 )
 
-            if (mode === 'file') {
+            if (mode === 'terminal') {
+                expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 4 })
+                expect(received).toEqual([Option.none(), Option.some('1. Choose a widget.\nAnswer: left')])
+                expect(bytes.stderr).toContain('Answer 1')
+                expect(prompt).toBe('')
+            } else {
                 expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 5 })
                 const answers = temporaryDirectory(context)
                 write(answers, 'answers.txt', 'left')
@@ -108,23 +116,16 @@ describe('JSON command output', () => {
                     .find(({ type }) => type === 'question.asked')
                 const resume: string[] = asked.data.rerunArgs
                 expect(
-                    yield* run([
-                        resume[1]!,
-                        '--json',
-                        ...resume
-                            .slice(2)
+                    yield* run(
+                        resume
+                            .slice(1)
                             .map((argument) => (argument === '<file>' ? join(answers, 'answers.txt') : argument)),
-                    ]),
+                    ),
                 ).toMatchObject({
                     _tag: 'RunEnded',
                     code: 4,
                 })
                 expect(received).toEqual([Option.none(), Option.some('left')])
-            } else {
-                expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 4 })
-                expect(received).toEqual([Option.none(), Option.some('1. Choose a widget.\nAnswer: left')])
-                expect(bytes.stderr).toContain('Answer 1')
-                expect(prompt).toBe('')
             }
 
             const events = bytes.stdout
@@ -138,19 +139,31 @@ describe('JSON command output', () => {
                     step: 'spec',
                     data: expect.objectContaining({
                         questions: [{ ...question, number: 1 }],
-                        rerunArgs: expect.arrayContaining(['loopfab', 'spec', '--answers', '<file>', issue]),
+                        rerunArgs: expect.arrayContaining(['loopfab', 'spec', '--json', '--answers', '<file>', issue]),
                     }),
                 }),
             )
             const { rerun, rerunArgs } = events.find(({ type }) => type === 'question.asked').data
-            const shell = spawnSync('sh', ['-c', `loopfab() { printf '%s\\n' "$@"; }; ${rerun}`], { encoding: 'utf8' })
+            const shell = spawnSync('bash', ['-c', `loopfab() { printf '%s\\n' "$@"; }; ${rerun}`], {
+                encoding: 'utf8',
+            })
+            expect(rerunArgs.slice(-4)).toEqual(['--answers', '<file>', '--', issue])
+            expect(rerunArgs).toContain('model [redacted]\tvalue')
+
+            if (mode !== 'terminal') {
+                expect(bytes.stderr).toContain('answer: write the answers to a file and run `' + rerun + '`')
+            }
+
             expect(shell.status).toBe(0)
             expect(shell.stdout.trimEnd().split('\n')).toEqual(rerunArgs.slice(1))
-            expect(events.at(-1)).toMatchObject({ type: 'command.ended', data: { exitCode: 4, outcome: 'no-changes' } })
+            expect(events.at(-1)).toMatchObject({
+                type: 'command.ended',
+                data: { exitCode: 4, outcome: 'no-changes' },
+            })
         }),
     )
 
-    it.effect('reports a handled workflow step result', (context) =>
+    it.effect.each([false, true])('reports the workflow work item (save fails: %s)', (saveFails, context) =>
         Effect.gen(function* () {
             const { repository, request } = repositoryFixture(context)
             const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
@@ -160,11 +173,12 @@ describe('JSON command output', () => {
                 makeCli(
                     {
                         build: (input) =>
-                            Effect.succeed({
-                                _tag: 'no-changes',
-                                id: input.workItem.id,
-                                base: input.base,
-                                checks: [],
+                            Effect.sync(() => {
+                                if (saveFails) {
+                                    write(repository, '.git/refs/loopfab/runs/workflow/fix-widget.lock', '')
+                                }
+
+                                return { _tag: 'no-changes', id: input.workItem.id, base: input.base, checks: [] }
                             }),
                         archive: () => Effect.die('unexpected archive'),
                         review: () => Effect.die('unexpected review'),
@@ -203,7 +217,8 @@ describe('JSON command output', () => {
                 Effect.flip,
             )
 
-            expect(result).toMatchObject({ _tag: 'RunEnded', code: 4 })
+            const exitCode = saveFails ? 1 : 4
+            expect(result).toMatchObject({ _tag: 'RunEnded', code: exitCode })
             const events = lines.map((line) => JSON.parse(line))
             expect(events).toContainEqual(
                 expect.objectContaining({
@@ -213,7 +228,11 @@ describe('JSON command output', () => {
                     data: { outcome: 'no-changes' },
                 }),
             )
-            expect(events.at(-1)).toMatchObject({ type: 'command.ended', data: { exitCode: 4, outcome: 'stop' } })
+            expect(events.at(-1)).toMatchObject({
+                type: 'command.ended',
+                workItem: 'fix-widget',
+                data: { exitCode, outcome: saveFails ? 'failed' : 'stop' },
+            })
         }),
     )
 })

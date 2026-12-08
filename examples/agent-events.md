@@ -65,6 +65,6 @@ done
 
 If `GITHUB_ACTIONS=true`, human mode temporarily disables workflow commands while Loopfab writes output.
 
-A slow output reader can cause transcript events to be dropped. Loopfab reports the count on stderr. Output that remains blocked during shutdown is dropped after five seconds.
+A slow output reader applies backpressure during the run. If output is still blocked five seconds into shutdown, Loopfab closes the stalled stream and attempts to report the number of dropped events on the other stream. When that warning goes to JSON stdout, it is an `output.warning` event with `data.droppedEvents`.
 
 Both modes redact Loopfab-managed secret values. Agent messages and command output can still contain repository files, paths, or secrets read from the repository. Use these commands only with repositories whose contents you can expose in CI logs.

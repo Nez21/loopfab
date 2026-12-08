@@ -4,10 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Option } from 'effect'
+import { EventReporter } from '@loopfab/contracts'
+import type { RunEvent } from '@loopfab/contracts'
+import { Cause, Effect, Fiber, Option } from 'effect'
+import { vi } from 'vitest'
 
 import { publishTree } from '../check.ts'
 import { scratchDirectory, seedSource } from '../git.ts'
+import * as git from '../git.ts'
 import type { AttemptInput } from '../model.ts'
 
 const run = (cwd: string, ...args: string[]) =>
@@ -19,6 +23,7 @@ const repositoryFixture = (onTestFinished: (cleanup: () => void) => void) => {
     run(repository, 'init', '--quiet', '--initial-branch=main')
     run(repository, 'config', 'user.name', 'Ada')
     run(repository, 'config', 'user.email', 'ada@example.com')
+    run(repository, 'config', 'commit.gpgsign', 'false')
     writeFileSync(join(repository, 'a.txt'), 'a\n')
     run(repository, 'add', '.')
     run(repository, 'commit', '--quiet', '-m', 'base')
@@ -49,14 +54,24 @@ const publish = (repository: string, base: string, expected: Option.Option<strin
     )
 
 describe('publishing a tree', () => {
-    it.effect('creates the branch, then refuses to create it again', ({ onTestFinished }) =>
+    it.effect('reports publication for the created branch and omits conflicting updates', ({ onTestFinished }) =>
         Effect.gen(function* () {
             const repository = repositoryFixture(onTestFinished)
             const base = run(repository, 'rev-parse', 'HEAD')
-            const first = yield* publish(repository, base, Option.none())
+            const events: RunEvent[] = []
+            const attempt = publish(repository, base, Option.none()).pipe(
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
+            const first = yield* attempt
 
             expect(first).toMatchObject({ _tag: 'published', branch: 'loopfab/spec/x' })
-            expect(yield* publish(repository, base, Option.none())).toEqual({ _tag: 'branch-conflict' })
+            expect(yield* attempt).toEqual({ _tag: 'branch-conflict' })
+            expect(events).toEqual([
+                {
+                    type: 'published',
+                    data: { branch: 'loopfab/spec/x', commit: run(repository, 'rev-parse', 'loopfab/spec/x') },
+                },
+            ])
         }),
     )
 
@@ -90,3 +105,34 @@ describe('publishing a tree', () => {
         }),
     )
 })
+
+it.effect('reports a committed ref update when interrupted immediately after the write', ({ onTestFinished }) =>
+    Effect.gen(function* () {
+        const repository = repositoryFixture(onTestFinished)
+        const base = run(repository, 'rev-parse', 'HEAD')
+        const original = git.runGit
+        const mock = vi.spyOn(git, 'runGit').mockImplementation((...args) => {
+            const execute = original(...args)
+
+            return args[2] === 'create-branch'
+                ? execute.pipe(
+                      Effect.tap(() => Effect.withFiber((fiber) => Effect.sync(() => fiber.interruptUnsafe()))),
+                  )
+                : execute
+        })
+        onTestFinished(() => mock.mockRestore())
+        const events: RunEvent[] = []
+        const fiber = yield* publish(repository, base, Option.none()).pipe(
+            Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            Effect.forkChild,
+        )
+        const exit = yield* Fiber.await(fiber)
+        expect(exit._tag === 'Failure' && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        expect(events).toEqual([
+            {
+                type: 'published',
+                data: { branch: 'loopfab/spec/x', commit: run(repository, 'rev-parse', 'loopfab/spec/x') },
+            },
+        ])
+    }),
+)

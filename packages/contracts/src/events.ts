@@ -99,17 +99,13 @@ export const reportOperation = <A, E, R>(
     result: (value: A) => EventResult,
 ) =>
     Effect.uninterruptibleMask((restore) =>
-        restore(reportEvent(start)).pipe(
-            Effect.andThen(
-                restore(operation).pipe(
-                    Effect.onExit((exit) =>
-                        reportEvent(
-                            ended(
-                                exit._tag === 'Success'
-                                    ? result(exit.value)
-                                    : { outcome: Cause.hasInterruptsOnly(exit.cause) ? 'interrupted' : 'failed' },
-                            ),
-                        ),
+        restore(reportEvent(start).pipe(Effect.andThen(operation))).pipe(
+            Effect.onExit((exit) =>
+                reportEvent(
+                    ended(
+                        exit._tag === 'Success'
+                            ? result(exit.value)
+                            : { outcome: Cause.hasInterruptsOnly(exit.cause) ? 'interrupted' : 'failed' },
                     ),
                 ),
             ),

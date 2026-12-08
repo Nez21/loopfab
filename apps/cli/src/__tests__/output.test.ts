@@ -82,6 +82,7 @@ it.effect.each([false, true])('labels events and protects managed secrets (json:
                 '[widget / build / compile / vm-2 / turn-1] agent.message second\\u{1b}[2J\n',
             )
             expect(bytes.stdout).toContain('summary [redacted]\n')
+            expect(bytes.stdout.match(/command\.ended published \(exit 0\)/g)).toHaveLength(1)
             expect(bytes.stderr).toBe('diagnostic [redacted]\n')
         }
     }).pipe(Effect.provide(configured))
@@ -163,41 +164,65 @@ it.effect.each([false, true])('redacts a secret split across Codex chunks (json:
     }).pipe(Effect.provide(configured)),
 )
 
-it.effect('keeps protocol names, source identifiers and refs intact when they match a secret', () =>
-    Effect.gen(function* () {
-        const lines: string[] = []
-        yield* runWithOutput(
-            true,
-            'command',
-            (_, text) => Effect.sync(() => void lines.push(text)),
-            () =>
-                Effect.gen(function* () {
-                    yield* withEventSource(
-                        reportEvent({
-                            type: 'agent.command.started',
-                            data: { itemId: 'command', command: 'echo command' },
-                        }),
-                        { stage: 'command', turn: 'command' },
-                    )
-                    yield* reportEvent({
-                        type: 'run.state.saved',
-                        data: { ref: 'refs/command', revision: 'command', status: 'paused' },
-                    })
+it.effect.each([false, true])(
+    'protects source and data values while preserving event names and keys (json: %s)',
+    (json) =>
+        Effect.gen(function* () {
+            const lines: string[] = []
+            yield* runWithOutput(
+                json,
+                'command',
+                (_, text) => Effect.sync(() => void lines.push(text)),
+                () =>
+                    Effect.gen(function* () {
+                        yield* withEventSource(
+                            reportEvent({
+                                type: 'agent.command.started',
+                                data: { itemId: 'command', command: 'echo command' },
+                            }),
+                            { workItem: 'command', stage: 'command', step: 'command', vm: 'command', turn: 'command' },
+                        )
+                        yield* reportEvent({
+                            type: 'run.state.saved',
+                            data: { ref: 'refs/command', revision: 'command', status: 'paused' },
+                        })
 
-                    return { outcome: 'paused', exitCode: 0 }
-                }),
-        )
-        expect(lines.map((line) => JSON.parse(line))).toMatchObject([
-            {
-                type: 'agent.command.started',
-                stage: 'command',
-                turn: 'command',
-                data: { itemId: 'command', command: 'echo [redacted]' },
-            },
-            { type: 'run.state.saved', data: { ref: 'refs/command', revision: 'command', status: 'paused' } },
-            { type: 'command.ended', stage: 'command' },
-        ])
-    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'command' })))),
+                        yield* reportEvent({
+                            type: 'published',
+                            data: { branch: 'loopfab/command', commit: 'command' },
+                        })
+
+                        return { outcome: 'paused', exitCode: 0 }
+                    }),
+            )
+
+            if (json) {
+                expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+                    {
+                        type: 'agent.command.started',
+                        workItem: '[redacted]',
+                        stage: '[redacted]',
+                        step: '[redacted]',
+                        vm: '[redacted]',
+                        turn: '[redacted]',
+                        data: { itemId: '[redacted]', command: 'echo [redacted]' },
+                    },
+                    {
+                        type: 'run.state.saved',
+                        data: { ref: 'refs/[redacted]', revision: '[redacted]', status: 'paused' },
+                    },
+                    { type: 'published', data: { branch: 'loopfab/[redacted]', commit: '[redacted]' } },
+                    { type: 'command.ended', stage: '[redacted]' },
+                ])
+            } else {
+                expect(lines).toEqual([
+                    '[[redacted] / [redacted] / [redacted] / [redacted] / [redacted]] agent.command.started echo [redacted]\n',
+                    '[] run.state.saved refs/[redacted] [redacted] paused\n',
+                    '[] published loopfab/[redacted] [redacted]\n',
+                    '[[redacted]] command.ended paused (exit 0)\n',
+                ])
+            }
+        }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'command' })))),
 )
 
 it.effect('bounds an interrupted operation’s writes and warns only once', () =>
@@ -243,7 +268,44 @@ it.effect('bounds an interrupted operation’s writes and warns only once', () =
         expect(writes).toBe(3)
         expect(stdout.destroyed).toBe(true)
         expect(diagnostics.split('\n').filter(Boolean)).toEqual([
-            'warning: output delivery timed out; pending output was dropped',
+            'warning: output delivery timed out; dropped 2 events',
+        ])
+    }).pipe(Effect.provide(configured)),
+)
+
+it.effect('closes only stalled stderr and delivers a counted warning to JSON stdout', () =>
+    Effect.gen(function* () {
+        const pending = yield* Deferred.make<void>()
+        const events: unknown[] = []
+        const stdout = new Writable({
+            write(chunk: Buffer, _encoding, callback) {
+                events.push(JSON.parse(chunk.toString()))
+                callback()
+            },
+        })
+        const stderr = new Writable({
+            write() {
+                Effect.runSync(Deferred.done(pending, Exit.void))
+            },
+        })
+        const command = yield* runWithOutput(true, 'build', streamOutput(stdout, stderr), () =>
+            reportOperation(
+                output.error('diagnostic').pipe(Effect.as({ outcome: 'succeeded', exitCode: 0 })),
+                { type: 'stage.started', data: {} },
+                (data) => ({ type: 'stage.ended', data }),
+                (result) => ({ outcome: result.outcome }),
+            ),
+        ).pipe(Effect.forkChild)
+        yield* Deferred.await(pending)
+        const shutdown = yield* Fiber.interrupt(command).pipe(Effect.forkChild)
+        yield* TestClock.adjust(5000)
+        yield* Fiber.join(shutdown)
+
+        expect(stderr.destroyed).toBe(true)
+        expect(stdout.destroyed).toBe(false)
+        expect(events).toEqual([
+            expect.objectContaining({ type: 'stage.started', sequence: 1 }),
+            expect.objectContaining({ type: 'output.warning', data: { droppedEvents: 1 } }),
         ])
     }).pipe(Effect.provide(configured)),
 )
@@ -330,7 +392,7 @@ it('exits after cleanup when an open stdout pipe stays full', async (context) =>
     })
     const [code] = await once(child, 'exit')
     expect(code).toBe(0)
-    expect(diagnostics).toContain('warning: output delivery timed out; pending output was dropped\ncleaned up\n')
+    expect(diagnostics).toContain('warning: output delivery timed out; dropped 1 event\ncleaned up\n')
 }, 10_000)
 
 it.effect('keeps backpressure during an active run and starts the deadline at cancellation', () =>
@@ -344,7 +406,8 @@ it.effect('keeps backpressure during an active run and starts the deadline at ca
                 channel === 'stdout'
                     ? Deferred.done(pending, Exit.void).pipe(Effect.andThen(Effect.never))
                     : Effect.sync(() => void diagnostics.push(text)),
-            () => reportEvent({ type: 'stage.started', data: {} }).pipe(Effect.andThen(Effect.never)),
+            () =>
+                reportEvent({ type: 'stage.ended', data: { outcome: 'succeeded' } }).pipe(Effect.andThen(Effect.never)),
         ).pipe(Effect.forkChild)
 
         yield* Deferred.await(pending)
@@ -353,7 +416,7 @@ it.effect('keeps backpressure during an active run and starts the deadline at ca
         const shutdown = yield* Fiber.interrupt(command).pipe(Effect.forkChild)
         yield* TestClock.adjust(5000)
         yield* Fiber.join(shutdown)
-        expect(diagnostics).toEqual(['warning: output delivery timed out; pending output was dropped\n'])
+        expect(diagnostics).toEqual(['warning: output delivery timed out; dropped 1 event\n'])
     }).pipe(Effect.provide(configured)),
 )
 

@@ -13,7 +13,7 @@ import { runStage, reportQuestions } from './lifecycle.ts'
 import { output } from './output.ts'
 import { preflight } from './preflight.ts'
 import type { SpecRequest } from './request.ts'
-import { answerArgs, specArgs } from './rerun.ts'
+import { specArgs } from './rerun.ts'
 import { specSettings } from './settings.ts'
 import { STAGES } from './stage.ts'
 import { formatAnswers, planningLines, questionLines } from './summary.ts'
@@ -76,7 +76,7 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
         yield* reportQuestions(
             { workItem: ran.id, stage: 'spec', step: 'spec' },
             questions,
-            answerArgs(specArgs(request, ran.finalReview)),
+            specArgs(request, ran.finalReview, true),
         )
 
         if (Option.isNone(ask)) {

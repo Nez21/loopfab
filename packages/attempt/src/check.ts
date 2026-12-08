@@ -103,11 +103,14 @@ export const publishTree = Effect.fnUntraced(function* (
                 onSome: (old) => `option no-deref\nupdate ${reference} ${commit} ${old}\n`,
             }),
         ),
-    })
+    }).pipe(
+        Effect.tap((result) =>
+            result.code === 0 ? reportEvent({ type: 'published', data: { branch, commit } }) : Effect.void,
+        ),
+        Effect.uninterruptible,
+    )
 
     if (update.code === 0) {
-        yield* reportEvent({ type: 'published', data: { branch, commit } })
-
         return { _tag: 'published', branch, commit } as const
     }
 
@@ -132,7 +135,7 @@ export const publishTree = Effect.fnUntraced(function* (
     })
 })
 
-export const reportCheck = <E, R>(name: string, check: Effect.Effect<CheckResult, E, R>, vm: string) =>
+export const reportCheck = <A extends CheckResult, E, R>(name: string, check: Effect.Effect<A, E, R>, vm: string) =>
     withEventSource(
         reportOperation(
             check,

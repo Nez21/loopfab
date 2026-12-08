@@ -11,7 +11,7 @@ import { Refused, RunEnded } from './errors.ts'
 import { defaultWriter, output, runWithOutput } from './output.ts'
 import type { AgentRequest } from './request.ts'
 import { BASE_URL_ENV } from './request.ts'
-import { answerArgs, shellCommand, specArgs, workflowArgs } from './rerun.ts'
+import { shellCommand, specArgs, workflowArgs } from './rerun.ts'
 import { reviewPreview, reviewExitCode, reviewOutputLines, reviewResultLines, reviewWork } from './review.ts'
 import type { Review } from './review.ts'
 import { runIssue } from './run.ts'
@@ -132,8 +132,13 @@ const readAnswers = (path: Option.Option<string>): Effect.Effect<Option.Option<s
             }).pipe(Effect.map(Option.some)),
     })
 
-const printAll = (print: (line: string) => Effect.Effect<void>, lines: readonly string[]) =>
+const printAll = <A>(print: (line: A) => Effect.Effect<void>, lines: readonly A[]) =>
     Effect.forEach(lines, (line) => print(line), { discard: true })
+
+const rerunHint =
+    (prefix: string, args: readonly string[], suffix = '') =>
+    (protect: (text: string) => string) =>
+        protect(prefix) + '`' + shellCommand(args.map((argument) => protect(argument))) + '`' + protect(suffix)
 
 const lastStep = (result: WorkflowResult) => {
     switch (result._tag) {
@@ -153,7 +158,7 @@ const lastStep = (result: WorkflowResult) => {
     }
 }
 
-const stepDetails = (result: WorkflowResult, answerCommand: string): string[] => {
+const stepDetails = (result: WorkflowResult, answerArgs: readonly string[]) => {
     const found = lastStep(result)
 
     if (Option.isNone(found)) {
@@ -182,7 +187,7 @@ const stepDetails = (result: WorkflowResult, answerCommand: string): string[] =>
                 describeStepRun(last),
                 ...planningLines(outcome.planning, last.step),
                 ...questionLines(outcome.questions, last.step),
-                `answer: write the answers to a file and run \`${answerCommand}\``,
+                rerunHint('answer: write the answers to a file and run ', answerArgs),
             ]
         }
 
@@ -228,6 +233,7 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                     const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
                     const specRequest = {
                         ...request,
+                        json: flags.json,
                         checkTimeoutSeconds: flags.checkTimeout,
                         maxRepairs: flags.maxRepairs,
                         maxQuestionRounds: flags.maxQuestionRounds,
@@ -241,13 +247,10 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                     ).pipe(Effect.catchTag('Refused', endRefused))
                     const { result } = ran
                     const args = specArgs(specRequest, ran.finalReview)
-                    const command = shellCommand(args)
+                    const rerun = rerunHint('rerun ', args, ' to continue')
 
                     if (result._tag === 'failed') {
-                        yield* printAll(output.error, [
-                            ...failureDetails('spec', result.failure),
-                            `rerun \`${command}\` to continue`,
-                        ])
+                        yield* printAll(output.error, [...failureDetails('spec', result.failure), rerun])
 
                         return yield* finish(ran.id, exitCode(result), result._tag)
                     }
@@ -257,11 +260,11 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
 
                     switch (outcome._tag) {
                         case 'questions': {
-                            const answerCommand = shellCommand(answerArgs(args))
+                            const answerArgs = specArgs(specRequest, ran.finalReview, true)
                             yield* printAll(output.log, [
                                 ...planningLines(outcome.planning, 'spec'),
                                 ...questionLines(outcome.questions, 'spec'),
-                                `answer: write the answers to a file and run \`${answerCommand}\``,
+                                rerunHint('answer: write the answers to a file and run ', answerArgs),
                             ])
                             break
                         }
@@ -283,7 +286,7 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                         }
 
                         case 'quota': {
-                            yield* output.log(`paused: rerun \`${command}\` to continue`)
+                            yield* output.log(rerunHint('paused: rerun ', args, ' to continue'))
                             break
                         }
 
@@ -370,13 +373,14 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                     const answers = yield* readAnswers(flags.answers).pipe(Effect.catchTag('Refused', endRefused))
                     const workflowRequest = {
                         ...request,
+                        json: flags.json,
                         workflow: flags.workflow,
                         check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
                         answers,
                     }
                     const args = workflowArgs(workflowRequest)
-                    const answerCommand = shellCommand(answerArgs(args))
-                    const rerun = `rerun \`${shellCommand(args)}\` to continue`
+                    const answerArgs = workflowArgs(workflowRequest, true)
+                    const rerun = rerunHint('rerun ', args, ' to continue')
                     const ran = yield* runWorkflow(
                         workflowRequest,
                         {
@@ -389,9 +393,9 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                     ).pipe(
                         Effect.catchTags({
                             Refused: endRefused,
-                            StageFailure: (failure) =>
+                            WorkflowSaveFailure: ({ workItem, failure }) =>
                                 printAll(output.error, [...failureDetails('workflow', failure), rerun]).pipe(
-                                    Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                                    Effect.andThen(Effect.fail(new RunEnded({ code: 1, workItem }))),
                                 ),
                         }),
                     )
@@ -407,10 +411,10 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                         }
 
                         case 'paused': {
-                            yield* printAll(output.log, stepDetails(result, answerCommand))
+                            yield* printAll(output.log, stepDetails(result, answerArgs))
 
                             if (result.last.outcome._tag === 'quota') {
-                                yield* output.log(`paused: ${rerun}`)
+                                yield* output.log(rerunHint('paused: rerun ', args, ' to continue'))
                             }
 
                             break
@@ -419,14 +423,17 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                         case 'awaiting-approval': {
                             yield* printAll(output.log, [
                                 `step ${result.step} (approval): waiting for approval of ${result.branch} at ${result.commit}`,
-                                `approve: write \`yes\` to a file, or the reasons to reject, and run \`${answerCommand}\``,
+                                rerunHint(
+                                    'approve: write `yes` to a file, or the reasons to reject, and run ',
+                                    answerArgs,
+                                ),
                             ])
                             break
                         }
 
                         case 'ended': {
                             yield* printAll(output.log, [
-                                ...stepDetails(result, answerCommand),
+                                ...stepDetails(result, answerArgs),
                                 `workflow ${ran.workflow} ${result.end}${result.note === undefined ? '' : `: ${result.note}`}`,
                             ])
                             break
@@ -515,7 +522,7 @@ export const makeCli = (stations: Stations, write = defaultWriter) => {
                                 printAll(output.error, [
                                     ...failureDetails('review', failure),
                                     `rerun \`loopfab review ${flags.id}\` to continue`,
-                                ]).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1 })))),
+                                ]).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1, workItem: flags.id })))),
                         }),
                     )
 

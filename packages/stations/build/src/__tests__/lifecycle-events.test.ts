@@ -77,6 +77,11 @@ it.effect('correlates repair turns in the same VM and reports the failed check',
             'check.ended',
             'published',
         ])
+        expect(steps[2]?.source.vm).toEqual(expect.any(String))
+        expect(steps[6]?.source.vm).toEqual(expect.any(String))
+        expect(steps[3]?.source.vm).toBe(steps[2]?.source.vm)
+        expect(steps[7]?.source.vm).toBe(steps[6]?.source.vm)
+        expect(steps[2]?.source.vm).not.toBe(steps[6]?.source.vm)
         expect(steps[3]?.event.data).toMatchObject({ outcome: 'failed', exitCode: 1 })
         expect(steps[0]?.source.vm).toEqual(expect.any(String))
         expect(steps[4]?.source.vm).toEqual(expect.any(String))

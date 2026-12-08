@@ -2,7 +2,7 @@ import { Agent, AgentError } from '@loopfab/contracts'
 import type { TranscriptItem, TranscriptSink } from '@loopfab/contracts'
 import { WORK } from '@loopfab/sandbox'
 import type { Command, Vm } from '@loopfab/sandbox'
-import { Cause, Effect, Fiber, Layer, Option, Queue, Ref, Stream } from 'effect'
+import { Cause, Clock, Deferred, Effect, Fiber, Layer, Option, Queue, Ref } from 'effect'
 
 import { readOutcome } from './outcome.ts'
 import { saveSession, sessionThread, writeSession } from './session.ts'
@@ -18,65 +18,95 @@ const DEFAULT_TIMEOUT_MS = 300_000
 const TRANSCRIPT_QUEUE_SIZE = 32
 const TRANSCRIPT_DRAIN_MS = 5000
 
+const guestTimeout = () => Effect.fail(new AgentError({ reason: 'timeout' }))
+
 const deliverTranscript = Effect.fnUntraced(function* <E>(
     run: (sink?: TranscriptSink) => Effect.Effect<void, E>,
+    timeoutMs: number,
     transcript?: TranscriptSink,
 ) {
     if (transcript === undefined) {
-        return yield* run()
+        return yield* run().pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: guestTimeout }))
     }
 
-    return yield* Effect.scoped(
-        Effect.gen(function* () {
-            const queue = yield* Queue.dropping<TranscriptItem, Cause.Done>(TRANSCRIPT_QUEUE_SIZE)
-            let received = 0
-            let delivered = 0
-            const writer = yield* Stream.runForEach(Stream.fromQueue(queue), (item) =>
-                transcript(item).pipe(
-                    Effect.tap(() =>
-                        Effect.sync(() => {
-                            delivered++
-                        }),
-                    ),
-                ),
-            ).pipe(Effect.forkScoped)
-            const enqueue: TranscriptSink = (item) =>
+    const queue = yield* Queue.bounded<TranscriptItem, Cause.Done>(TRANSCRIPT_QUEUE_SIZE)
+    const pauses = yield* Queue.bounded<{ startedAt: bigint; resumedAt: Deferred.Deferred<bigint> }>(1)
+    const clock = yield* Clock.Clock
+    let received = 0
+    let delivered = 0
+    const writer = yield* Effect.acquireRelease(
+        Queue.take(queue).pipe(
+            Effect.flatMap((item) => Effect.suspend(() => transcript(item))),
+            Effect.tap(() =>
                 Effect.sync(() => {
-                    received++
-                    Queue.offerUnsafe(queue, item)
-                })
+                    delivered++
+                }),
+            ),
+            Effect.forever,
+            Effect.catchTag('Done', () => Effect.void),
+            Effect.ensuring(Queue.shutdown(queue)),
+            Effect.interruptible,
+            Effect.forkDetach,
+        ),
+        (writer) =>
+            Effect.gen(function* () {
+                writer.interruptUnsafe()
+                yield* Queue.shutdown(queue)
+                const omitted = received - delivered
 
-            return yield* run(enqueue).pipe(
-                Effect.onExit((exit) =>
-                    Effect.gen(function* () {
-                        yield* Queue.end(queue)
-
-                        if (exit._tag !== 'Failure' || !Cause.hasInterruptsOnly(exit.cause)) {
-                            yield* Fiber.await(writer).pipe(
-                                Effect.interruptible,
-                                Effect.timeoutOption(TRANSCRIPT_DRAIN_MS),
-                                Effect.asVoid,
-                            )
-                        }
-                    }),
-                ),
-                Effect.ensuring(
-                    Fiber.interrupt(writer).pipe(
-                        Effect.andThen(
-                            Effect.suspend(() => {
-                                const omitted = received - delivered
-
-                                return omitted > 0
-                                    ? Effect.logWarning(`Dropped ${omitted} Codex transcript events`)
-                                    : Effect.void
-                            }),
-                        ),
-                    ),
-                ),
-            )
-        }),
+                if (omitted > 0) {
+                    yield* Effect.logWarning(`Dropped ${omitted} Codex transcript events`)
+                }
+            }),
     )
-})
+    const enqueue: TranscriptSink = Effect.fnUntraced(function* (item) {
+        received++
+
+        if (Queue.offerUnsafe(queue, item)) {
+            return
+        }
+
+        const startedAt = clock.currentTimeNanosUnsafe()
+        const resumedAt = yield* Deferred.make<bigint>()
+        yield* Queue.offer(pauses, { startedAt, resumedAt })
+        yield* Queue.offer(queue, item).pipe(
+            Effect.ensuring(Effect.suspend(() => Deferred.succeed(resumedAt, clock.currentTimeNanosUnsafe()))),
+        )
+    })
+    const timeout = Effect.gen(function* () {
+        let deadline = clock.currentTimeNanosUnsafe() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n
+
+        for (;;) {
+            const remaining = Number(deadline - clock.currentTimeNanosUnsafe()) / 1_000_000
+            const pause = yield* Queue.take(pauses).pipe(
+                Effect.timeoutOrElse({ duration: Math.max(0, remaining), orElse: guestTimeout }),
+            )
+
+            if (pause.startedAt >= deadline) {
+                return yield* guestTimeout()
+            }
+
+            const resumedAt = yield* Deferred.await(pause.resumedAt)
+            deadline += resumedAt - pause.startedAt
+        }
+    })
+
+    return yield* Effect.raceFirst(run(enqueue), timeout).pipe(
+        Effect.onExit((exit) =>
+            Effect.gen(function* () {
+                yield* Queue.end(queue)
+
+                if (exit._tag !== 'Failure' || !Cause.hasInterruptsOnly(exit.cause)) {
+                    yield* Fiber.await(writer).pipe(
+                        Effect.interruptible,
+                        Effect.timeoutOption(TRANSCRIPT_DRAIN_MS),
+                        Effect.asVoid,
+                    )
+                }
+            }),
+        ),
+    )
+}, Effect.scoped)
 
 const invocation = (options: CodexOptions): ((thread: string | undefined) => Command) | undefined => {
     const url = URL.parse(options.baseUrl)
@@ -168,13 +198,9 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                             }),
                         ).pipe(
                             Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError({ reason: 'runtime' }))),
-                            Effect.timeoutOrElse({
-                                duration: timeoutMs,
-                                orElse: () => Effect.fail(new AgentError({ reason: 'timeout' })),
-                            }),
                         )
 
-                    return deliverTranscript(run, transcript)
+                    return deliverTranscript(run, timeoutMs, transcript)
                 },
             }
         }),

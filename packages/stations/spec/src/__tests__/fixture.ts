@@ -43,6 +43,7 @@ export interface Turn {
 
 export interface ReviewTurn {
     readonly report?: string
+    readonly emitTranscript?: boolean
     readonly fail?: 'quota' | 'agent'
 }
 
@@ -348,7 +349,7 @@ export function specFixture(
             }
 
             return makeAgentFake(
-                (prompt) =>
+                (prompt, transcript) =>
                     Effect.gen(function* () {
                         const turn = review?.turns[reviewed.length]
                         const snapshot = readFileSync(join(mount.host, '.git/HEAD'), 'utf8').startsWith('ref:')
@@ -371,6 +372,13 @@ export function specFixture(
                                     ? undefined
                                     : readFileSync(join(prior.host, 'reports.json'), 'utf8'),
                         })
+
+                        if (transcript !== undefined && turn?.emitTranscript) {
+                            yield* transcript({
+                                type: 'agent.message',
+                                data: { itemId: 'reviewer-message', text: prompt.split('\n', 1)[0]! },
+                            })
+                        }
 
                         if (turn?.fail === 'quota') {
                             return yield* new Quota()

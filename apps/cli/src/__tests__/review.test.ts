@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 
+import { NodeServices } from '@effect/platform-node'
 import { describe, expect, it } from '@effect/vitest'
 import { StageFailure, runBuild } from '@loopfab/build'
 import { Quota } from '@loopfab/contracts'
@@ -7,9 +8,12 @@ import { makeAgentFake } from '@loopfab/contracts/testing'
 import { runReview } from '@loopfab/review'
 import type { Finding, ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Option, Redacted } from 'effect'
+import { ConfigProvider, Effect, Layer, Option, Redacted } from 'effect'
+import { Command } from 'effect/cli'
+import { vi } from 'vitest'
 import type { TestContext } from 'vitest'
 
+import { makeCli } from '../command.ts'
 import type { ReviewRequest } from '../request.ts'
 import { previewReview, reviewExitCode, reviewOutputLines, reviewStatusLines, reviewWork } from '../review.ts'
 import type { Review } from '../review.ts'
@@ -459,6 +463,58 @@ describe('loopfab review', () => {
 
             expect(refusal).toMatchObject({ _tag: 'Refused', reason })
             expect(inputs).toEqual([])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('reports the work item when standalone review fails', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context)
+            publish({ 'src/app.ts': 'one\n' })
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+            context.onTestFinished(() => cwd.mockRestore())
+            const events: unknown[] = []
+            const cli = Command.runWith(
+                makeCli(
+                    {
+                        build: () => Effect.die('unexpected build'),
+                        spec: () => Effect.die('unexpected spec'),
+                        archive: () => Effect.die('unexpected archive'),
+                        review: () => Effect.fail(new StageFailure({ phase: 'check', operation: 'create-review-vm' })),
+                        ask: Option.none(),
+                    },
+                    (channel, text) =>
+                        Effect.sync(() => {
+                            if (channel === 'stdout') {
+                                events.push(JSON.parse(text))
+                            }
+                        }),
+                ),
+                { version: '0.0.0', renderErrors: false },
+            )
+            const error = yield* cli([
+                'review',
+                'fix-widget',
+                '--json',
+                '--model',
+                'model-a',
+                '--agent-image',
+                IMAGE,
+            ]).pipe(
+                Effect.provide(
+                    Layer.mergeAll(
+                        NodeServices.layer,
+                        ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fake-key' })),
+                    ),
+                ),
+                Effect.flip,
+            )
+
+            expect(error).toMatchObject({ _tag: 'RunEnded', code: 1 })
+            expect(events.at(-1)).toMatchObject({
+                type: 'command.ended',
+                workItem: 'fix-widget',
+                data: { outcome: 'failed', exitCode: 1 },
+            })
         }).pipe(Effect.provide(sandbox)),
     )
 

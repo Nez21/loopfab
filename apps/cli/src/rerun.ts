@@ -17,7 +17,9 @@ const agentArgs = (request: AgentRequest) => [
     ...(request.dnsAllowPrivate ? ['--dns-allow-private'] : []),
 ]
 
-export const specArgs = (request: SpecRequest, hasFinalReview: boolean) => [
+const answerOptions = ['--answers', '<file>']
+
+export const specArgs = (request: SpecRequest, hasFinalReview: boolean, shouldIncludeAnswers = false) => [
     'loopfab',
     'spec',
     ...agentArgs(request),
@@ -25,27 +27,37 @@ export const specArgs = (request: SpecRequest, hasFinalReview: boolean) => [
     ...flag('--max-repairs', request.maxRepairs),
     ...flag('--max-question-rounds', request.maxQuestionRounds),
     ...(hasFinalReview ? ['--review'] : []),
+    ...(request.json ? ['--json'] : []),
+    ...(shouldIncludeAnswers ? answerOptions : []),
     '--',
     request.issue,
 ]
 
-export const workflowArgs = (request: WorkflowRequest) => [
+export const workflowArgs = (request: WorkflowRequest, shouldIncludeAnswers = false) => [
     'loopfab',
     'run',
     ...agentArgs(request),
     ...flag('--check', request.check.command),
     ...flag('--check-timeout', request.check.timeoutSeconds),
+    ...(request.json ? ['--json'] : []),
+    ...(shouldIncludeAnswers ? answerOptions : []),
     '--',
     request.workflow,
     request.issue,
 ]
 
-export const answerArgs = (args: readonly string[]) => [
-    ...args.slice(0, args.lastIndexOf('--')),
-    '--answers',
-    '<file>',
-    ...args.slice(args.lastIndexOf('--')),
-]
+const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
-export const shellCommand = (args: readonly string[]) =>
-    args.map((argument) => "'" + argument.replaceAll("'", "'\"'\"'") + "'").join(' ')
+const shellQuote = (argument: string) => {
+    if (controls.test(argument)) {
+        const escaped = argument.replaceAll(/[\\'\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
+            [...Buffer.from(character)].map((byte) => String.raw`\x` + byte.toString(16).padStart(2, '0')).join(''),
+        )
+
+        return "$'" + escaped + "'"
+    }
+
+    return "'" + argument.replaceAll("'", "'\"'\"'") + "'"
+}
+
+export const shellCommand = (args: readonly string[]) => args.map((argument) => shellQuote(argument)).join(' ')

@@ -32,7 +32,7 @@ import {
 } from './preflight.ts'
 import type { Prepared } from './preflight.ts'
 import type { AgentRequest } from './request.ts'
-import { answerArgs, workflowArgs } from './rerun.ts'
+import { workflowArgs } from './rerun.ts'
 import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
@@ -49,6 +49,7 @@ const FEEDBACK_TAIL_BYTES = 8 * 1024
 const ARCHIVE_TIMEOUT_MS = 300_000
 
 export interface WorkflowRequest extends AgentRequest {
+    readonly json?: boolean
     readonly workflow: string
     readonly check: {
         readonly command: Option.Option<string>
@@ -122,6 +123,11 @@ const stateFailure = (operation: string) => (error: { readonly _tag: string; rea
         ...(error._tag === 'RunConflict' && { detail: 'the workflow record changed during the run' }),
         ...(error.detail !== undefined && { detail: error.detail }),
     })
+
+class WorkflowSaveFailure extends Schema.TaggedError<WorkflowSaveFailure>()('WorkflowSaveFailure', {
+    workItem: Schema.String,
+    failure: StageFailure,
+}) {}
 
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkflowRecord), { onExcessProperty: 'error' })
 
@@ -556,7 +562,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     })
     let revision = Option.map(recorded, (run) => run.revision)
     let answers = request.answers
-    const answerCommand = answerArgs(workflowArgs(request))
+    const answerCommand = workflowArgs(request, true)
 
     const save = (status: 'running' | 'paused' | 'finished', next: WorkflowRecord) =>
         Effect.gen(function* () {
@@ -581,7 +587,13 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                     ...(step !== undefined && { step }),
                 },
             )
-        }).pipe(Effect.mapError(stateFailure('save-workflow')), Effect.provide(state))
+        }).pipe(
+            Effect.uninterruptible,
+            Effect.mapError(
+                (error) => new WorkflowSaveFailure({ workItem: id, failure: stateFailure('save-workflow')(error) }),
+            ),
+            Effect.provide(state),
+        )
 
     const end = (value: WorkflowEnd, last: Option.Option<StepRun>, note?: string) =>
         save('finished', { ...record, end: value }).pipe(

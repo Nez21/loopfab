@@ -17,6 +17,7 @@ import { makeCli } from '../command.ts'
 import { IMAGE, repositoryFixture } from './fixture.ts'
 
 const MAIN = join(import.meta.dirname, '..', 'main.ts')
+const { FORCE_COLOR: _forceColor, ...childEnv } = process.env
 
 describe('loopfab status', () => {
     it('prints each line once without extra arguments', (context) => {
@@ -29,7 +30,7 @@ describe('loopfab status', () => {
 describe('loopfab review', () => {
     it('refuses to review without an API key before any VM starts', (context) => {
         const { repository } = repositoryFixture(context)
-        const { OPENAI_API_KEY: _key, ...env } = process.env
+        const { OPENAI_API_KEY: _key, ...env } = childEnv
         const result = spawnSync('node', [MAIN, 'review', 'fix-widget'], { cwd: repository, encoding: 'utf8', env })
 
         expect(result.status).toBe(2)
@@ -41,6 +42,7 @@ describe('loopfab review', () => {
         const result = spawnSync('node', [MAIN, 'review', 'fix-widget', '--preview'], {
             cwd: repository,
             encoding: 'utf8',
+            env: childEnv,
         })
 
         expect(result.status).toBe(2)
@@ -135,7 +137,9 @@ describe('loopfab spec', () => {
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 4 })
             expect(inputs[0]).not.toHaveProperty('finalReview')
 
-            const resume = expect.stringMatching(/paused: rerun .*'--review'.* to continue/)
+            const resume = expect.stringMatching(
+                /paused: rerun `'loopfab' 'spec' .*'--review' '--' 'issues\/fix-widget\.md'` to continue/,
+            )
             expect(yield* run([...args, '--review'])).toMatchObject({ _tag: 'RunEnded', code: 3 })
             expect(inputs[1]?.finalReview).toBe(true)
             expect(output).toEqual(expect.arrayContaining([resume]))
@@ -165,7 +169,7 @@ describe('loopfab spec', () => {
             expect(output).toEqual(
                 expect.arrayContaining([
                     expect.stringMatching(
-                        /answer: write the answers to a file and run .*'--review' '--answers' '<file>'/,
+                        /answer: write the answers to a file and run `'loopfab' 'spec' .*'--review' '--answers' '<file>' '--' 'issues\/fix-widget\.md'`/,
                     ),
                 ]),
             )

@@ -3,7 +3,7 @@ import { Agent } from '@loopfab/contracts'
 import type { TranscriptItem } from '@loopfab/contracts'
 import type { ExecEvent, Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Deferred, Effect, Exit, Fiber, Logger, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 
 import { makeCodexAgent } from '../index.ts'
@@ -87,14 +87,26 @@ it.effect('delivers only supported transcript items before exit', () =>
     }),
 )
 
-it.effect('keeps sink time out of the guest deadline and counts overflow', () =>
+it.effect('backpressures a burst and delivers every command result outside the guest deadline', () =>
     Effect.gen(function* () {
         const started = yield* Deferred.make<void>()
         const consume = yield* Deferred.make<void>()
         const finished = yield* Deferred.make<void>()
-        const warnings: unknown[] = []
-        const burst = Array.from({ length: 40 }, (_, id) =>
-            item('item.completed', { type: 'agent_message', id: String(id), text: 'working' }),
+        const seen: TranscriptItem[] = []
+        const results = Array.from({ length: 100 }, (_, id) => ({
+            itemId: String(id),
+            command: 'printf hello',
+            output: 'hello',
+            exitCode: 0,
+        }))
+        const burst = results.map(({ itemId, command, output, exitCode }) =>
+            item('item.completed', {
+                type: 'command_execution',
+                id: itemId,
+                command,
+                aggregated_output: output,
+                exit_code: exitCode,
+            }),
         )
         const agent = yield* setup(() =>
             Effect.succeed({
@@ -118,23 +130,44 @@ it.effect('keeps sink time out of the guest deadline and counts overflow', () =>
             }),
         )
         const turn = yield* agent
-            .run('fixture', () => Deferred.done(started, Exit.void).pipe(Effect.andThen(Deferred.await(consume))))
-            .pipe(
-                Effect.provide(
-                    Logger.layer([
-                        Logger.make(({ message }) => {
-                            warnings.push(message)
-                        }),
-                    ]),
+            .run('fixture', (event) =>
+                Deferred.done(started, Exit.void).pipe(
+                    Effect.andThen(Deferred.await(consume)),
+                    Effect.andThen(Effect.sync(() => void seen.push(event))),
                 ),
-                Effect.forkChild,
             )
+            .pipe(Effect.forkChild)
 
         yield* Deferred.await(started)
         yield* TestClock.adjust(200)
-        expect(yield* Deferred.isDone(finished)).toBe(true)
+        expect(yield* Deferred.isDone(finished)).toBe(false)
         yield* Deferred.done(consume, Exit.void)
         yield* Fiber.join(turn)
-        expect(warnings.flat()).toContain('Dropped 7 Codex transcript events')
+        expect(seen).toEqual(results.map((data) => ({ type: 'agent.command.ended', data })))
+    }),
+)
+
+it.effect('returns after a bounded drain even when the sink cannot be interrupted', () =>
+    Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const agent = yield* setup(() =>
+            Effect.succeed({
+                events: Stream.make(
+                    stdout(item('item.completed', { type: 'agent_message', id: '1', text: 'working' })),
+                    completion,
+                    { _tag: 'Exit', code: 0 } satisfies ExecEvent,
+                ),
+                write: () => Effect.void,
+                closeStdin: Effect.void,
+            }),
+        )
+        const turn = yield* agent
+            .run('fixture', () =>
+                Effect.uninterruptible(Deferred.done(started, Exit.void).pipe(Effect.andThen(Effect.never))),
+            )
+            .pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        yield* TestClock.adjust(5000)
+        yield* Fiber.join(turn)
     }),
 )

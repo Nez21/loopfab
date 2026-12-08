@@ -1,4 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
+import { EventReporter } from '@loopfab/contracts'
+import type { RunEvent } from '@loopfab/contracts'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Layer, Option } from 'effect'
 
@@ -49,6 +51,30 @@ describe('review station', () => {
                 findings: [{ path: 'src/app.ts', startLine: 2, endLine: 2, severity: 'high' }],
             })
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect.each([
+        { reply: report(), result: 'clean', group: 'reviewed', turn: 'succeeded' },
+        { reply: 'none' as const, result: 'incomplete', group: 'incomplete', turn: 'succeeded' },
+        { reply: 'quota' as const, result: 'quota', group: 'quota', turn: 'quota' },
+    ])('reports group and turn boundaries for $result', ({ reply, result, group, turn }, context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, { reply: () => reply })
+        const head = commit({ 'src/app.ts': 'one\n' })
+        const events: RunEvent[] = []
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+            expect(outcome._tag).toBe(result)
+            expect(events.filter(({ type }) => type !== 'run.state.saved')).toEqual([
+                { type: 'review.group.started', data: { name: 'group-1' } },
+                { type: 'turn.started', data: {} },
+                { type: 'turn.ended', data: { outcome: turn } },
+                { type: 'review.group.ended', data: { name: 'group-1', outcome: group } },
+            ])
+        }).pipe(
+            Effect.provide(Layer.merge(sandbox, makeRunStateFake())),
+            Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+        )
     })
 
     it.effect('gives each round read-only mounts of the head and its input', (context) => {
