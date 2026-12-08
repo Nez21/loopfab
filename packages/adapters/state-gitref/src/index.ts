@@ -291,6 +291,7 @@ export const makeGitRunState = (repository: string, stage: string): Layer.Layer<
     const namespace = runReferencePrefixes(stage)
 
     return Layer.succeed(RunState, {
+        namespace: stage,
         load: load(repository, namespace),
         save: save(repository, namespace),
         list: list(repository, namespace),

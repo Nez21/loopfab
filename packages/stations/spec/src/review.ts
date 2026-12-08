@@ -252,11 +252,21 @@ const readReport = (vm: Vm, hostPath: string, report: SpecReviewAssignment['repo
     )
 }
 
-export const runReview = (...args: Parameters<typeof reviewAssignment>) => {
+export const runReview = (shouldRetry: boolean, ...args: Parameters<typeof reviewAssignment>) => {
     const name = args[4].id
 
+    const attempt = reviewAssignment(...args)
+
     return reportOperation(
-        reviewAssignment(...args),
+        attempt.pipe(
+            Effect.flatMap((result) =>
+                shouldRetry &&
+                (result._tag === 'agent-error' ||
+                    (result._tag === 'reviewed' && result.review.result._tag === 'incomplete'))
+                    ? attempt
+                    : Effect.succeed(result),
+            ),
+        ),
         { type: 'review.group.started', data: { name } },
         (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
         (result) => ({ outcome: result._tag === 'reviewed' ? result.review.result._tag : result._tag }),

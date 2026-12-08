@@ -41,6 +41,7 @@ export const isRunFilePath = (path: string): boolean =>
 export class RunState extends Context.Service<
     RunState,
     {
+        readonly namespace?: string
         readonly load: (id: string) => Effect.Effect<Option.Option<StoredRun>, RunStateError>
         readonly save: (
             id: string,

@@ -45,7 +45,7 @@ export const exitCode = (result: RunResult | SpecResult): number => {
 export const failureDetails = (stage: string, failure: StageFailure): string[] => [
     `${stage} failed during ${failure.phase} (${failure.operation})`,
     ...(failure.exitCode === undefined ? [] : [`exit code: ${failure.exitCode}`]),
-    ...(failure.detail === undefined ? [] : [failure.detail]),
+    ...(failure.detail === undefined ? [] : [labelLines(failure.detail, stage)]),
 ]
 
 export const summary = (result: RunResult): string => {
@@ -145,20 +145,28 @@ export const findingLines = (run: Parameters<typeof blockingFindings>[0]): strin
     ]
 }
 
-export const planningLines = (planning: SpecOutcome['planning']): string[] =>
+export const labelLines = (text: string, source: string): string =>
+    text
+        .split('\n')
+        .map((line) => `[${source}] ${line}`)
+        .join('\n')
+
+export const planningLines = (planning: SpecOutcome['planning'], source: string): string[] =>
     planning === undefined
         ? []
         : [
               `planning phase: ${planning.phase}`,
-              ...(planning.brief === undefined ? [] : [`planning brief:\n${planning.brief}`]),
+              ...(planning.brief === undefined ? [] : [`planning brief:\n${labelLines(planning.brief, source)}`]),
           ]
 
-export const questionLines = (questions: readonly SpecQuestion[]): string[] =>
-    questions.flatMap((question, index) => [
-        `${index + 1}. ${question.question}`,
-        ...(question.context === undefined ? [] : [`   context: ${question.context}`]),
-        ...(question.options === undefined ? [] : [`   options: ${question.options.join(' | ')}`]),
-    ])
+export const questionLines = (questions: readonly SpecQuestion[], source: string): string[] =>
+    questions.flatMap((question, index) =>
+        [
+            `${index + 1}. ${question.question}`,
+            ...(question.context === undefined ? [] : [`   context: ${question.context}`]),
+            ...(question.options === undefined ? [] : [`   options: ${question.options.join(' | ')}`]),
+        ].map((line) => labelLines(line, source)),
+    )
 
 export const problemLines = (problems: readonly SpecProblem[]): string[] =>
     problems.map(({ path, message }) => `- ${path === undefined ? '' : `${path}: `}${message}`)

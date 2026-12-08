@@ -385,18 +385,10 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     return { _tag: 'review-failed', reason: 'missing-prompt' } as const
                 }
 
-                const turn = runReview(input, directory, view, tree, { ...reviewer, prompt }, prior, {
+                const reviewed = yield* runReview(true, input, directory, view, tree, { ...reviewer, prompt }, prior, {
                     host: target,
                     guest: REVIEW_INPUT,
                 })
-                let reviewed = yield* turn
-
-                if (
-                    reviewed._tag === 'agent-error' ||
-                    (reviewed._tag === 'reviewed' && reviewed.review.result._tag === 'incomplete')
-                ) {
-                    reviewed = yield* turn
-                }
 
                 if (reviewed._tag === 'agent-error') {
                     progress = {

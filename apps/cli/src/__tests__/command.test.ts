@@ -135,15 +135,15 @@ describe('loopfab spec', () => {
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 4 })
             expect(inputs[0]).not.toHaveProperty('finalReview')
 
-            const resume = `paused: rerun \`loopfab spec ${request.issue} --review\` to continue`
+            const resume = expect.stringMatching(/paused: rerun .*'--review'.* to continue/)
             expect(yield* run([...args, '--review'])).toMatchObject({ _tag: 'RunEnded', code: 3 })
             expect(inputs[1]?.finalReview).toBe(true)
-            expect(output).toContain(resume)
+            expect(output).toEqual(expect.arrayContaining([resume]))
 
             output.length = 0
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 3 })
             expect(inputs[2]).not.toHaveProperty('finalReview')
-            expect(output).toContain(resume)
+            expect(output).toEqual(expect.arrayContaining([resume]))
 
             output.length = 0
             const reference = 'refs/loopfab/runs/spec/fix-widget'
@@ -162,8 +162,12 @@ describe('loopfab spec', () => {
 
             expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 5 })
             expect(inputs[3]).not.toHaveProperty('finalReview')
-            expect(output).toContain(
-                `answer: write the answers to a file and run \`loopfab spec ${request.issue} --review --answers <file>\``,
+            expect(output).toEqual(
+                expect.arrayContaining([
+                    expect.stringMatching(
+                        /answer: write the answers to a file and run .*'--review' '--answers' '<file>'/,
+                    ),
+                ]),
             )
         }),
     )

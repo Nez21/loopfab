@@ -1,5 +1,5 @@
 import { expect, it } from '@effect/vitest'
-import { EventReporter, RunNamespace, RunState } from '@loopfab/contracts'
+import { EventReporter, RunState } from '@loopfab/contracts'
 import type { RunEvent } from '@loopfab/contracts'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Option } from 'effect'
@@ -30,8 +30,11 @@ it.effect('reports the committed revision and checkpoint only after a successful
             },
         ])
     }).pipe(
+        Effect.provideServiceEffect(
+            RunState,
+            Effect.map(RunState, (runs) => ({ ...runs, namespace: 'feature-build-1' })),
+        ),
         Effect.provide(makeRunStateFake()),
-        Effect.provideService(RunNamespace, Option.some('feature-build-1')),
         Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
     )
 })

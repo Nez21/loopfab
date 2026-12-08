@@ -1,6 +1,8 @@
 import { expect, it } from '@effect/vitest'
-import { EventReporter } from '@loopfab/contracts'
+import { runBuild } from '@loopfab/build'
+import { EventReporter, Quota } from '@loopfab/contracts'
 import type { EventSource, RunEvent } from '@loopfab/contracts'
+import { makeAgentFake } from '@loopfab/contracts/testing'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Effect, Option } from 'effect'
 
@@ -93,10 +95,10 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
             source: { workItem: 'fix-widget', stage: 'spec', step: 'spec' },
             event: {
                 type: 'question.asked',
-                data: {
+                data: expect.objectContaining({
                     questions: [{ ...question, number: 1 }],
-                    rerun: 'loopfab run feature issues/fix-widget.md --answers <file>',
-                },
+                    rerunArgs: expect.arrayContaining(['--check', 'node --test', '--answers', '<file>', request.issue]),
+                }),
             },
         })
         const milestones = events.filter(({ event }) => event.type === 'stage.started' || event.type === 'stage.ended')
@@ -106,9 +108,55 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                 [stage, 'stage.ended'],
             ]),
         )
-        expect(
-            events.filter(({ event }) => event.type === 'run.state.saved').map(({ event }) => event.data),
-        ).toContainEqual(expect.objectContaining({ ref: 'refs/loopfab/runs/workflow/fix-widget', status: 'paused' }))
+        expect(events.filter(({ event }) => event.type === 'run.state.saved')).toContainEqual({
+            source: { workItem: 'fix-widget', stage: 'workflow', step: 'spec' },
+            event: {
+                type: 'run.state.saved',
+                data: expect.objectContaining({ ref: 'refs/loopfab/runs/workflow/fix-widget', status: 'paused' }),
+            },
+        })
+        expect(events).toContainEqual({
+            source: { workItem: 'fix-widget', stage: 'workflow', step: 'archive' },
+            event: { type: 'run.state.saved', data: expect.objectContaining({ status: 'finished' }) },
+        })
         expect(received).toEqual([Option.none(), Option.some('left')])
     }).pipe(Effect.provide(sandbox)),
+)
+
+it.effect('reports the real step record saved by the build station', (context) =>
+    Effect.gen(function* () {
+        const { request, git } = repositoryFixture(context)
+        const saves: { source: EventSource; event: RunEvent }[] = []
+        const result = yield* runWorkflow<never>(
+            { ...request, workflow: 'fix', answers: Option.none() },
+            {
+                spec: () => Effect.die('unexpected spec'),
+                review: () => Effect.die('unexpected review'),
+                archive: () => Effect.die('unexpected archive'),
+                build: (input) =>
+                    runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) }),
+            },
+            Option.none(),
+        ).pipe(
+            Effect.provide(makeSandboxFake({ scripts: [{ argv: ['git'], reply: {} }] }).layer),
+            Effect.provideService(EventReporter, (source, event) =>
+                Effect.sync(() => {
+                    if (event.type !== 'run.state.saved' || source.stage !== 'build') {
+                        return
+                    }
+
+                    expect(git('rev-parse', event.data.ref)).toBe(event.data.revision)
+                    saves.push({ source, event })
+                }),
+            ),
+        )
+        expect(result.result._tag).toBe('paused')
+        expect(saves).toContainEqual({
+            source: { stage: 'build', step: 'build', workItem: 'fix-widget' },
+            event: {
+                type: 'run.state.saved',
+                data: expect.objectContaining({ ref: 'refs/loopfab/runs/fix-build-1/fix-widget', status: 'paused' }),
+            },
+        })
+    }),
 )

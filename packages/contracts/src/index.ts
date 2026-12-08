@@ -22,5 +22,5 @@ export type {
     SpecReviewAssignment,
     SpecReviewStage,
 } from './spec.ts'
-export { EventReporter, RunNamespace, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
+export { EventReporter, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
 export type { EventSource, RunEvent } from './events.ts'

@@ -10,7 +10,7 @@ loopfab review fix-widget --preview --json
 loopfab run fix issues/fix-widget.md --json
 ```
 
-With `--json`, stdout carries one UTF-8 JSON object per line. Summaries and interactive prompts go to stderr. With stdout piped, answer an interview by saving your replies to a file and rerunning with `--answers <file>`. The `question.asked` event includes the questions and the rerun command.
+With `--json`, stdout carries one UTF-8 JSON object per line. Summaries and interactive prompts go to stderr. With stdout piped, answer an interview by saving your replies to a file and rerunning with `--answers <file>`. The `question.asked` event includes the questions, a shell-quoted rerun command in `rerun`, and its argument vector in `rerunArgs`. Replace the `<file>` argument with the answers file path.
 
 ## Version 1
 
@@ -37,7 +37,7 @@ Every event has `version`, `type`, `timestamp` (UTC), `sequence` (increasing wit
 | `agent.command.started`, `agent.command.ended`                               | `itemId` and `command`, with `output` and `exitCode` on end when available. Match a command's events by turn and item ID. |
 | `stage.started`, `stage.ended`, `turn.started`, `turn.ended`                 | `outcome` on end, with `reason` and `exitCode` when available                                                             |
 | `check.started`, `check.ended`, `review.group.started`, `review.group.ended` | `name` and, on end, `outcome` and any available `exitCode`                                                                |
-| `question.asked`                                                             | `questions` with `number`, `question`, and any `context` or `options`, plus `rerun`                                       |
+| `question.asked`                                                             | `questions` with `number`, `question`, and any `context` or `options`, plus `rerun` and `rerunArgs`                       |
 | `run.state.saved`                                                            | `ref`, `revision`, `status`, and `checkpointRef` and `checkpointCommit` when retained                                     |
 | `published`                                                                  | `branch` and `commit`                                                                                                     |
 | `command.ended`                                                              | `outcome` and `exitCode`, with `preview` for review previews                                                              |
@@ -62,5 +62,9 @@ while IFS= read -r event; do
     fi
 done
 ```
+
+If `GITHUB_ACTIONS=true`, human mode temporarily disables workflow commands while Loopfab writes output.
+
+A slow output reader can cause transcript events to be dropped. Loopfab reports the count on stderr. Output that remains blocked during shutdown is dropped after five seconds.
 
 Both modes redact Loopfab-managed secret values. Agent messages and command output can still contain repository files, paths, or secrets read from the repository. Use these commands only with repositories whose contents you can expose in CI logs.

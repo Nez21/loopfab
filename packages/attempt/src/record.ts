@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { RunNamespace, RunState, reportSaved } from '@loopfab/contracts'
+import { RunState, reportSaved } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
@@ -166,12 +166,6 @@ export const makeRecordSaver = (id: string, revision: Option.Option<string>, sta
             ),
         )
         current = Option.some(saved)
-        yield* reportSaved(
-            Option.getOrElse(yield* RunNamespace, () => stage),
-            id,
-            saved,
-            status,
-            checkpoint,
-        )
+        yield* reportSaved(state.namespace ?? stage, id, saved, status, checkpoint)
     })
 }

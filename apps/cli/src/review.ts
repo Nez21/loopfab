@@ -155,7 +155,6 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
             ...agentAccess(request, settings.agent, access),
         }),
         { workItem: request.id, stage: 'review', step: 'review' },
-        undefined,
         (outcome) => outcome._tag,
     ).pipe(
         Effect.catchTag('ReviewRefused', (refused) => refuse(refused.reason)),

@@ -16,13 +16,19 @@ const sandbox = makeSandboxFake({ scripts: [{ argv: ['git'], reply: {} }] }).lay
 
 it.effect('emits a structured preview on JSON stdout and a human summary on stderr', (context) =>
     Effect.gen(function* () {
-        const { repository, request, base, git } = repositoryFixture(context)
+        const { repository, request, git } = repositoryFixture(context)
+        write(repository, '.loopfab/config.yaml', "version: 1\nreview:\n  exclude: ['src/generated/**']\n")
+        write(repository, '.loopfab/review/rules/errors.md', "---\npaths: ['src/**']\n---\nErrors carry context.\n")
+        git('add', '.loopfab')
+        git('commit', '-m', 'review config')
+        const reviewBase = git('rev-parse', 'HEAD')
         yield* runIssue(request, (input) =>
             runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) }),
         )
         git('switch', '-c', 'loopfab/build/fix-widget')
         write(repository, 'src/app.ts', 'one\n')
-        git('add', 'src/app.ts')
+        write(repository, 'src/generated/api.ts', 'generated\n')
+        git('add', 'src')
         git('commit', '-m', 'build')
         const head = git('rev-parse', 'HEAD')
         git('switch', '-')
@@ -43,7 +49,16 @@ it.effect('emits a structured preview on JSON stdout and a human summary on stde
             data: {
                 outcome: 'preview',
                 exitCode: 0,
-                preview: { base, head, files: [{ file: { path: 'src/app.ts' } }] },
+                preview: {
+                    base: reviewBase,
+                    head,
+                    rules: ['errors'],
+                    files: [
+                        { _tag: 'reviewed', file: { path: 'src/app.ts' }, rules: ['errors'] },
+                        { _tag: 'skipped', file: { path: 'src/generated/api.ts' }, reason: 'excluded' },
+                    ],
+                    groups: [{ files: ['src/app.ts'], lines: 1, rules: ['errors'] }],
+                },
             },
         })
     }).pipe(Effect.provide(sandbox)),

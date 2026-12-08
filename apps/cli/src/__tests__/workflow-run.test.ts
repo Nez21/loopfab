@@ -2,7 +2,8 @@ import { describe, expect, it } from '@effect/vitest'
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure } from '@loopfab/build'
 import type { BuildInput, BuildOutcome } from '@loopfab/build'
-import { RunState } from '@loopfab/contracts'
+import { EventReporter, RunState } from '@loopfab/contracts'
+import type { RunEvent } from '@loopfab/contracts'
 import { ReviewRefused } from '@loopfab/review'
 import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
@@ -518,9 +519,22 @@ describe('approval gates', () => {
                 commit: SPEC_COMMIT(1),
             })
             expect(record()).toMatchObject({ steps: [{ step: 'spec' }, { step: 'approve', stage: 'approval' }] })
-            expect(yield* runAll({ ...request, answers: Option.some('  \n') }, fake.stations, none)).toMatchObject({
-                _tag: 'awaiting-approval',
-            })
+            const events: RunEvent[] = []
+            expect(
+                yield* runAll({ ...request, answers: Option.some('  \n') }, fake.stations, none).pipe(
+                    Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+                ),
+            ).toMatchObject({ _tag: 'awaiting-approval' })
+            expect(events).toContainEqual(
+                expect.objectContaining({
+                    type: 'question.asked',
+                    data: expect.objectContaining({
+                        questions: [
+                            expect.objectContaining({ number: 1, question: expect.stringContaining('Approve') }),
+                        ],
+                    }),
+                }),
+            )
             expect(fake.buildInputs).toHaveLength(0)
 
             const result = yield* runAll({ ...request, answers: Option.some('YES\n') }, fake.stations, none)

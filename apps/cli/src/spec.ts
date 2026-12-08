@@ -13,6 +13,7 @@ import { runStage, reportQuestions } from './lifecycle.ts'
 import { output } from './output.ts'
 import { preflight } from './preflight.ts'
 import type { SpecRequest } from './request.ts'
+import { answerArgs, specArgs } from './rerun.ts'
 import { specSettings } from './settings.ts'
 import { STAGES } from './stage.ts'
 import { formatAnswers, planningLines, questionLines } from './summary.ts'
@@ -42,7 +43,6 @@ export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, 
             feedback: Option.none(),
         }),
         { workItem: prepared.workItem.id, stage: 'spec', step: 'spec' },
-        undefined,
         (outcome) => outcome._tag,
     ).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),
@@ -73,11 +73,10 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
         }
 
         const { questions } = result.outcome
-        const selection = ran.finalReview ? ' --review' : ''
         yield* reportQuestions(
             { workItem: ran.id, stage: 'spec', step: 'spec' },
             questions,
-            `loopfab spec ${request.issue}${selection} --answers <file>`,
+            answerArgs(specArgs(request, ran.finalReview)),
         )
 
         if (Option.isNone(ask)) {
@@ -85,7 +84,11 @@ export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
         }
 
         yield* Effect.forEach(
-            [`questions from run ${ran.id}:`, ...planningLines(result.outcome.planning), ...questionLines(questions)],
+            [
+                `questions from run ${ran.id}:`,
+                ...planningLines(result.outcome.planning, 'spec'),
+                ...questionLines(questions, 'spec'),
+            ],
             output.log,
             {
                 discard: true,

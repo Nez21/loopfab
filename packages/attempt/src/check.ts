@@ -41,28 +41,27 @@ export const runCheck = Effect.fnUntraced(function* (
     source: string,
     tree: string,
 ) {
-    const snapshot = yield* makeCommit('check', input, source, tree, 'Loopfab check snapshot')
-    const checkSource = join(directory, 'check.git')
-    yield* initBare(directory, checkSource, input.base)
-    yield* git('check', checkSource, 'seed-check-source', fetchArgs(source, `${snapshot}:${BASE_REF}`))
-    yield* git('check', checkSource, 'select-check-snapshot', ['symbolic-ref', 'HEAD', BASE_REF])
+    return yield* reportCheck(
+        check.label,
+        Effect.scoped(
+            Effect.gen(function* () {
+                const snapshot = yield* makeCommit('check', input, source, tree, 'Loopfab check snapshot')
+                const checkSource = join(directory, 'check.git')
+                yield* initBare(directory, checkSource, input.base)
+                yield* git('check', checkSource, 'seed-check-source', fetchArgs(source, `${snapshot}:${BASE_REF}`))
+                yield* git('check', checkSource, 'select-check-snapshot', ['symbolic-ref', 'HEAD', BASE_REF])
+                const sandbox = yield* Sandbox
+                const vm = yield* sandbox
+                    .create({
+                        label: check.label,
+                        image: check.image,
+                        mounts: [{ host: checkSource, guest: SOURCE }],
+                        ...check.resources,
+                    })
+                    .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
+                yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
 
-    return yield* Effect.scoped(
-        Effect.gen(function* () {
-            const sandbox = yield* Sandbox
-            const vm = yield* sandbox
-                .create({
-                    label: check.label,
-                    image: check.image,
-                    mounts: [{ host: checkSource, guest: SOURCE }],
-                    ...check.resources,
-                })
-                .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
-            yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
-
-            return yield* reportCheck(
-                check.label,
-                vm
+                return yield* vm
                     .exec({
                         cmd: 'sh',
                         args: ['-c', check.command],
@@ -77,10 +76,10 @@ export const runCheck = Effect.fnUntraced(function* (
                                 Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
                             RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-check')(failure)),
                         }),
-                    ),
-                randomUUID(),
-            )
-        }),
+                    )
+            }),
+        ),
+        randomUUID(),
     )
 })
 

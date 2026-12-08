@@ -30,7 +30,7 @@ interface ReviewPreview {
     readonly rules: readonly string[]
     readonly files: readonly {
         readonly _tag: 'reviewed' | 'skipped'
-        readonly file: { readonly path: string }
+        readonly file: { readonly path: string; readonly previousPath?: string }
         readonly rules?: readonly string[]
         readonly reason?: string
     }[]
@@ -54,6 +54,7 @@ type LifecycleEvent =
           readonly data: {
               readonly questions: readonly (Question & { readonly number: number })[]
               readonly rerun?: string
+              readonly rerunArgs?: readonly string[]
           }
       }
     | {
@@ -114,10 +115,6 @@ export const reportOperation = <A, E, R>(
             ),
         ),
     )
-
-export const RunNamespace = Context.Reference<Option.Option<string>>('@loopfab/contracts/RunNamespace', {
-    defaultValue: Option.none,
-})
 
 export const reportSaved = Effect.fnUntraced(function* (
     namespace: string,

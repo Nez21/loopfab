@@ -21,6 +21,7 @@ const repositoryFixture = (onTestFinished: (cleanup: () => void) => void) => {
     run(repository, 'init', '--quiet', '--initial-branch=main')
     run(repository, 'config', 'user.name', 'Ada')
     run(repository, 'config', 'user.email', 'ada@example.com')
+    run(repository, 'config', 'commit.gpgsign', 'false')
     writeFileSync(join(repository, 'a.txt'), 'a\n')
     run(repository, 'add', '.')
     run(repository, 'commit', '--quiet', '-m', 'base')

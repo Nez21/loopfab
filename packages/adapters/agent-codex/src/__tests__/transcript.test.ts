@@ -3,7 +3,8 @@ import { Agent } from '@loopfab/contracts'
 import type { TranscriptItem } from '@loopfab/contracts'
 import type { ExecEvent, Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Deferred, Effect, Exit, Fiber, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Logger, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 
 import { makeCodexAgent } from '../index.ts'
 
@@ -83,5 +84,57 @@ it.effect('delivers only supported transcript items before exit', () =>
         ])
         yield* Deferred.done(finish, Exit.void)
         yield* Fiber.join(turn)
+    }),
+)
+
+it.effect('keeps sink time out of the guest deadline and counts overflow', () =>
+    Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const consume = yield* Deferred.make<void>()
+        const finished = yield* Deferred.make<void>()
+        const warnings: unknown[] = []
+        const burst = Array.from({ length: 40 }, (_, id) =>
+            item('item.completed', { type: 'agent_message', id: String(id), text: 'working' }),
+        )
+        const agent = yield* setup(() =>
+            Effect.succeed({
+                events: Stream.make(stdout(burst[0]!)).pipe(
+                    Stream.concat(
+                        Stream.unwrap(
+                            Deferred.await(started).pipe(
+                                Effect.as(
+                                    Stream.make(stdout(burst.slice(1).join('')), completion, {
+                                        _tag: 'Exit',
+                                        code: 0,
+                                    } satisfies ExecEvent),
+                                ),
+                            ),
+                        ),
+                    ),
+                    Stream.ensuring(Deferred.done(finished, Exit.void)),
+                ),
+                write: () => Effect.void,
+                closeStdin: Effect.void,
+            }),
+        )
+        const turn = yield* agent
+            .run('fixture', () => Deferred.done(started, Exit.void).pipe(Effect.andThen(Deferred.await(consume))))
+            .pipe(
+                Effect.provide(
+                    Logger.layer([
+                        Logger.make(({ message }) => {
+                            warnings.push(message)
+                        }),
+                    ]),
+                ),
+                Effect.forkChild,
+            )
+
+        yield* Deferred.await(started)
+        yield* TestClock.adjust(200)
+        expect(yield* Deferred.isDone(finished)).toBe(true)
+        yield* Deferred.done(consume, Exit.void)
+        yield* Fiber.join(turn)
+        expect(warnings.flat()).toContain('Dropped 7 Codex transcript events')
     }),
 )

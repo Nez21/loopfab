@@ -10,9 +10,10 @@ import { Command } from 'effect/cli'
 
 import { askInTerminal } from './ask.ts'
 import { makeCli } from './command.ts'
-import { streamOutput } from './output.ts'
+import { processOutput } from './output.ts'
 
 const interactive = process.stdin.isTTY && process.stdout.isTTY
+const { write, teardown } = processOutput()
 
 makeCli(
     {
@@ -22,9 +23,9 @@ makeCli(
         archive: runArchive,
         ask: interactive ? Option.some(askInTerminal) : Option.none(),
     },
-    streamOutput(process.stdout, process.stderr),
+    write,
 ).pipe(
     Command.run({ version: '0.0.0' }),
     Effect.provide(Layer.mergeAll(NodeServices.layer, SandboxLive)),
-    NodeRuntime.runMain,
+    NodeRuntime.runMain({ teardown }),
 )

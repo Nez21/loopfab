@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
-import { RunState } from '@loopfab/contracts'
-import type { SpecReviewStage } from '@loopfab/contracts'
+import { EventReporter, RunState } from '@loopfab/contracts'
+import type { EventSource, RunEvent, SpecReviewStage } from '@loopfab/contracts'
 import { makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Option } from 'effect'
 
@@ -49,8 +49,26 @@ describe('full Goldfish review', () => {
     it.effect('keeps Comprehension draft-only, and shares only the selected same-candidate reports', (context) =>
         Effect.gen(function* () {
             const run = specFixture(context, [draft], { review: { full: stages, turns: pass } })
-            const outcome = yield* runSpec(full(run.input)).pipe(Effect.provide(run.layer))
+            const events: { source: EventSource; event: RunEvent }[] = []
+            const outcome = yield* runSpec(full(run.input)).pipe(
+                Effect.provide(run.layer),
+                Effect.provideService(EventReporter, (source, event) =>
+                    Effect.sync(() => void events.push({ source, event })),
+                ),
+            )
             expect(outcome._tag).toBe('published')
+            const starts = events.filter(({ event }) => event.type === 'turn.started')
+            const dispatch = [starts[1]?.source, starts[3]?.source]
+            expect(dispatch[0]).toMatchObject({ vm: expect.any(String), turn: expect.any(String) })
+            expect(dispatch[1]).toMatchObject({ vm: dispatch[0]?.vm, turn: expect.any(String) })
+            expect(dispatch[0]?.turn).not.toBe(dispatch[1]?.turn)
+
+            for (const source of dispatch) {
+                expect(
+                    events.filter(({ event, source: end }) => event.type === 'turn.ended' && end.turn === source?.turn),
+                ).toEqual([{ source, event: { type: 'turn.ended', data: { outcome: 'succeeded' } } }])
+            }
+
             expect(run.dispatchStages).toEqual([
                 'initial',
                 'comprehension',
@@ -112,8 +130,16 @@ describe('full Goldfish review', () => {
             const run = specFixture(context, [draft], {
                 review: { full: stages, turns: [assessment, clean, clean, ...pass] },
             })
-            const outcome = yield* runSpec(full(run.input)).pipe(Effect.provide(run.layer))
+            const events: RunEvent[] = []
+            const outcome = yield* runSpec(full(run.input)).pipe(
+                Effect.provide(run.layer),
+                Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+            )
             expect(outcome).toMatchObject({ _tag: 'review-failed', reason: 'incomplete-report' })
+            expect(events.filter(({ data }) => 'name' in data && data.name === 'comprehension')).toEqual([
+                { type: 'review.group.started', data: { name: 'comprehension' } },
+                { type: 'review.group.ended', data: { name: 'comprehension', outcome: 'incomplete' } },
+            ])
             expect(firstLines(run.reviewed)).toEqual(['Initial', 'Comprehend', 'Comprehend'])
             expect((yield* record).reviews[1]?.result._tag).toBe('incomplete')
             expect(run.git('branch', '--list', 'loopfab/spec/fixture')).toBe('')

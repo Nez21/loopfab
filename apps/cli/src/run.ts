@@ -29,7 +29,6 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
             revision: false,
         }),
         { workItem: prepared.workItem.id, stage: 'build', step: 'build' },
-        undefined,
         (outcome) => outcome._tag,
     ).pipe(
         Effect.map((outcome) => ({ _tag: 'finished', outcome }) as const),

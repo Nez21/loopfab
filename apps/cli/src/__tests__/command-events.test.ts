@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -72,7 +73,10 @@ describe('JSON command output', () => {
                 },
             )
 
-            const args = ['spec', request.issue, '--json', '--model', 'model-a', '--agent-image', IMAGE]
+            const issue = "issues/with space '$(exit 99)'/fix-widget.md"
+            rmSync(join(repository, request.issue))
+            write(repository, issue, 'Fix the widget.\n')
+            const args = ['spec', issue, '--json', '--model', 'model-a', '--agent-image', IMAGE]
             const run = (argv: string[]) =>
                 cli(argv).pipe(
                     Effect.updateService(Terminal.Terminal, (terminal) => ({
@@ -97,7 +101,21 @@ describe('JSON command output', () => {
                 expect(yield* run(args)).toMatchObject({ _tag: 'RunEnded', code: 5 })
                 const answers = temporaryDirectory(context)
                 write(answers, 'answers.txt', 'left')
-                expect(yield* run([...args, '--answers', join(answers, 'answers.txt')])).toMatchObject({
+                const asked = bytes.stdout
+                    .trimEnd()
+                    .split('\n')
+                    .map((line) => JSON.parse(line))
+                    .find(({ type }) => type === 'question.asked')
+                const resume: string[] = asked.data.rerunArgs
+                expect(
+                    yield* run([
+                        resume[1]!,
+                        '--json',
+                        ...resume
+                            .slice(2)
+                            .map((argument) => (argument === '<file>' ? join(answers, 'answers.txt') : argument)),
+                    ]),
+                ).toMatchObject({
                     _tag: 'RunEnded',
                     code: 4,
                 })
@@ -118,12 +136,16 @@ describe('JSON command output', () => {
                     type: 'question.asked',
                     stage: 'spec',
                     step: 'spec',
-                    data: {
+                    data: expect.objectContaining({
                         questions: [{ ...question, number: 1 }],
-                        rerun: 'loopfab spec issues/fix-widget.md --answers <file>',
-                    },
+                        rerunArgs: expect.arrayContaining(['loopfab', 'spec', '--answers', '<file>', issue]),
+                    }),
                 }),
             )
+            const { rerun, rerunArgs } = events.find(({ type }) => type === 'question.asked').data
+            const shell = spawnSync('sh', ['-c', `loopfab() { printf '%s\\n' "$@"; }; ${rerun}`], { encoding: 'utf8' })
+            expect(shell.status).toBe(0)
+            expect(shell.stdout.trimEnd().split('\n')).toEqual(rerunArgs.slice(1))
             expect(events.at(-1)).toMatchObject({ type: 'command.ended', data: { exitCode: 4, outcome: 'no-changes' } })
         }),
     )

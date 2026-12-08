@@ -199,10 +199,10 @@ describe('showStatus', () => {
                 'checkpoint: none',
                 'outcome: questions: 1 pending',
                 'planning phase: alignment',
-                'planning brief:\nKeep the existing widget API.',
+                'planning brief:\n[spec] Keep the existing widget API.',
                 'final review: not requested',
                 'pending questions:',
-                '1. Do you agree with the brief?',
+                '[spec] 1. Do you agree with the brief?',
                 'history: git log refs/loopfab/runs/spec/fix-widget',
             ])
         }),

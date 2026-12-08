@@ -68,12 +68,20 @@ it.effect('correlates parallel review groups with independent VM turns', (contex
         expect(run.reviewed).toHaveLength(7)
         const starts = events.filter(({ event }) => event.type === 'review.group.started')
         const ends = events.filter(({ event }) => event.type === 'review.group.ended')
+        expect(starts.map(({ event }) => event.data)).toEqual(
+            expect.arrayContaining(reviewers.map(({ id }) => ({ name: id }))),
+        )
         expect(starts).toHaveLength(reviewers.length)
+        expect(ends).toHaveLength(reviewers.length)
         expect(ends.map(({ event }) => event.data)).toEqual(
             expect.arrayContaining(reviewers.map(({ id }) => ({ name: id, outcome: 'complete' }))),
         )
         expect(events.indexOf(starts[1]!)).toBeLessThan(events.indexOf(ends[0]!))
         const turns = events.filter(({ event }) => event.type === 'turn.started')
+        const turnEnds = events.filter(({ event }) => event.type === 'turn.ended')
+        expect(turnEnds.map(({ source }) => source)).toEqual(expect.arrayContaining(turns.map(({ source }) => source)))
+        expect(turnEnds).toHaveLength(turns.length)
+        expect(turns.every(({ source }) => typeof source.vm === 'string' && typeof source.turn === 'string')).toBe(true)
         expect(new Set(turns.map(({ source }) => source.vm)).size).toBe(turns.length)
     }).pipe(Effect.provide(makeRunStateFake())),
 )
