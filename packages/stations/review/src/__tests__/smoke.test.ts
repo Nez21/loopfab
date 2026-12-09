@@ -5,7 +5,7 @@ import { SandboxLive, WORK } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
 import { Effect, Layer, Option } from 'effect'
 
-import { CONFORMANCE_FILE, FILTER_FILE, REPORT_FILE, runReview } from '../index.ts'
+import { AGGREGATE_FILE, CONFORMANCE_FILE, FILTER_FILE, REPORT_FILE, runReview } from '../index.ts'
 
 import { repositoryFixture } from './fixture.ts'
 
@@ -138,6 +138,68 @@ it.live.skipIf(!isEnabled)(
                     findings: [{ dimension: 'correctness', path: 'src/total.mjs', startLine: 4, endLine: 4 }],
                 },
             })
+        }).pipe(Effect.provide(Layer.merge(SandboxLive, makeRunStateFake()))),
+    180_000,
+)
+
+const MANY = Array.from({ length: 12 }, (_value, index) => `export const v${index} = ${index} * unit`)
+
+const MANY_REPORT = JSON.stringify({
+    findings: MANY.map((line, index) => ({
+        path: 'src/units.mjs',
+        code: line,
+        severity: index === 0 ? 'critical' : 'low',
+        category: 'bug',
+        message: `v${index} uses the global unit.`,
+    })),
+})
+
+const MANY_IDS = MANY.map((_line, index) => `c${index + 1}`)
+
+const CLUSTERS = JSON.stringify({
+    clusters: [
+        {
+            title: 'Global unit',
+            cause: 'Every value reads the global unit.',
+            fix: 'Pass the unit in.',
+            findings: MANY_IDS,
+        },
+    ],
+})
+
+const AGGREGATE_TURN = [
+    'if touch /work/written 2>/dev/null; then exit 3; fi',
+    `if grep -q '"id":"c12"' /tmp/loopfab-review-input/findings.json 2>/dev/null; then printf '%s' '${CLUSTERS}' > ${AGGREGATE_FILE}; elif [ -f /tmp/loopfab-review-input/findings.json ]; then printf '%s' '{"dropped":[]}' > ${FILTER_FILE}; else printf '%s' '${MANY_REPORT}' > ${REPORT_FILE}; fi`,
+].join('; ')
+
+it.live.skipIf(!isEnabled)(
+    'aggregates many findings into clusters in a real read-only microVM',
+    (context) =>
+        Effect.gen(function* () {
+            const image = process.env['LOOPFAB_REVIEW_SMOKE_IMAGE']
+
+            if (!image) {
+                throw new Error('Set LOOPFAB_REVIEW_SMOKE_IMAGE to a cached compatible image digest')
+            }
+
+            const fixture = repositoryFixture(context, {})
+            const head = fixture.commit({ 'src/units.mjs': MANY.join('\n') + '\n' })
+
+            const outcome = yield* runReview({
+                ...fixture.input(head),
+                id: 'smoke-many',
+                rounds: 1,
+                conformance: Option.none(),
+                agentVm: { label: 'review-agent', image },
+                bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, AGGREGATE_TURN)),
+            })
+
+            expect(outcome._tag).toBe('findings')
+            expect(outcome.findings).toHaveLength(12)
+            expect(outcome.aggregation?.status).toBe('complete')
+            expect(
+                outcome.clusters?.map((cluster) => [cluster.title, cluster.severity, cluster.findings.length]),
+            ).toEqual([['Global unit', 'critical', 12]])
         }).pipe(Effect.provide(Layer.merge(SandboxLive, makeRunStateFake()))),
     180_000,
 )

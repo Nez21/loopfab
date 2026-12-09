@@ -5,6 +5,17 @@ import type { RunState, SpecConformance } from '@loopfab/contracts'
 import { Effect, Option, Schema, Semaphore } from 'effect'
 
 import {
+    AGGREGATE_FILE,
+    AGGREGATE_THRESHOLD,
+    AggregateReport,
+    acceptClusters,
+    aggregatePrompt,
+    findingIds,
+    resolveClusters,
+    skippedAggregation,
+} from './aggregation.ts'
+import type { Aggregation, ResolvedCluster } from './aggregation.ts'
+import {
     CONFORMANCE_FILE,
     ConformanceReport,
     conformancePrompt,
@@ -50,6 +61,8 @@ export interface ReviewSummary {
     readonly unanchored: number
     readonly incompleteGroups: readonly number[]
     readonly conformance?: Conformance
+    readonly aggregation?: Aggregation
+    readonly clusters?: readonly ResolvedCluster[]
 }
 
 export type ReviewOutcome = ReviewSummary & { readonly _tag: 'clean' | 'findings' | 'incomplete' | 'quota' }
@@ -112,6 +125,13 @@ const summarize = (progress: Progress): ReviewSummary => {
             group.rounds.some((round) => round.status === 'incomplete') ? index + 1 : [],
         ),
         ...(progress.conformance !== undefined && { conformance: progress.conformance }),
+        ...(progress.aggregation !== undefined && {
+            aggregation: progress.aggregation,
+            clusters: resolveClusters(
+                progress.aggregation,
+                findingIds(sortFindings(kept), progress.conformance?.findings ?? []),
+            ),
+        }),
     }
 }
 
@@ -316,9 +336,73 @@ const reviewScope = Effect.fnUntraced(function* (
         return { _tag: 'quota', ...summarize(progress) } satisfies ReviewOutcome
     }
 
+    const aggregated = yield* aggregateFindings(input, directory, workspace, progress, conformance)
+
+    if (aggregated === 'quota') {
+        yield* journal('paused', progress)
+
+        return { _tag: 'quota', ...summarize(progress) } satisfies ReviewOutcome
+    }
+
+    progress = Option.match(aggregated, {
+        onNone: () => progress,
+        onSome: (aggregation) => ({ ...progress, aggregation }),
+    })
     yield* journal('finished', progress)
 
     return outcomeOf(progress)
+})
+
+const aggregateFindings = Effect.fnUntraced(function* (
+    input: ReviewInput,
+    directory: string,
+    workspace: string,
+    progress: Progress,
+    conformance: Option.Option<SpecConformance>,
+) {
+    const summary = summarize(progress)
+    const listed = findingIds(summary.findings, summary.conformance?.findings ?? [])
+
+    if (progress.aggregation !== undefined || listed.length <= AGGREGATE_THRESHOLD) {
+        return Option.none<Aggregation>()
+    }
+
+    const inputs = yield* prepareInput(
+        directory,
+        new Map([['findings.json', JSON.stringify(listed.map(({ id, finding }) => ({ id, ...finding.value })))]]),
+    )
+    const turn = yield* agentTurn(input, {
+        label: 'review-aggregate',
+        directory,
+        workspace,
+        inputs,
+        prompt: aggregatePrompt(Option.getOrUndefined(Option.map(conformance, ({ directory }) => directory))),
+        reportFile: AGGREGATE_FILE,
+        schema: AggregateReport,
+    })
+
+    switch (turn._tag) {
+        case 'quota': {
+            return 'quota' as const
+        }
+
+        case 'reported': {
+            return Option.some(
+                acceptClusters(
+                    listed.map(({ id }) => id),
+                    turn.value.clusters,
+                ),
+            )
+        }
+
+        case 'missing': {
+            return Option.some(skippedAggregation('report'))
+        }
+
+        case 'agent-error': {
+            return Option.some(skippedAggregation('agent'))
+        }
+    }
 })
 
 const conformanceOf = Effect.fnUntraced(function* (input: ReviewInput, plan: ReviewPlan) {

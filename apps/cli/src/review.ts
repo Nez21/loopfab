@@ -4,6 +4,7 @@ import type { RunState } from '@loopfab/contracts'
 import { DEFAULT_MAX_FILE_LINES, planReview } from '@loopfab/review'
 import type {
     Conformance,
+    ConformanceFinding,
     DroppedFinding,
     FileDecision,
     Finding,
@@ -11,6 +12,7 @@ import type {
     ReviewOutcome,
     ReviewPlan,
     ReviewRefused,
+    ResolvedCluster,
     ReviewRun,
     SelectionSettings,
 } from '@loopfab/review'
@@ -189,33 +191,46 @@ const reviewFindingLines = (findings: readonly Finding[], protect: Protect): str
         ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(protect(finding.suggestion))]),
     ])
 
+const conformanceFindingLines = (findings: readonly ConformanceFinding[], protect: Protect): string[] =>
+    findings.flatMap((finding) => [
+        `- [${finding.severity} ${finding.dimension}] ${protect(finding.requirement)}: ${protect(finding.message)}`,
+        ...(finding.path === undefined
+            ? []
+            : [
+                  `  at: ${protect(finding.path)}` +
+                      (finding.startLine === undefined || finding.endLine === undefined
+                          ? ''
+                          : `:${lineRange({ startLine: finding.startLine, endLine: finding.endLine })}`),
+              ]),
+        ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(protect(finding.suggestion))]),
+    ])
+
 const conformanceLines = (conformance: Conformance | undefined, protect: Protect): string[] =>
     conformance === undefined || conformance.findings.length === 0
         ? []
-        : [
-              'conformance:',
-              ...conformance.findings.flatMap((finding) => [
-                  `- [${finding.severity} ${finding.dimension}] ${protect(finding.requirement)}: ${protect(finding.message)}`,
-                  ...(finding.path === undefined
-                      ? []
-                      : [
-                            `  at: ${protect(finding.path)}` +
-                                (finding.startLine === undefined || finding.endLine === undefined
-                                    ? ''
-                                    : `:${lineRange({ startLine: finding.startLine, endLine: finding.endLine })}`),
-                        ]),
-                  ...(finding.suggestion === undefined
-                      ? []
-                      : ['  suggestion:', ...indented(protect(finding.suggestion))]),
-              ]),
-          ]
+        : ['conformance:', ...conformanceFindingLines(conformance.findings, protect)]
+
+const clusterLines = (cluster: ResolvedCluster, protect: Protect): string[] => [
+    `- [${cluster.severity}] ${protect(cluster.title)} (${cluster.findings.length + cluster.conformance.length} finding(s))`,
+    `  cause: ${protect(cluster.cause)}`,
+    `  fix: ${protect(cluster.fix)}`,
+    ...(cluster.specConflict ? ['  conflicts with the spec change'] : []),
+    ...[...reviewFindingLines(cluster.findings, protect), ...conformanceFindingLines(cluster.conformance, protect)].map(
+        (line) => `    ${line}`,
+    ),
+]
 
 const identity: Protect = (text) => text
 
-export const reviewResultLines = (outcome: ReviewOutcome, protect: Protect = identity): string[] => [
-    ...reviewFindingLines(outcome.findings, protect),
-    ...conformanceLines(outcome.conformance, protect),
-]
+export const reviewResultLines = (outcome: ReviewOutcome, protect: Protect = identity): string[] =>
+    outcome.clusters === undefined || outcome.clusters.length === 0
+        ? [...reviewFindingLines(outcome.findings, protect), ...conformanceLines(outcome.conformance, protect)]
+        : ['clusters:', ...outcome.clusters.flatMap((cluster) => clusterLines(cluster, protect))]
+
+const aggregationLines = (outcome: ReviewOutcome): string[] =>
+    outcome.aggregation?.status === 'skipped'
+        ? [`aggregation skipped (${outcome.aggregation.reason ?? 'unknown'}): findings are listed one by one`]
+        : []
 
 const findingCount = (outcome: ReviewOutcome) =>
     `${outcome.findings.length + (outcome.conformance?.findings.length ?? 0)} finding(s)`
@@ -269,6 +284,7 @@ export const reviewOutputLines = (id: string, outcome: ReviewOutcome, protect: P
         ? []
         : [`dropped ${outcome.conformance?.unanchored} conformance finding(s) whose code was not found`]),
     ...filterSummaryLines(outcome),
+    ...aggregationLines(outcome),
 ]
 
 export const reviewExitCode = (outcome: ReviewOutcome) => {
@@ -307,6 +323,11 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
                 `group ${index + 1}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
         ),
         ...(outcome.conformance === undefined ? [] : [`conformance: ${outcome.conformance.status}`]),
+        ...(outcome.aggregation === undefined
+            ? []
+            : [
+                  `aggregation: ${outcome.aggregation.status}${outcome.aggregation.reason === undefined ? '' : ` (${outcome.aggregation.reason})`}`,
+              ]),
         ...reviewResultLines(outcome),
         ...filterSummaryLines(outcome),
         ...droppedFindingLines(outcome.dropped),

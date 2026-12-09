@@ -93,3 +93,12 @@ For a workflow run, `loopfab status <id>` SHALL show a gate step with its decisi
 
 - **WHEN** the work item has a build and feedback rounds 1 and 2
 - **THEN** status shows the build, then `feedback build 1:` and `feedback build 2:` sections with their build details
+
+### Requirement: Show clusters of a review
+
+`loopfab status <id>` SHALL show a review's clusters, with their member findings, when the review has them.
+
+#### Scenario: Status of a clustered review
+
+- **WHEN** the user runs `loopfab status` for a finished review with clusters
+- **THEN** the output lists each cluster and its member findings

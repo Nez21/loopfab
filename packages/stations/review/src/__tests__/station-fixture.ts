@@ -68,6 +68,10 @@ const reportName = (vm: string) => {
         return 'loopfab-conformance.json'
     }
 
+    if (vm.startsWith('review-aggregate')) {
+        return 'loopfab-aggregate.json'
+    }
+
     return /^review-g\d+-filter-/.test(vm) ? 'loopfab-filter.json' : 'loopfab-review.json'
 }
 
@@ -79,6 +83,7 @@ export function stationFixture(
         readonly reply: (turn: Turn, index: number) => Reply
         readonly filter?: (turn: Turn, index: number) => Reply
         readonly conformance?: (turn: Turn, index: number) => Reply
+        readonly aggregate?: (turn: Turn, index: number) => Reply
         readonly unavailable?: boolean
     },
 ) {
@@ -86,6 +91,7 @@ export function stationFixture(
     const turns: Turn[] = []
     const filters: Turn[] = []
     const conformances: Turn[] = []
+    const aggregates: Turn[] = []
     const reports = new Map<string, string>()
     const fake = makeSandboxFake({ scripts: [{ argv: [], reply: {} }] })
     const withReport = (vm: Vm): Vm => ({
@@ -126,6 +132,10 @@ export function stationFixture(
 
         if (label === 'review-conformance') {
             return [conformances, options.conformance ?? conforms]
+        }
+
+        if (label === 'review-aggregate') {
+            return [aggregates, options.aggregate ?? (() => 'none')]
         }
 
         return [turns, options.reply]
@@ -175,5 +185,5 @@ export function stationFixture(
         ...overrides,
     })
 
-    return { ...fixture, turns, filters, conformances, sandbox, events: fake.events, reviewInput }
+    return { ...fixture, turns, filters, conformances, aggregates, sandbox, events: fake.events, reviewInput }
 }

@@ -819,6 +819,36 @@ const customWorkflow = (fixture: ReturnType<typeof workflowFixture>, yaml: strin
 }
 
 describe('review steps', () => {
+    it.effect('sends review clusters to the feedback build', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const clusteredFindings = {
+                ...reviewFindings,
+                aggregation: { status: 'complete', clusters: [] },
+                clusters: [
+                    {
+                        title: 'Off by one',
+                        cause: 'the loop bound is wrong',
+                        fix: 'use <',
+                        specConflict: false,
+                        severity: 'high',
+                        findings: [reviewFinding],
+                        conformance: [],
+                    },
+                ],
+            }
+            const fake = stations(specPublished(1), buildThenFix, {
+                review: (call) => (call === 1 ? clusteredFindings : reviewClean),
+            })
+
+            yield* runAll(request, fake.stations, none)
+
+            expect(fake.buildInputs[1]?.workItem.body).toContain(
+                'clusters:\n- [high] Off by one (1 finding(s))\n  cause: the loop bound is wrong\n  fix: use <\n    - [high bug] src/widget.ts:3: The total skips the last item.',
+            )
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('sends review findings to a feedback build on the current build', (context) =>
         Effect.gen(function* () {
             const { request, record } = workflowFixture(context)

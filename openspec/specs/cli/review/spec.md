@@ -72,3 +72,12 @@ Running `loopfab review <id>` again SHALL continue a review paused on quota, rev
 
 - **WHEN** the review of a built spec change reports an unimplemented requirement
 - **THEN** the output lists it under `conformance:` and the command exits 4
+
+### Requirement: Report clusters of findings
+
+When a review has clusters, `loopfab review` SHALL print each cluster with its severity, title, member count, cause, fix direction and spec-conflict flag, followed by its member findings. Without clusters it SHALL print the findings as before.
+
+#### Scenario: Clustered review output
+
+- **WHEN** a review ends with findings in two clusters
+- **THEN** the output shows both clusters, each followed by its member findings

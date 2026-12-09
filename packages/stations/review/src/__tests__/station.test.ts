@@ -713,3 +713,122 @@ it.effect('ends the review turn and its group when interrupted', (context) => {
         Effect.provideService(EventReporter, (source, event) => Effect.sync(() => void events.push({ source, event }))),
     )
 })
+
+const MANY = Array.from({ length: 12 }, (_value, index) => `const v${index} = ${index}`)
+
+const manyFindings = () =>
+    report(
+        ...MANY.map((line, index) =>
+            finding('src/many.ts', line, { severity: index === 5 ? 'critical' : 'low', message: `problem ${index}` }),
+        ),
+    )
+
+const allIds = MANY.map((_line, index) => `c${index + 1}`)
+
+const clustered = (): Reply => ({
+    report: {
+        clusters: [
+            { title: 'Shared cause', cause: 'one helper', fix: 'fix the helper', findings: allIds.slice(0, 8) },
+            { title: 'Rest', cause: 'other', fix: 'other fix', specConflict: true, findings: allIds.slice(8) },
+        ],
+    },
+})
+
+describe('review aggregation', () => {
+    it.effect('clusters many findings and keeps every finding', (context) => {
+        const { commit, reviewInput, sandbox, aggregates } = stationFixture(context, {
+            reply: manyFindings,
+            aggregate: clustered,
+        })
+        const head = commit({ 'src/many.ts': MANY.join('\n') + '\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(aggregates.map((turn) => turn.label)).toEqual(['review-aggregate'])
+            expect(aggregates[0]?.mounts.map((mount) => mount.guest)).toEqual(['/work', '/tmp/loopfab-review-input'])
+            expect(aggregates[0]?.prompt).toContain('loopfab-aggregate.json')
+            expect(JSON.parse(aggregates[0]?.inputs['findings.json'] ?? '[]')).toHaveLength(12)
+            expect(outcome._tag).toBe('findings')
+            expect(outcome.findings).toHaveLength(12)
+            expect(outcome.aggregation?.status).toBe('complete')
+            expect(
+                outcome.clusters?.map((cluster) => [cluster.title, cluster.severity, cluster.findings.length]),
+            ).toEqual([
+                ['Shared cause', 'critical', 8],
+                ['Rest', 'low', 4],
+            ])
+            expect(outcome.clusters?.[1]?.specConflict).toBe(true)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('runs no aggregation for ten findings or fewer', (context) => {
+        const { commit, reviewInput, sandbox, aggregates } = stationFixture(context, {
+            reply: () => report(...MANY.slice(0, 10).map((line) => finding('src/many.ts', line))),
+            aggregate: clustered,
+        })
+        const head = commit({ 'src/many.ts': MANY.join('\n') + '\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(aggregates).toHaveLength(0)
+            expect(outcome.aggregation).toBeUndefined()
+            expect(outcome.findings).toHaveLength(10)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect.each([
+        {
+            $name: 'a report that loses a finding',
+            reply: { report: { clusters: [{ title: 't', cause: 'c', fix: 'f', findings: ['c1'] }] } },
+            reason: 'invalid',
+        },
+        { $name: 'a malformed report', reply: { raw: '{"clusters":"no"}' }, reason: 'report' },
+        { $name: 'no report', reply: 'none', reason: 'report' },
+        { $name: 'a failed turn', reply: 'agent-error', reason: 'agent' },
+    ] as const)('keeps the plain findings after $$name', ({ reply, reason }, context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: manyFindings,
+            aggregate: () => reply,
+        })
+        const head = commit({ 'src/many.ts': MANY.join('\n') + '\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head))
+
+            expect(outcome._tag).toBe('findings')
+            expect(outcome.findings).toHaveLength(12)
+            expect(outcome.aggregation).toEqual({ status: 'skipped', reason, clusters: [] })
+            expect(outcome.clusters).toEqual([])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('pauses on quota and runs only the aggregation on resume, then reuses it', (context) => {
+        let isOut = true
+        const { commit, reviewInput, sandbox, turns, filters, aggregates } = stationFixture(context, {
+            reply: manyFindings,
+            aggregate: () => (isOut ? 'quota' : clustered()),
+        })
+        const head = commit({ 'src/many.ts': MANY.join('\n') + '\n' })
+
+        return Effect.gen(function* () {
+            const paused = yield* runReview(reviewInput(head))
+
+            expect(paused._tag).toBe('quota')
+            isOut = false
+
+            const resumed = yield* runReview(reviewInput(head))
+
+            expect(turns).toHaveLength(1)
+            expect(filters).toHaveLength(1)
+            expect(aggregates).toHaveLength(2)
+            expect(resumed.clusters).toHaveLength(2)
+
+            const finished = yield* runReview(reviewInput(head))
+
+            expect(aggregates).toHaveLength(2)
+            expect(finished.clusters).toHaveLength(2)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})

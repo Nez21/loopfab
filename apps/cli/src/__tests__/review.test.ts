@@ -396,6 +396,64 @@ describe('loopfab review', () => {
         }),
     )
 
+    it.effect('prints clusters with their findings and a skipped aggregation', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+            const first = reviewFinding('first problem')
+            const second = { ...reviewFinding('second problem'), severity: 'critical' as const }
+            const requirement = {
+                dimension: 'completeness' as const,
+                severity: 'high' as const,
+                requirement: 'Show the name',
+                message: 'The name is never shown.',
+            }
+            const outcome: ReviewOutcome = {
+                ...outcomeOf(input, 'findings', [first, second]),
+                conformance: { status: 'complete', findings: [requirement], unanchored: 0 },
+                aggregation: { status: 'complete', clusters: [] },
+                clusters: [
+                    {
+                        title: 'Shared helper',
+                        cause: 'one helper is wrong',
+                        fix: 'fix the helper',
+                        specConflict: true,
+                        severity: 'critical',
+                        findings: [first, second],
+                        conformance: [requirement],
+                    },
+                ],
+            }
+
+            expect(reviewOutputLines('a', outcome)).toEqual([
+                'review a: 3 finding(s), 2 group(s)',
+                '[a] clusters:',
+                '[a] - [critical] Shared helper (3 finding(s))',
+                '[a]   cause: one helper is wrong',
+                '[a]   fix: fix the helper',
+                '[a]   conflicts with the spec change',
+                '[a]     - [high bug] src/app.ts:4: first problem',
+                '[a]     - [critical bug] src/app.ts:4: second problem',
+                '[a]     - [high completeness] Show the name: The name is never shown.',
+            ])
+            expect(reviewStatusLines('a', { status: 'finished', outcome })).toContain('aggregation: complete')
+
+            const skipped: ReviewOutcome = {
+                ...outcomeOf(input, 'findings', [first]),
+                aggregation: { status: 'skipped', reason: 'invalid', clusters: [] },
+                clusters: [],
+            }
+
+            expect(reviewOutputLines('a', skipped)).toEqual([
+                'review a: 1 finding(s), 2 group(s)',
+                '[a] - [high bug] src/app.ts:4: first problem',
+                'aggregation skipped (invalid): findings are listed one by one',
+            ])
+            expect(reviewStatusLines('a', { status: 'finished', outcome: skipped })).toContain(
+                'aggregation: skipped (invalid)',
+            )
+        }),
+    )
+
     it.effect('prints how many findings were dropped as unanchored', () =>
         Effect.sync(() => {
             const input = { base: 'b', head: 'h' } as ReviewInput

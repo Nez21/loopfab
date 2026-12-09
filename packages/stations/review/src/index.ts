@@ -22,3 +22,5 @@ export { GROUP_CONCURRENCY, GROUPS_FILE, REPORT_FILE, loadReviewRun, runReview }
 export type { DroppedFinding, ReviewInput, ReviewOutcome, ReviewRun, ReviewSummary } from './station.ts'
 export { CONFORMANCE_FILE, DIMENSIONS } from './conformance.ts'
 export type { Conformance, ConformanceFinding } from './conformance.ts'
+export { AGGREGATE_FILE, AGGREGATE_THRESHOLD } from './aggregation.ts'
+export type { Aggregation, ResolvedCluster } from './aggregation.ts'
