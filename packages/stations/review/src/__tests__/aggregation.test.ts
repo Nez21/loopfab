@@ -60,4 +60,17 @@ describe('resolveClusters', () => {
         ])
         expect(resolved[0]?.findings.map(({ path }) => path)).toEqual(['c.ts', 'b.ts'])
     })
+
+    it('puts the larger cluster first among clusters of one severity', () => {
+        const listed = findingIds([finding('a.ts', 'high'), finding('b.ts', 'high'), finding('c.ts', 'high')], [])
+        const resolved = resolveClusters(
+            acceptClusters(
+                listed.map(({ id }) => id),
+                [cluster(['c1'], { title: 'alone' }), cluster(['c2', 'c3'], { title: 'shared' })],
+            ),
+            listed,
+        )
+
+        expect(resolved.map(({ title }) => title)).toEqual(['shared', 'alone'])
+    })
 })
