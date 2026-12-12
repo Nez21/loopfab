@@ -5,11 +5,21 @@ import { SandboxLive, WORK } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
 import { Effect, Layer, Option } from 'effect'
 
-import { AGGREGATE_FILE, CONFORMANCE_FILE, FILTER_FILE, REPORT_FILE, runReview } from '../index.ts'
+import {
+    AGGREGATE_FILE,
+    CONFORMANCE_FILE,
+    FILTER_FILE,
+    JUDGE_FILE,
+    LEAD_FILE,
+    REPORT_FILE,
+    runReview,
+} from '../index.ts'
 
 import { repositoryFixture } from './fixture.ts'
 
 const isEnabled = process.env['LOOPFAB_REVIEW_SMOKE'] === '1'
+
+const SOLO_PLUS = { mode: 'auto', sensitive: ['**'] } as const
 
 const shell = (vm: Vm, script: string) =>
     vm.exec({ cmd: 'sh', args: ['-c', script], cwd: WORK }).pipe(
@@ -115,6 +125,7 @@ it.live.skipIf(!isEnabled)(
                 ...fixture.input(head),
                 id: 'smoke',
                 rounds: 1,
+                effort: SOLO_PLUS,
                 conformance: Option.some({ directory: 'specs/total', prompt: 'Compare the code with specs/total' }),
                 agentVm: { label: 'review-agent', image },
                 bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, TURN)),
@@ -192,6 +203,7 @@ it.live.skipIf(!isEnabled)(
                 ...fixture.input(head),
                 id: 'smoke-many',
                 rounds: 1,
+                effort: SOLO_PLUS,
                 conformance: Option.none(),
                 agentVm: { label: 'review-agent', image },
                 bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, AGGREGATE_TURN)),
@@ -205,4 +217,91 @@ it.live.skipIf(!isEnabled)(
             ).toEqual([['Global unit', 'critical', 12]])
         }).pipe(Effect.provide(Layer.merge(SandboxLive, makeRunStateFake()))),
     180_000,
+)
+
+const TOTAL = [
+    'export const total = (items) => {',
+    '    if (!Array.isArray(items)) return 0',
+    '    let sum = 0',
+    '    for (let index = 1; index <= items.length; index++) {',
+    '        sum += items[index]',
+    '    }',
+    '    return sum',
+    '}',
+    '',
+].join('\n')
+
+const SHARDS = JSON.stringify({
+    shards: [
+        { files: ['src/total.mjs'], brief: 'Sums the items; check the loop bounds.' },
+        { files: ['lib/format.mjs'], brief: 'Formats the sum for display.' },
+    ],
+})
+
+const JUDGEMENT = JSON.stringify({
+    dropped: [
+        {
+            id: 'c2',
+            path: 'src/total.mjs',
+            code: 'if (!Array.isArray(items)) return 0',
+            reason: 'The function returns early when items is not an array.',
+        },
+    ],
+    clusters: [],
+    verdict: 'incorrect',
+    explanation: 'The loop skips the first item.',
+})
+
+const INPUT_DIR = '/tmp/loopfab-review-input'
+
+const LED_TURN = [
+    'if touch /work/written 2>/dev/null; then exit 3; fi',
+    `if grep -q '"changedLines"' ${INPUT_DIR}/files.json 2>/dev/null; then grep -q "^+.*format" ${INPUT_DIR}/diff.patch && printf '%s' '${SHARDS}' > ${LEAD_FILE}`,
+    `elif [ -f ${INPUT_DIR}/plan.json ]; then grep -q "loop bounds" ${INPUT_DIR}/plan.json && grep -q '"id":"c2"' ${INPUT_DIR}/findings.json && printf '%s' '${JUDGEMENT}' > ${JUDGE_FILE}`,
+    `elif grep -q "loop bounds" ${INPUT_DIR}/brief.md 2>/dev/null; then printf '%s' '${REPORT}' > ${REPORT_FILE}`,
+    `else printf '%s' '{"findings":[]}' > ${REPORT_FILE}; fi`,
+].join('; ')
+
+it.live.skipIf(!isEnabled)(
+    'leads, shards, runs the contracts lens and judges in real read-only microVMs',
+    (context) =>
+        Effect.gen(function* () {
+            const image = process.env['LOOPFAB_REVIEW_SMOKE_IMAGE']
+
+            if (!image) {
+                throw new Error('Set LOOPFAB_REVIEW_SMOKE_IMAGE to a cached compatible image digest')
+            }
+
+            const fixture = repositoryFixture(context, {})
+            const head = fixture.commit({
+                'src/total.mjs': TOTAL,
+                'lib/format.mjs': 'export const format = (sum) => `${sum}`\n',
+            })
+
+            const outcome = yield* runReview({
+                ...fixture.input(head),
+                id: 'smoke-led',
+                rounds: 1,
+                effort: { mode: 'led', sensitive: [] },
+                conformance: Option.none(),
+                agentVm: { label: 'review-agent', image },
+                bindAgent: (vm: Vm) => makeAgentFake(() => shell(vm, LED_TURN)),
+            })
+
+            expect(outcome).toMatchObject({
+                _tag: 'findings',
+                effort: 'led',
+                grouping: 'lead',
+                findings: [{ path: 'src/total.mjs', startLine: 4, endLine: 4 }],
+                dropped: [{ message: 'items may not be an array.', evidence: { startLine: 2, endLine: 2 } }],
+                rejectedDrops: 0,
+                judge: { status: 'complete', verdict: 'incorrect' },
+            })
+            expect(outcome.groups.map((group) => [group.files, group.lens, group.done])).toEqual([
+                [['src/total.mjs'], undefined, true],
+                [['lib/format.mjs'], undefined, true],
+                [['lib/format.mjs', 'src/total.mjs'], 'contracts', true],
+            ])
+        }).pipe(Effect.provide(Layer.merge(SandboxLive, makeRunStateFake()))),
+    240_000,
 )

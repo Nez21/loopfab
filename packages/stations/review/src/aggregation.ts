@@ -7,11 +7,11 @@ import { INPUT } from './turn.ts'
 
 export const AGGREGATE_FILE = '/tmp/loopfab-aggregate.json'
 export const AGGREGATE_THRESHOLD = 10
-const MAX_CLUSTERS = 50
+export const MAX_CLUSTERS = 50
 
-const FindingId = Schema.String.check(Schema.isPattern(/^[cs][1-9]\d*$/))
+export const FindingId = Schema.String.check(Schema.isPattern(/^[cs][1-9]\d*$/))
 
-const ReportedCluster = Schema.Struct({
+export const ReportedCluster = Schema.Struct({
     title: Text(300),
     cause: Text(4000),
     fix: Text(4000),

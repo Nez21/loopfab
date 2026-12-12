@@ -258,6 +258,24 @@ const aggregationLines = (outcome: ReviewOutcome): string[] =>
         ? [`aggregation skipped (${outcome.aggregation.reason ?? 'unknown'}): findings are listed one by one`]
         : []
 
+const judgeLines = (outcome: ReviewOutcome, protect: Protect): string[] => {
+    const { judge } = outcome
+
+    if (judge?.status === 'skipped') {
+        return [`judge skipped (${judge.reason ?? 'unknown'}): findings were not checked or clustered`]
+    }
+
+    return judge?.verdict === undefined
+        ? []
+        : [
+              `verdict: ${judge.verdict}`,
+              ...indented(protect(judge.explanation ?? '')).filter((line) => line.trim() !== ''),
+          ]
+}
+
+const groupName = (group: ReviewOutcome['groups'][number], index: number) =>
+    group.lens === undefined ? `group ${index + 1}` : `lens ${group.lens}`
+
 const findingCount = (outcome: ReviewOutcome) =>
     `${outcome.findings.length + (outcome.conformance?.findings.length ?? 0)} finding(s)`
 
@@ -314,6 +332,7 @@ export const reviewOutputLines = (id: string, outcome: ReviewOutcome, protect: P
         : [`dropped ${outcome.conformance?.unanchored} conformance finding(s) whose code was not found`]),
     ...filterSummaryLines(outcome),
     ...aggregationLines(outcome),
+    ...judgeLines(outcome, protect),
 ]
 
 export const reviewExitCode = (outcome: ReviewOutcome) => {
@@ -350,7 +369,7 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
         `outcome: ${run.status === 'running' ? 'in progress' : describeReview(outcome)}`,
         ...outcome.groups.map(
             (group, index) =>
-                `group ${index + 1}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
+                `${groupName(group, index)}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
         ),
         ...(outcome.conformance === undefined ? [] : [`conformance: ${outcome.conformance.status}`]),
         ...(outcome.aggregation === undefined
@@ -361,6 +380,7 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
         ...reviewResultLines(outcome),
         ...filterSummaryLines(outcome),
         ...droppedFindingLines(outcome.dropped),
+        ...judgeLines(outcome, identity),
         `history: git log ${runReferenceOf('review', id)}`,
     ]
 }

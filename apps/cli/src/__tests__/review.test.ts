@@ -532,6 +532,43 @@ describe('loopfab review', () => {
         }),
     )
 
+    it.effect('prints the verdict after the findings and names lens groups in the status', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+            const base = outcomeOf(input, 'findings', [reviewFinding('Missing guard.')])
+            const outcome: ReviewOutcome = {
+                ...base,
+                effort: 'led',
+                grouping: 'lead',
+                groups: [
+                    { files: ['src/app.ts'], rules: [], rounds: [], done: true, brief: 'brief' },
+                    { files: ['src/app.ts'], rules: [], rounds: [], done: true, lens: 'contracts' },
+                ],
+                judge: { status: 'complete', verdict: 'incorrect', explanation: 'The guard is missing.' },
+            }
+
+            expect(reviewOutputLines('a', outcome)).toEqual([
+                'review a: 1 finding(s), 2 group(s), effort led',
+                '[a] - [high bug] src/app.ts:4: Missing guard.',
+                'verdict: incorrect',
+                '    The guard is missing.',
+            ])
+
+            const status = reviewStatusLines('a', { status: 'finished', outcome })
+
+            expect(status).toContain('grouping: lead')
+            expect(status).toContain('lens contracts: done, 0 round(s), files: src/app.ts')
+            expect(status.slice(-3)).toEqual([
+                'verdict: incorrect',
+                '    The guard is missing.',
+                'history: git log refs/loopfab/runs/review/a',
+            ])
+            expect(reviewOutputLines('a', { ...outcome, judge: { status: 'skipped', reason: 'agent' } }).at(-1)).toBe(
+                'judge skipped (agent): findings were not checked or clustered',
+            )
+        }),
+    )
+
     it.effect('prints the filtered count and lists dropped findings in the status', () =>
         Effect.sync(() => {
             const input = { base: 'b', head: 'h' } as ReviewInput

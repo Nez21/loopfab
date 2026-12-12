@@ -6,6 +6,8 @@ import { Conformance } from './conformance.ts'
 import { EffortTier } from './effort.ts'
 import { Filter } from './filter.ts'
 import { Finding } from './finding.ts'
+import { Judge } from './judge.ts'
+import { LENSES, isLedTier } from './lead.ts'
 
 const PROGRESS = 'progress.json'
 
@@ -24,10 +26,12 @@ export const GroupProgress = Schema.Struct({
     rounds: Schema.Array(Round),
     done: Schema.Boolean,
     filter: Schema.optionalKey(Filter),
+    brief: Schema.optionalKey(Schema.String),
+    lens: Schema.optionalKey(Schema.Literals(LENSES)),
 })
 export type GroupProgress = typeof GroupProgress.Type
 
-export const Grouping = Schema.Literals(['none', 'fixed', 'model', 'fallback'])
+export const Grouping = Schema.Literals(['none', 'fixed', 'model', 'lead', 'fallback'])
 export type Grouping = typeof Grouping.Type
 
 export const Progress = Schema.Struct({
@@ -39,6 +43,7 @@ export const Progress = Schema.Struct({
     groups: Schema.Array(GroupProgress),
     conformance: Schema.optionalKey(Conformance),
     aggregation: Schema.optionalKey(Aggregation),
+    judge: Schema.optionalKey(Judge),
 })
 export type Progress = typeof Progress.Type
 
@@ -72,5 +77,5 @@ export const makeReviewJournal = (id: string, revision: Option.Option<string>) =
 
 export const groupFindings = (group: GroupProgress) => group.rounds.flatMap((round) => round.findings)
 
-export const isGroupFinished = (group: GroupProgress) =>
-    group.done && (group.filter !== undefined || groupFindings(group).length === 0)
+export const isGroupFinished = (group: GroupProgress, tier: EffortTier) =>
+    group.done && (isLedTier(tier) || group.filter !== undefined || groupFindings(group).length === 0)

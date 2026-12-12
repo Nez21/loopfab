@@ -23,6 +23,9 @@ export interface Turn {
     readonly inputs: Readonly<Record<string, string>>
 }
 
+const SOLO_PLUS = { mode: 'auto', sensitive: ['**'] } as const
+export const LED = { mode: 'led', sensitive: [] } as const
+
 const AGENT_VM: Omit<SandboxSpec, 'mounts'> = {
     label: 'agent',
     image: 'example.test/agent@sha256:' + 'a'.repeat(64),
@@ -60,8 +63,12 @@ const keepAll = (): Reply => ({ report: { dropped: [] } })
 const conforms = (): Reply => ({ report: { findings: [] } })
 
 const reportName = (vm: string) => {
-    if (vm.startsWith('review-grouping')) {
-        return 'loopfab-groups.json'
+    if (vm.startsWith('review-lead')) {
+        return 'loopfab-lead.json'
+    }
+
+    if (vm.startsWith('review-judge')) {
+        return 'loopfab-judge.json'
     }
 
     if (vm.startsWith('review-conformance')) {
@@ -84,6 +91,8 @@ export function stationFixture(
         readonly filter?: (turn: Turn, index: number) => Reply
         readonly conformance?: (turn: Turn, index: number) => Reply
         readonly aggregate?: (turn: Turn, index: number) => Reply
+        readonly lead?: (turn: Turn, index: number) => Reply
+        readonly judge?: (turn: Turn, index: number) => Reply
         readonly unavailable?: boolean
     },
 ) {
@@ -92,6 +101,8 @@ export function stationFixture(
     const filters: Turn[] = []
     const conformances: Turn[] = []
     const aggregates: Turn[] = []
+    const leads: Turn[] = []
+    const judges: Turn[] = []
     const reports = new Map<string, string>()
     const fake = makeSandboxFake({ scripts: [{ argv: [], reply: {} }] })
     const withReport = (vm: Vm): Vm => ({
@@ -138,6 +149,14 @@ export function stationFixture(
             return [aggregates, options.aggregate ?? (() => 'none')]
         }
 
+        if (label === 'review-lead') {
+            return [leads, options.lead ?? (() => 'none')]
+        }
+
+        if (label === 'review-judge') {
+            return [judges, options.judge ?? (() => 'none')]
+        }
+
         return [turns, options.reply]
     }
 
@@ -180,11 +199,22 @@ export function stationFixture(
         id: 'fix-widget',
         rounds: 1,
         conformance: Option.none(),
-        effort: { mode: 'led', sensitive: [] },
+        effort: SOLO_PLUS,
         agentVm: AGENT_VM,
         bindAgent,
         ...overrides,
     })
 
-    return { ...fixture, turns, filters, conformances, aggregates, sandbox, events: fake.events, reviewInput }
+    return {
+        ...fixture,
+        turns,
+        filters,
+        conformances,
+        aggregates,
+        leads,
+        judges,
+        sandbox,
+        events: fake.events,
+        reviewInput,
+    }
 }

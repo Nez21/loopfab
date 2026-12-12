@@ -23,21 +23,23 @@ import {
     locateConformance,
 } from './conformance.ts'
 import type { Conformance } from './conformance.ts'
-import { isSoloTier, roundsFor } from './effort.ts'
+import { roundsFor } from './effort.ts'
 import type { EffortTier } from './effort.ts'
 import { FILTER_FILE, FilterReport, SKIPPED_FILTER, acceptDrops } from './filter.ts'
 import type { Filter } from './filter.ts'
 import { Report, addedRanges, anchorQuote, checkCitation, isDuplicate, isOutOfScope, sortFindings } from './finding.ts'
 import type { Finding, LineRange, ReportedFinding } from './finding.ts'
-import { BUNDLE_MIN_FILES, acceptGroups, reviewedFiles } from './grouping.ts'
+import { groupOf, reviewedFiles } from './grouping.ts'
 import { groupFindings, isGroupFinished, loadReview, makeReviewJournal } from './journal.ts'
 import type { GroupProgress, Grouping, Progress, Round } from './journal.ts'
-import type { ReviewPlan, ReviewPlanInput, ReviewRule } from './model.ts'
+import { JUDGE_FILE, JudgeReport, acceptJudgement, judgePrompt, skippedJudge } from './judge.ts'
+import type { Judge } from './judge.ts'
+import { LEAD_FILE, LENSES, LeadReport, acceptShards, isLedTier, leadPrompt, lensFocus, shardLimits } from './lead.ts'
+import type { ReviewGroup, ReviewPlan, ReviewPlanInput, ReviewRule } from './model.ts'
 import { planReview } from './plan.ts'
 import { INPUT, agentTurn, prepareInput, prepareWorkspace } from './turn.ts'
 import type { TurnInput } from './turn.ts'
 
-export const GROUPS_FILE = '/tmp/loopfab-groups.json'
 export const REPORT_FILE = '/tmp/loopfab-review.json'
 export const GROUP_CONCURRENCY = 3
 
@@ -67,13 +69,10 @@ export interface ReviewSummary {
     readonly conformance?: Conformance
     readonly aggregation?: Aggregation
     readonly clusters?: readonly ResolvedCluster[]
+    readonly judge?: Judge
 }
 
 export type ReviewOutcome = ReviewSummary & { readonly _tag: 'clean' | 'findings' | 'incomplete' | 'quota' }
-
-const Groups = Schema.Struct({
-    groups: Schema.Array(Schema.Struct({ files: Schema.Array(Schema.String) })).check(Schema.isMaxLength(200)),
-})
 
 const droppedOf = (group: GroupProgress): DroppedFinding[] => {
     const findings = groupFindings(group)
@@ -120,8 +119,13 @@ const summarize = (progress: Progress): ReviewSummary => {
         grouping: progress.grouping ?? 'none',
         groups: progress.groups,
         findings: sortFindings(kept),
-        dropped: progress.groups.flatMap((group) => droppedOf(group)),
-        rejectedDrops: progress.groups.reduce((total, group) => total + (group.filter?.rejected ?? 0), 0),
+        dropped: progress.groups
+            .flatMap((group) => droppedOf(group))
+            .filter((finding, index, all) => !isDuplicate(finding, all.slice(0, index))),
+        rejectedDrops: progress.groups.reduce(
+            (total, group) => total + (group.filter?.rejected ?? 0),
+            progress.judge?.rejected ?? 0,
+        ),
         unanchored: progress.groups.reduce(
             (total, group) => total + group.rounds.reduce((sum, round) => sum + round.unanchored, 0),
             0,
@@ -141,6 +145,7 @@ const summarize = (progress: Progress): ReviewSummary => {
                 findingIds(sortFindings(kept), progress.conformance?.findings ?? []),
             ),
         }),
+        ...(progress.judge !== undefined && { judge: progress.judge }),
     }
 }
 
@@ -172,15 +177,6 @@ export const loadReviewRun = Effect.fnUntraced(function* (id: string) {
 
 const fileList = (files: readonly string[]) => files.map((path) => `- ${path}`).join('\n')
 
-const groupingPrompt = () =>
-    [
-        `You are planning a code review. The repository at the reviewed commit is mounted read-only at /work.`,
-        `${INPUT}/files.json lists the changed files to review with their changed line counts.`,
-        'Group files that should be reviewed together because they change together or depend on each other.',
-        'Each group has 1 to 10 files, and every listed file appears in exactly one group.',
-        `Write only {"groups": [{"files": ["path", ...]}]} to ${GROUPS_FILE}, then end your turn. Do not review the code.`,
-    ].join('\n')
-
 const reviewPrompt = (group: GroupProgress, hasConfirmed: boolean) =>
     [
         'You are reviewing code changes made by another agent.',
@@ -188,6 +184,12 @@ const reviewPrompt = (group: GroupProgress, hasConfirmed: boolean) =>
         fileList(group.files),
         '',
         `${INPUT}/diff.patch is the diff from the base commit.`,
+        ...(group.lens === undefined ? [] : [lensFocus[group.lens]]),
+        ...(group.brief === undefined
+            ? []
+            : [
+                  `${INPUT}/brief.md is the lead reviewer's brief for these files. Check the risks it names first, then review the rest.`,
+              ]),
         ...(group.rules.length === 0
             ? []
             : [`Apply the review rules in ${INPUT}/rules/ (${group.rules.map((rule) => `${rule}.md`).join(', ')}).`]),
@@ -296,12 +298,14 @@ const reviewScope = Effect.fnUntraced(function* (
 
     const directory = yield* scratchDirectory
     const workspace = yield* prepareWorkspace(input.repository, directory, plan.head)
+    const files = makeFileCache(input.repository, plan)
+    const tier = plan.effort.tier
     let progress = start
 
     if (reviewed.length === 0) {
         progress = { ...progress, grouping: 'none', groups: [] }
     } else if (progress.grouping === undefined) {
-        const grouped = yield* groupFilesOf(input, plan, directory, workspace)
+        const grouped = yield* planGroups(input, plan, directory, workspace, files)
 
         if (grouped === 'quota') {
             yield* journal('paused', progress)
@@ -309,16 +313,11 @@ const reviewScope = Effect.fnUntraced(function* (
             return { _tag: 'quota', ...summarize(progress) } satisfies ReviewOutcome
         }
 
-        progress = {
-            ...progress,
-            grouping: grouped.grouping,
-            groups: grouped.groups.map(({ files, rules }) => ({ files, rules, rounds: [], done: false })),
-        }
+        progress = { ...progress, ...grouped }
         yield* journal('running', progress)
     }
 
     const lock = yield* Semaphore.make(1)
-    const files = makeFileCache(input.repository, plan)
     const save = (change: (current: Progress) => Progress) =>
         lock.withPermit(
             Effect.suspend(() => {
@@ -329,25 +328,40 @@ const reviewScope = Effect.fnUntraced(function* (
         )
     const update = (index: number, group: GroupProgress) =>
         save((current) => ({ ...current, groups: current.groups.with(index, group) }))
-    const groups = Effect.forEach(
-        progress.groups
-            .entries()
-            .filter(([, group]) => !isGroupFinished(group))
-            .toArray(),
-        ([index, group]) => {
-            const name = `group-${index + 1}`
 
-            return withEventSource(
-                reportOperation(
-                    reviewGroup(input, plan, directory, workspace, files, index, group, update),
-                    { type: 'review.group.started', data: { name } },
-                    (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
-                    (outcome) => ({ outcome }),
-                ),
-                { group: name },
-            )
-        },
-        { concurrency: GROUP_CONCURRENCY },
+    const runGroups = (isLens: boolean) => {
+        const others = isLens
+            ? progress.groups.filter((group) => group.lens === undefined).flatMap((group) => groupFindings(group))
+            : []
+
+        return Effect.forEach(
+            progress.groups
+                .entries()
+                .filter(([, group]) => (group.lens !== undefined) === isLens && !isGroupFinished(group, tier))
+                .toArray(),
+            ([index, group]) => {
+                const name = group.lens === undefined ? `group-${index + 1}` : `lens-${group.lens}`
+
+                return withEventSource(
+                    reportOperation(
+                        reviewGroup(input, plan, directory, workspace, files, index, group, others, update),
+                        { type: 'review.group.started', data: { name } },
+                        (data) => ({ type: 'review.group.ended', data: { name, ...data } }),
+                        (outcome) => ({ outcome }),
+                    ),
+                    { group: name },
+                )
+            },
+            { concurrency: GROUP_CONCURRENCY },
+        )
+    }
+
+    const groups = runGroups(false).pipe(
+        Effect.flatMap((shards) =>
+            shards.includes('quota')
+                ? Effect.succeed(shards)
+                : runGroups(true).pipe(Effect.map((lenses) => [...shards, ...lenses])),
+        ),
     )
     const checked = needsConformance
         ? checkConformance(input, plan, directory, workspace, files, Option.getOrThrow(conformance)).pipe(
@@ -366,18 +380,17 @@ const reviewScope = Effect.fnUntraced(function* (
         return { _tag: 'quota', ...summarize(progress) } satisfies ReviewOutcome
     }
 
-    const aggregated = yield* aggregateFindings(input, directory, workspace, progress, conformance)
+    const concluded = isLedTier(tier)
+        ? yield* judgeFindings(input, plan, directory, workspace, files, progress, conformance)
+        : yield* aggregateFindings(input, directory, workspace, progress, conformance)
 
-    if (aggregated === 'quota') {
+    if (concluded === 'quota') {
         yield* journal('paused', progress)
 
         return { _tag: 'quota', ...summarize(progress) } satisfies ReviewOutcome
     }
 
-    progress = Option.match(aggregated, {
-        onNone: () => progress,
-        onSome: (aggregation) => ({ ...progress, aggregation }),
-    })
+    progress = concluded
     yield* journal('finished', progress)
 
     return outcomeOf(progress)
@@ -394,7 +407,7 @@ const aggregateFindings = Effect.fnUntraced(function* (
     const listed = findingIds(summary.findings, summary.conformance?.findings ?? [])
 
     if (progress.aggregation !== undefined || listed.length <= AGGREGATE_THRESHOLD) {
-        return Option.none<Aggregation>()
+        return progress
     }
 
     const inputs = yield* prepareInput(
@@ -417,22 +430,100 @@ const aggregateFindings = Effect.fnUntraced(function* (
         }
 
         case 'reported': {
-            return Option.some(
-                acceptClusters(
+            return {
+                ...progress,
+                aggregation: acceptClusters(
                     listed.map(({ id }) => id),
                     turn.value.clusters,
                 ),
-            )
+            }
         }
 
         case 'missing': {
-            return Option.some(skippedAggregation('report'))
+            return { ...progress, aggregation: skippedAggregation('report') }
         }
 
         case 'agent-error': {
-            return Option.some(skippedAggregation('agent'))
+            return { ...progress, aggregation: skippedAggregation('agent') }
         }
     }
+})
+
+const judgeFindings = Effect.fnUntraced(function* (
+    input: ReviewInput,
+    plan: ReviewPlan,
+    directory: string,
+    workspace: string,
+    files: FileCache,
+    progress: Progress,
+    conformance: Option.Option<SpecConformance>,
+) {
+    const summary = summarize(progress)
+    const listed = findingIds(summary.findings, summary.conformance?.findings ?? [])
+
+    if (progress.judge !== undefined || listed.length === 0) {
+        return progress
+    }
+
+    const inputs = yield* prepareInput(
+        directory,
+        new Map([
+            ['findings.json', JSON.stringify(listed.map(({ id, finding }) => ({ id, ...finding.value })))],
+            [
+                'diff.patch',
+                yield* files.diff(
+                    reviewedFiles(plan.files).map(({ file }) => file.path),
+                    10,
+                ),
+            ],
+            [
+                'plan.json',
+                JSON.stringify(progress.groups.map(({ files: paths, brief, lens }) => ({ files: paths, brief, lens }))),
+            ],
+        ]),
+    )
+    const turn = yield* agentTurn(input, {
+        label: 'review-judge',
+        directory,
+        workspace,
+        inputs,
+        prompt: judgePrompt(Option.getOrUndefined(Option.map(conformance, ({ directory: spec }) => spec))),
+        reportFile: JUDGE_FILE,
+        schema: JudgeReport,
+    })
+
+    if (turn._tag === 'quota') {
+        return 'quota' as const
+    }
+
+    if (turn._tag !== 'reported') {
+        return {
+            ...progress,
+            judge: skippedJudge(turn._tag === 'missing' ? 'report' : 'agent'),
+            groups: progress.groups.map((group) =>
+                groupFindings(group).length === 0 ? group : { ...group, filter: SKIPPED_FILTER },
+            ),
+        } satisfies Progress
+    }
+
+    const judged = yield* acceptJudgement(listed, turn.value, files.contentsOf)
+    const drops = judged.dropped.entries().toArray()
+
+    return {
+        ...progress,
+        judge: judged.judge,
+        groups: progress.groups.map((group) => {
+            const findings = groupFindings(group)
+            const dropped = findings.flatMap((finding, index) => {
+                const match = drops.find(([value]) => isDuplicate(finding, [value]))
+
+                return match === undefined ? [] : { ...match[1], index }
+            })
+
+            return findings.length === 0 ? group : { ...group, filter: { status: 'complete', dropped, rejected: 0 } }
+        }),
+        ...Option.match(judged.aggregation, { onNone: () => ({}), onSome: (aggregation) => ({ aggregation }) }),
+    } satisfies Progress
 })
 
 const checkConformance = Effect.fnUntraced(function* (
@@ -488,49 +579,73 @@ const checkConformance = Effect.fnUntraced(function* (
     }
 })
 
-const groupFilesOf = Effect.fnUntraced(function* (
+const pending = (group: ReviewGroup & { readonly brief?: string }): GroupProgress => ({
+    files: group.files,
+    rules: group.rules,
+    rounds: [],
+    done: false,
+    ...(group.brief !== undefined && { brief: group.brief }),
+})
+
+const planGroups = Effect.fnUntraced(function* (
     input: ReviewInput,
     plan: ReviewPlan,
     directory: string,
     workspace: string,
+    files: FileCache,
 ) {
-    const reviewed = reviewedFiles(plan.files)
+    const tier = plan.effort.tier
 
-    if (reviewed.length < BUNDLE_MIN_FILES || isSoloTier(plan.effort.tier)) {
-        return { grouping: 'fixed' as const, groups: plan.groups }
+    if (!isLedTier(tier)) {
+        return { grouping: 'fixed' as const, groups: plan.groups.map(pending) }
     }
 
+    const reviewed = reviewedFiles(plan.files)
     const inputs = yield* prepareInput(
         directory,
         new Map([
-            ['files.json', JSON.stringify(reviewed.map(({ file }) => ({ path: file.path, changedLines: file.lines })))],
+            [
+                'files.json',
+                JSON.stringify(
+                    reviewed.map(({ file }) => ({ path: file.path, status: file.status, changedLines: file.lines })),
+                ),
+            ],
+            [
+                'diff.patch',
+                yield* files.diff(
+                    reviewed.map(({ file }) => file.path),
+                    3,
+                ),
+            ],
         ]),
     )
     const turn = yield* agentTurn(input, {
-        label: 'review-grouping',
+        label: 'review-lead',
         directory,
         workspace,
         inputs,
-        prompt: groupingPrompt(),
-        reportFile: GROUPS_FILE,
-        schema: Groups,
+        prompt: leadPrompt(shardLimits(plan.files, tier)),
+        reportFile: LEAD_FILE,
+        schema: LeadReport,
     })
 
     if (turn._tag === 'quota') {
         return 'quota' as const
     }
 
-    const accepted =
-        turn._tag === 'reported'
-            ? acceptGroups(
-                  plan.files,
-                  turn.value.groups.map((group) => group.files),
-              )
-            : undefined
+    const shards = turn._tag === 'reported' ? acceptShards(plan.files, turn.value.shards, tier) : undefined
+    const groups = shards ?? plan.groups
+    const lenses = LENSES.filter((lens) =>
+        lens === 'tests' ? plan.effort.signals.includes('tests') : groups.length >= 2,
+    )
 
-    return accepted === undefined
-        ? { grouping: 'fallback' as const, groups: plan.groups }
-        : { grouping: 'model' as const, groups: accepted }
+    return {
+        grouping: shards === undefined ? ('fallback' as const) : ('lead' as const),
+        groups: [
+            ...groups.map((group) => pending(group)),
+            ...lenses.map((lens): GroupProgress => ({ ...pending({ ...groupOf(reviewed), rules: [] }), lens })),
+        ],
+    }
 })
 
 const makeFileCache = (repository: string, plan: ReviewPlan) => {
@@ -598,18 +713,21 @@ const reviewGroup = Effect.fnUntraced(function* (
     files: FileCache,
     index: number,
     initial: GroupProgress,
+    others: readonly Finding[],
     update: (index: number, group: GroupProgress) => Effect.Effect<void, StageFailure, RunState>,
 ) {
+    const tier = plan.effort.tier
     let group = initial
 
     while (!group.done) {
-        const confirmed = groupFindings(group)
+        const confirmed = [...others, ...groupFindings(group)]
         const rules = plan.rules.filter((rule) => group.rules.includes(rule.id))
         const inputs = yield* prepareInput(
             directory,
             new Map([
                 ['diff.patch', yield* files.diff(group.files, 10)],
                 ['confirmed.json', JSON.stringify(confirmed)],
+                ...(group.brief === undefined ? [] : [['brief.md', group.brief] as const]),
                 ...rules.map((rule) => [`rules/${rule.id}.md`, rule.text] as const),
             ]),
         )
@@ -643,17 +761,17 @@ const reviewGroup = Effect.fnUntraced(function* (
             done:
                 round.status === 'incomplete' ||
                 round.findings.length === 0 ||
-                rounds.length >= roundsFor(plan.effort.tier, input.rounds),
+                rounds.length >= (group.lens === undefined ? roundsFor(tier, input.rounds) : 1),
         }
         yield* update(index, group)
     }
 
-    if (!isGroupFinished(group) && plan.effort.tier === 'solo') {
+    if (tier === 'solo' && !isGroupFinished(group, tier)) {
         group = { ...group, filter: SKIPPED_FILTER }
         yield* update(index, group)
     }
 
-    if (!isGroupFinished(group)) {
+    if (!isGroupFinished(group, tier)) {
         const filter = yield* filterGroup(input, directory, workspace, files, index, group)
 
         if (filter === 'quota') {
