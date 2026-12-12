@@ -180,6 +180,7 @@ export function stationFixture(
         id: 'fix-widget',
         rounds: 1,
         conformance: Option.none(),
+        effort: { mode: 'led', sensitive: [] },
         agentVm: AGENT_VM,
         bindAgent,
         ...overrides,

@@ -137,6 +137,23 @@ review:
   # group early. Positive integer.
   # Flag --rounds. Default 2.
   rounds: 2
+
+  # How much review a change gets. `auto` sizes it from the reviewed files:
+  #   solo   up to 200 changed lines, 5 files and 1 area (first two directory
+  #          levels): one group, one round, no filter turn.
+  #   solo+  up to 800 lines and 20 files: one group, `rounds`, filter.
+  #   led    up to 4000 lines and 80 files: file groups, `rounds`, filter.
+  #   large  anything bigger: file groups, one round each.
+  # Changed existing tests, a spec change across 2+ areas, or a `sensitive`
+  # file raise solo to solo+ and solo+ to led. `solo` forces one group with one
+  # round; `led` reviews at least at the led tier.
+  # auto, solo or led. Flag --effort. Default auto.
+  effort: auto
+
+  # Path globs whose changes raise the review effort one tier.
+  # No flag. Default: none.
+  sensitive:
+    - "src/auth/**"
   # Review rules aren't configured here: each Markdown file under
   # .loopfab/review/rules/ is one rule. See review/rules/errors.md.
 

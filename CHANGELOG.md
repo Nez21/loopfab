@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `loopfab review` sizes the review to the change: small changes get one group and one round without a filter turn, large ones get file groups. Changed tests, a spec change across areas, or files matching `review.sensitive` raise the effort. `--effort` and `review.effort` force `solo` or at least `led`, and the preview and output name the tier.
 - `loopfab review` reports only problems the build introduced. Each finding shows its confidence when it is below high and the review rule it cites. Style and documentation findings that cite no rule are dropped and counted, and a finding quoted under the wrong file of its group is moved to the file that has the code.
 - `loopfab spec`, `build`, `review`, and `run` stream agent activity and lifecycle events as they happen. Use `--json` for JSON Lines, including committed run and checkpoint refs. Rerun instructions preserve the original arguments in a JSON vector and use POSIX shell quoting when the arguments can be shown exactly. Output follows stream backpressure, and closing the pipe interrupts the command and runs cleanup.
 - `loopfab build <issue.md> --check <command>` runs one Codex build turn in a microVM against any Responses API endpoint and publishes `loopfab/build/<id>` when the check passes in a fresh offline VM.

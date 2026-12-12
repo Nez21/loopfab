@@ -114,10 +114,26 @@ describe('loopfab review --preview', () => {
                 '  skip   .env: secret',
                 '  review src/app.ts: 2 changed line(s), rules: errors',
                 '  skip   src/generated/api.ts: excluded',
+                'effort: solo, 2 changed line(s), 1 file(s), 1 area(s), signals: none',
                 'groups: 1',
                 '  group 1: 1 file(s), 2 changed line(s), rules: errors',
                 '    src/app.ts',
             ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('previews a forced effort and the risk signals', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, {
+                '.loopfab/config.yaml': "version: 1\nreview:\n  sensitive: ['src/auth/**']\n",
+            })
+            publish({ 'src/auth/token.ts': 'one\n' })
+
+            const auto = yield* previewReview(repository, 'fix-widget')
+            const led = yield* previewReview(repository, 'fix-widget', Option.some('led'))
+
+            expect(auto).toContain('effort: solo+, 1 changed line(s), 1 file(s), 1 area(s), signals: sensitive')
+            expect(led).toContain('effort: led (forced), 1 changed line(s), 1 file(s), 1 area(s), signals: sensitive')
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -134,6 +150,7 @@ describe('loopfab review --preview', () => {
                 'files: 1 reviewed, 1 skipped',
                 '  skip   src/big.ts: too-large (3 changed line(s), limit 2)',
                 '  review src/one.ts: 1 changed line(s), rules: none',
+                'effort: solo, 1 changed line(s), 1 file(s), 1 area(s), signals: none',
                 'groups: 1',
                 '  group 1: 1 file(s), 1 changed line(s), rules: none',
                 '    src/one.ts',
@@ -240,6 +257,7 @@ const reviewRequest = (cwd: string, overrides: Partial<ReviewRequest> = {}): Rev
     dns: Option.none(),
     dnsAllowPrivate: false,
     rounds: Option.none(),
+    effort: Option.none(),
     ...overrides,
 })
 
@@ -299,6 +317,24 @@ describe('loopfab review', () => {
             yield* reviewWork(reviewRequest(repository, { rounds: Option.some(3) }), review)
 
             expect(inputs.map((input) => input.rounds)).toEqual([1, 3])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('takes the effort from the flag over the config', (context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, {
+                '.loopfab/config.yaml': "version: 1\nreview:\n  effort: solo\n  sensitive: ['src/auth/**']\n",
+            })
+            publish({ 'src/app.ts': 'one\n' })
+            const { inputs, review } = recordingReview((input) => Effect.succeed(outcomeOf(input, 'clean')))
+
+            yield* reviewWork(reviewRequest(repository), review)
+            yield* reviewWork(reviewRequest(repository, { effort: Option.some('led') }), review)
+
+            expect(inputs.map((input) => input.effort)).toEqual([
+                { mode: 'solo', sensitive: ['src/auth/**'] },
+                { mode: 'led', sensitive: ['src/auth/**'] },
+            ])
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -462,6 +498,16 @@ describe('loopfab review', () => {
             expect(reviewOutputLines('a', { ...outcomeOf(input, 'clean'), unanchored: 2 })).toEqual([
                 'review a: clean, 2 group(s)',
                 'dropped 2 finding(s) not anchored to a changed line',
+            ])
+        }),
+    )
+
+    it.effect('names the effort tier in the output', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+
+            expect(reviewOutputLines('a', { ...outcomeOf(input, 'clean'), effort: 'led' })).toEqual([
+                'review a: clean, 2 group(s), effort led',
             ])
         }),
     )
@@ -654,12 +700,13 @@ describe('loopfab status for reviews', () => {
             const shown = yield* showStatus(repository, Option.some('fix-widget'))
             const start = shown.indexOf('stage: review') - 1
 
-            expect(shown.slice(start, start + 9)).toEqual([
+            expect(shown.slice(start, start + 10)).toEqual([
                 'run: fix-widget',
                 'stage: review',
                 'status: paused',
                 `base: ${base}`,
                 `head: ${head}`,
+                'effort: solo',
                 'grouping: fixed',
                 'outcome: quota, 0 of 1 group(s) done',
                 'group 1: pending, 0 round(s), files: src/app.ts',

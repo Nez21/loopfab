@@ -127,4 +127,21 @@ describe('review scope and selection', () => {
             expect(refusal).toMatchObject({ _tag: 'ReviewRefused', reason: 'missing-branch is not a commit' })
         }),
     )
+
+    it.live('signals a spec change that spans areas', (context) =>
+        Effect.gen(function* () {
+            const { commit, input } = repositoryFixture(context)
+            const head = commit({
+                'src/a.ts': 'a\n',
+                'lib/b.ts': 'b\n',
+                'openspec/changes/fix-widget/proposal.md': 'why\n',
+            })
+
+            const spec = yield* planReview({ ...input(head), specDirectory: 'openspec/changes/fix-widget' })
+            const missing = yield* planReview({ ...input(head), specDirectory: 'openspec/changes/other' })
+
+            expect(spec).toMatchObject({ specChange: true, effort: { tier: 'led', signals: ['spec'] } })
+            expect(missing).toMatchObject({ specChange: false, effort: { tier: 'solo+', signals: [] } })
+        }),
+    )
 })

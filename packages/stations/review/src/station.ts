@@ -23,6 +23,8 @@ import {
     locateConformance,
 } from './conformance.ts'
 import type { Conformance } from './conformance.ts'
+import { isSoloTier, roundsFor } from './effort.ts'
+import type { EffortTier } from './effort.ts'
 import { FILTER_FILE, FilterReport, SKIPPED_FILTER, acceptDrops } from './filter.ts'
 import type { Filter } from './filter.ts'
 import { Report, addedRanges, anchorQuote, checkCitation, isDuplicate, isOutOfScope, sortFindings } from './finding.ts'
@@ -39,7 +41,7 @@ export const GROUPS_FILE = '/tmp/loopfab-groups.json'
 export const REPORT_FILE = '/tmp/loopfab-review.json'
 export const GROUP_CONCURRENCY = 3
 
-export interface ReviewInput extends ReviewPlanInput, TurnInput {
+export interface ReviewInput extends Omit<ReviewPlanInput, 'specDirectory'>, TurnInput {
     readonly id: string
     readonly rounds: number
     readonly conformance: Option.Option<SpecConformance>
@@ -53,6 +55,7 @@ export interface DroppedFinding extends Finding {
 export interface ReviewSummary {
     readonly base: string
     readonly head: string
+    readonly effort?: EffortTier
     readonly grouping: Grouping
     readonly groups: readonly GroupProgress[]
     readonly findings: readonly Finding[]
@@ -113,6 +116,7 @@ const summarize = (progress: Progress): ReviewSummary => {
     return {
         base: progress.base,
         head: progress.head,
+        ...(progress.effort !== undefined && { effort: progress.effort }),
         grouping: progress.grouping ?? 'none',
         groups: progress.groups,
         findings: sortFindings(kept),
@@ -245,11 +249,17 @@ export const runReview = Effect.fn('review.run')(function* (input: ReviewInput) 
         return yield* stageFailure('input', 'validate-rounds')
     }
 
-    const plan = yield* planReview(input)
+    const plan = yield* planReview({
+        ...input,
+        specDirectory: Option.getOrUndefined(Option.map(input.conformance, ({ directory }) => directory)),
+    })
     const recorded = yield* loadReview(input.id)
     const isSameScope = Option.exists(
         recorded,
-        ({ progress }) => progress.base === plan.base && progress.head === plan.head,
+        ({ progress }) =>
+            progress.base === plan.base &&
+            progress.head === plan.head &&
+            (progress.effort === undefined || progress.effort === plan.effort.tier),
     )
 
     if (isSameScope && Option.exists(recorded, ({ status }) => status === 'finished')) {
@@ -262,7 +272,7 @@ export const runReview = Effect.fn('review.run')(function* (input: ReviewInput) 
     )
     const start: Progress = isSameScope
         ? Option.getOrThrow(recorded).progress
-        : { version: 1, base: plan.base, head: plan.head, groups: [] }
+        : { version: 1, base: plan.base, head: plan.head, effort: plan.effort.tier, groups: [] }
 
     return yield* Effect.scoped(reviewScope(input, plan, start, journal))
 })
@@ -274,7 +284,7 @@ const reviewScope = Effect.fnUntraced(function* (
     journal: ReturnType<typeof makeReviewJournal>,
 ) {
     const reviewed = reviewedFiles(plan.files)
-    const conformance = yield* conformanceOf(input, plan)
+    const conformance = plan.specChange ? input.conformance : Option.none<SpecConformance>()
     const needsConformance = Option.isSome(conformance) && start.conformance === undefined
 
     if (!needsConformance && reviewed.length === 0) {
@@ -425,24 +435,6 @@ const aggregateFindings = Effect.fnUntraced(function* (
     }
 })
 
-const conformanceOf = Effect.fnUntraced(function* (input: ReviewInput, plan: ReviewPlan) {
-    if (Option.isNone(input.conformance)) {
-        return Option.none<SpecConformance>()
-    }
-
-    const listed = yield* git('check', input.repository, 'find-spec-change', [
-        '--literal-pathspecs',
-        'ls-tree',
-        '-d',
-        '--full-tree',
-        plan.head,
-        '--',
-        input.conformance.value.directory,
-    ])
-
-    return listed.toString('utf8').startsWith('040000 tree ') ? input.conformance : Option.none<SpecConformance>()
-})
-
 const checkConformance = Effect.fnUntraced(function* (
     input: ReviewInput,
     plan: ReviewPlan,
@@ -504,7 +496,7 @@ const groupFilesOf = Effect.fnUntraced(function* (
 ) {
     const reviewed = reviewedFiles(plan.files)
 
-    if (reviewed.length < BUNDLE_MIN_FILES) {
+    if (reviewed.length < BUNDLE_MIN_FILES || isSoloTier(plan.effort.tier)) {
         return { grouping: 'fixed' as const, groups: plan.groups }
     }
 
@@ -648,8 +640,16 @@ const reviewGroup = Effect.fnUntraced(function* (
         group = {
             ...group,
             rounds,
-            done: round.status === 'incomplete' || round.findings.length === 0 || rounds.length >= input.rounds,
+            done:
+                round.status === 'incomplete' ||
+                round.findings.length === 0 ||
+                rounds.length >= roundsFor(plan.effort.tier, input.rounds),
         }
+        yield* update(index, group)
+    }
+
+    if (!isGroupFinished(group) && plan.effort.tier === 'solo') {
+        group = { ...group, filter: SKIPPED_FILTER }
         yield* update(index, group)
     }
 

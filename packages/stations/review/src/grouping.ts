@@ -9,7 +9,7 @@ export const GROUP_LINE_LIMIT = 800
 
 export type Reviewed = Extract<FileDecision, { _tag: 'reviewed' }>
 
-const groupOf = (members: readonly Reviewed[]): ReviewGroup => ({
+export const groupOf = (members: readonly Reviewed[]): ReviewGroup => ({
     files: members.map((member) => member.file.path),
     lines: members.reduce((total, member) => total + member.file.lines, 0),
     rules: [...new Set(members.flatMap((member) => member.rules))].toSorted((left, right) => left.localeCompare(right)),

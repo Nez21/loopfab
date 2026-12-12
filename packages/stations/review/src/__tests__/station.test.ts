@@ -319,6 +319,58 @@ describe('finding scope', () => {
     })
 })
 
+describe('effort tiers', () => {
+    const AUTO = { mode: 'auto', sensitive: [] } as const
+
+    it.effect('reviews a solo change in one round without a filter turn', (context) => {
+        const { commit, reviewInput, sandbox, turns, filters } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'one')),
+        })
+        const head = commit({ 'src/app.ts': 'one\ntwo\n', 'src/b.ts': 'b\n', 'src/c.ts': 'c\n', 'src/d.ts': 'd\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 3, effort: AUTO }))
+
+            expect(turns.map((turn) => turn.label)).toEqual(['review-g1-r1'])
+            expect(filters).toHaveLength(0)
+            expect(outcome).toMatchObject({ _tag: 'findings', effort: 'solo', grouping: 'fixed' })
+            expect(outcome.groups).toHaveLength(1)
+            expect(outcome.groups[0]?.filter?.status).toBe('skipped')
+            expect(outcome.findings).toHaveLength(1)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('reviews a solo+ change in one group with rounds and a filter', (context) => {
+        const { commit, reviewInput, sandbox, turns, filters } = stationFixture(context, {
+            reply: (_turn, index) => (index === 0 ? report(finding('src/app.ts', 'one')) : report()),
+        })
+        const head = commit({ 'src/app.ts': 'one\n', 'lib/b.ts': 'b\n', 'docs/c.ts': 'c\n', 'd/d.ts': 'd\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 3, effort: AUTO }))
+
+            expect(turns.map((turn) => turn.label)).toEqual(['review-g1-r1', 'review-g1-r2'])
+            expect(filters).toHaveLength(1)
+            expect(outcome).toMatchObject({ effort: 'solo+', grouping: 'fixed' })
+            expect(outcome.groups[0]?.files).toHaveLength(4)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('starts a new review when the tier changes', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, { reply: () => report() })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const led = yield* runReview(reviewInput(head))
+            const again = yield* runReview(reviewInput(head))
+            const solo = yield* runReview(reviewInput(head, { effort: AUTO }))
+
+            expect([led.effort, again.effort, solo.effort]).toEqual(['led', 'led', 'solo'])
+            expect(turns).toHaveLength(2)
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})
+
 describe('model grouping', () => {
     it.effect('reviews the groups the model proposes', (context) => {
         const { commit, reviewInput, sandbox, turns } = stationFixture(context, {

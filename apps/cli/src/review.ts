@@ -6,6 +6,8 @@ import type {
     Conformance,
     ConformanceFinding,
     DroppedFinding,
+    Effort,
+    EffortMode,
     FileDecision,
     Finding,
     ReviewInput,
@@ -30,7 +32,7 @@ import { runStage } from './lifecycle.ts'
 import type { Protect } from './output.ts'
 import { checkHost, checkSandbox, refuse, repositoryOf } from './preflight.ts'
 import type { ReviewRequest } from './request.ts'
-import { reviewSettings } from './settings.ts'
+import { effortOf, reviewSettings } from './settings.ts'
 import { STAGES, branchOf, runReferenceOf } from './stage.ts'
 import { labelLines } from './summary.ts'
 
@@ -58,6 +60,9 @@ const describeFile = (decision: FileDecision, maxFileLines: number, protect: Pro
         : `  skip   ${protect(file.path)}${renamed}: ${skipReason(decision, maxFileLines)}`
 }
 
+const effortLine = ({ tier, lines, files, areas, signals, forced }: Effort) =>
+    `effort: ${tier}${forced ? ' (forced)' : ''}, ${lines} changed line(s), ${files} file(s), ${areas} area(s), signals: ${listOf(signals)}`
+
 const planLines = (id: string, plan: ReviewPlan, maxFileLines: number, protect: Protect): string[] => {
     const reviewed = plan.files.filter((decision) => decision._tag === 'reviewed').length
 
@@ -68,6 +73,7 @@ const planLines = (id: string, plan: ReviewPlan, maxFileLines: number, protect: 
         `rules: ${listOf(plan.rules.map((rule) => protect(rule.id)))}`,
         `files: ${reviewed} reviewed, ${plan.files.length - reviewed} skipped`,
         ...plan.files.map((decision) => describeFile(decision, maxFileLines, protect)),
+        effortLine(plan.effort),
         `groups: ${plan.groups.length}`,
         ...plan.groups.flatMap((group, index) => [
             `  group ${index + 1}: ${group.files.length} file(s), ${group.lines} changed line(s), rules: ${listOf(group.rules.map((rule) => protect(rule)))}`,
@@ -113,9 +119,23 @@ const refusedPlan = <A, R>(effect: Effect.Effect<A, ReviewRefused | StageFailure
         }),
     )
 
-export const reviewPreview = Effect.fn('cli.review-preview')(function* (cwd: string, id: string) {
-    const { repository, base, head, selection } = yield* reviewScope(cwd, id)
-    const plan = yield* refusedPlan(planReview({ repository, base, head, selection }))
+export const reviewPreview = Effect.fn('cli.review-preview')(function* (
+    cwd: string,
+    id: string,
+    effort: Option.Option<EffortMode> = Option.none(),
+) {
+    const { repository, base, head, selection, config } = yield* reviewScope(cwd, id)
+    const spec = yield* Spec.pipe(Effect.provide(makeOpenSpec()))
+    const plan = yield* refusedPlan(
+        planReview({
+            repository,
+            base,
+            head,
+            selection,
+            effort: effortOf(effort, config),
+            specDirectory: spec.conformance(id).directory,
+        }),
+    )
 
     return {
         lines: (protect: Protect = identity) => planLines(id, plan, selection.maxFileLines, protect),
@@ -125,12 +145,13 @@ export const reviewPreview = Effect.fn('cli.review-preview')(function* (cwd: str
             rules: plan.rules.map(({ id }) => id),
             files: plan.files,
             groups: plan.groups,
+            effort: plan.effort,
         },
     }
 })
 
-export const previewReview = (cwd: string, id: string) =>
-    reviewPreview(cwd, id).pipe(Effect.map(({ lines }) => lines()))
+export const previewReview = (cwd: string, id: string, effort: Option.Option<EffortMode> = Option.none()) =>
+    reviewPreview(cwd, id, effort).pipe(Effect.map(({ lines }) => lines()))
 
 export type Review = (
     input: ReviewInput,
@@ -156,6 +177,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
             head: scope.head,
             selection: scope.selection,
             rounds: settings.rounds,
+            effort: settings.effort,
             conformance: Option.some(spec.conformance(request.id)),
             ...agentAccess(request, settings.agent, access),
         }),
@@ -247,7 +269,7 @@ const unfinished = (outcome: ReviewOutcome) => [
 ]
 
 export const describeReview = (outcome: ReviewOutcome) => {
-    const groups = `${outcome.groups.length} group(s)`
+    const groups = `${outcome.groups.length} group(s)${outcome.effort === undefined ? '' : `, effort ${outcome.effort}`}`
 
     switch (outcome._tag) {
         case 'clean': {
@@ -323,6 +345,7 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
         `status: ${run.status}`,
         `base: ${outcome.base}`,
         `head: ${outcome.head}`,
+        ...(outcome.effort === undefined ? [] : [`effort: ${outcome.effort}`]),
         `grouping: ${outcome.grouping}`,
         `outcome: ${run.status === 'running' ? 'in progress' : describeReview(outcome)}`,
         ...outcome.groups.map(

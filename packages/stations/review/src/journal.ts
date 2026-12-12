@@ -3,6 +3,7 @@ import { Effect, Option, Schema } from 'effect'
 
 import { Aggregation } from './aggregation.ts'
 import { Conformance } from './conformance.ts'
+import { EffortTier } from './effort.ts'
 import { Filter } from './filter.ts'
 import { Finding } from './finding.ts'
 
@@ -33,6 +34,7 @@ export const Progress = Schema.Struct({
     version: Schema.Literal(1),
     base: Schema.String,
     head: Schema.String,
+    effort: Schema.optionalKey(EffortTier),
     grouping: Schema.optionalKey(Grouping),
     groups: Schema.Array(GroupProgress),
     conformance: Schema.optionalKey(Conformance),

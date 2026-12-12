@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
+import { EFFORT_MODES } from '@loopfab/review'
 import { Config, Effect, Option } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import type { Prompt } from 'effect/cli'
@@ -564,6 +565,10 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                 Flag.withDescription(`Review rounds per group (default ${DEFAULTS.reviewRounds})`),
                 Flag.optional,
             ),
+            effort: Flag.Literals('effort', EFFORT_MODES).pipe(
+                Flag.withDescription(`Review effort: auto picks it from the change (default ${DEFAULTS.reviewEffort})`),
+                Flag.optional,
+            ),
             agentTimeout: agentFlags.agentTimeout,
             baseUrl: agentFlags.baseUrl,
             model: agentFlags.model,
@@ -575,7 +580,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             runWithOutput(flags.json, 'review', write, (key) =>
                 Effect.gen(function* () {
                     if (flags.preview) {
-                        const { lines, plan } = yield* reviewPreview(process.cwd(), flags.id).pipe(
+                        const { lines, plan } = yield* reviewPreview(process.cwd(), flags.id, flags.effort).pipe(
                             Effect.catchTag('Refused', (refused) => endRefused(refused, flags.id)),
                         )
 
@@ -596,6 +601,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                             dns: flags.dns,
                             dnsAllowPrivate: flags.dnsAllowPrivate,
                             rounds: flags.rounds,
+                            effort: flags.effort,
                         },
                         stations.review,
                     ).pipe(

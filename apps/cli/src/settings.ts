@@ -1,3 +1,4 @@
+import type { EffortMode, EffortSettings } from '@loopfab/review'
 import { Effect, Option } from 'effect'
 
 import { CONFIG_PATH, required } from './config.ts'
@@ -11,6 +12,7 @@ export const DEFAULTS = {
     maxRepairs: 2,
     maxQuestionRounds: 3,
     reviewRounds: 2,
+    reviewEffort: 'auto',
 } as const
 
 interface VmResources {
@@ -116,9 +118,15 @@ export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, c
     } satisfies BuildSettings
 })
 
+export const effortOf = (effort: Option.Option<EffortMode>, config: RepositoryConfig): EffortSettings => ({
+    mode: resolve(effort, config.review?.effort, DEFAULTS.reviewEffort),
+    sensitive: config.review?.sensitive ?? [],
+})
+
 export const reviewSettings = Effect.fnUntraced(function* (request: ReviewRequest, config: RepositoryConfig) {
     return {
         agent: yield* agentSettings(request, config),
         rounds: resolve(request.rounds, config.review?.rounds, DEFAULTS.reviewRounds),
+        effort: effortOf(request.effort, config),
     }
 })

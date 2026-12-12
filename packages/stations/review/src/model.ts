@@ -1,5 +1,7 @@
 import { Schema } from 'effect'
 
+import type { Effort, EffortSettings } from './effort.ts'
+
 export class ReviewRefused extends Schema.TaggedError<ReviewRefused>()('ReviewRefused', {
     reason: Schema.String,
 }) {}
@@ -15,6 +17,8 @@ export interface ReviewPlanInput {
     readonly base: string
     readonly head: string
     readonly selection: SelectionSettings
+    readonly effort?: EffortSettings
+    readonly specDirectory?: string
 }
 
 export type ChangeStatus = 'added' | 'modified' | 'renamed' | 'deleted' | 'type-changed'
@@ -65,4 +69,6 @@ export interface ReviewPlan {
     readonly files: readonly FileDecision[]
     readonly rules: readonly ReviewRule[]
     readonly groups: readonly ReviewGroup[]
+    readonly effort: Effort
+    readonly specChange: boolean
 }

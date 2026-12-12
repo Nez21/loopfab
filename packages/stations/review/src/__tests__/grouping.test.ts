@@ -43,9 +43,22 @@ describe('review groups', () => {
             const { commit, input } = repositoryFixture(context)
             const head = commit(files)
 
-            const plan = yield* planReview(input(head))
+            const plan = yield* planReview({ ...input(head), effort: { mode: 'led', sensitive: [] } })
 
             expect(plan.groups.map((group) => group.files)).toEqual(expected)
+        }),
+    )
+
+    it.live('keeps every file in one group in the solo+ tier', (context) =>
+        Effect.gen(function* () {
+            const { commit, input } = repositoryFixture(context)
+            const paths = Array.from({ length: 12 }, (_, index) => `a/${String(index).padStart(2, '0')}.ts`)
+            const head = commit(Object.fromEntries(paths.map((path) => [path, lines(50)])))
+
+            const plan = yield* planReview(input(head))
+
+            expect(plan.effort.tier).toBe('solo+')
+            expect(plan.groups.map((group) => group.files)).toEqual([paths])
         }),
     )
 

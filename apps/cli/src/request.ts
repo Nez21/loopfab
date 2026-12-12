@@ -1,3 +1,4 @@
+import type { EffortMode } from '@loopfab/review'
 import type { Option, Redacted } from 'effect'
 
 export const API_KEY_ENV = 'OPENAI_API_KEY'
@@ -43,4 +44,5 @@ export interface ReviewRequest extends HostRequest {
     readonly agentImage: Option.Option<string>
     readonly agentTimeoutSeconds: Option.Option<number>
     readonly rounds: Option.Option<number>
+    readonly effort: Option.Option<EffortMode>
 }

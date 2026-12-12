@@ -333,6 +333,7 @@ const runReviewStep = Effect.fnUntraced(function* (
             head: Option.getOrThrow(latestBuildCommit(steps)),
             selection: selectionOf(prepared.config),
             rounds: settings.rounds,
+            effort: settings.effort,
             conformance: Option.some(spec.conformance(prepared.workItem.id)),
             ...agentAccess(request, settings.agent, prepared),
         })
@@ -549,7 +550,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             review: stages.has('review')
                 ? Option.some(
                       yield* reviewSettings(
-                          { ...request, id: prepared.workItem.id, rounds: Option.none() },
+                          { ...request, id: prepared.workItem.id, rounds: Option.none(), effort: Option.none() },
                           prepared.config,
                       ),
                   )
