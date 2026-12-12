@@ -16,6 +16,7 @@ const finding = (path: string, code: string, extra: Record<string, unknown> = {}
     code,
     severity: 'high',
     category: 'bug',
+    confidence: 'high',
     message: `problem in ${path}`,
     ...extra,
 })
@@ -105,6 +106,9 @@ describe('review station', () => {
             expect(turn?.prompt).toContain('errors.md')
             expect(turn?.prompt).toContain(REPORT_FILE)
             expect(turn?.prompt).toContain('changes or deletes existing tests')
+            expect(turn?.prompt).toContain('the change introduced it')
+            expect(turn?.prompt).toContain('only when a review rule requires the fix')
+            expect(turn?.prompt).toContain('"rule"')
             expect(turn?.prompt).not.toContain('confirmed.json')
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
@@ -233,6 +237,87 @@ const grouped =
     (groups: unknown): ((turn: Turn) => Reply) =>
     (turn) =>
         isGrouping(turn) ? ({ report: { groups } } as Reply) : report()
+
+describe('finding scope', () => {
+    const RULE = {
+        '.loopfab/review/rules/errors.md': "---\npaths: ['src/**']\n---\nErrors carry context.\nNames are short.\n",
+    }
+
+    it.effect('keeps confidence and checked rule citations and drops uncited style findings', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            base: RULE,
+            reply: () =>
+                report(
+                    finding('src/app.ts', 'one', {
+                        category: 'style',
+                        confidence: 'medium',
+                        rule: { id: 'errors', quote: '  Errors carry context.  ' },
+                    }),
+                    finding('src/app.ts', 'two', { rule: { id: 'other', quote: 'Errors carry context.' } }),
+                    finding('src/app.ts', 'three', { rule: { id: 'errors', quote: 'Not in the rule.' } }),
+                    finding('src/app.ts', 'one', { category: 'style', message: 'uncited' }),
+                    finding('src/app.ts', 'two', {
+                        category: 'documentation',
+                        rule: { id: 'errors', quote: 'Not in the rule.' },
+                    }),
+                ),
+        })
+        const head = commit({ 'src/app.ts': 'one\ntwo\nthree\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(turns[0]?.prompt).toContain('"confidence"')
+            expect(outcome).toMatchObject({ outOfScope: 2, unanchored: 0 })
+            expect(outcome.groups[0]?.rounds[0]?.outOfScope).toBe(2)
+            expect(
+                outcome.findings.map(({ code, category, confidence, rule }) => ({ code, category, confidence, rule })),
+            ).toEqual([
+                {
+                    code: 'one',
+                    category: 'style',
+                    confidence: 'medium',
+                    rule: { id: 'errors', quote: '  Errors carry context.  ' },
+                },
+                { code: 'two', category: 'bug', confidence: 'high', rule: undefined },
+                { code: 'three', category: 'bug', confidence: 'high', rule: undefined },
+            ])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('omits the rule field from the prompt when the group has no rules', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, { reply: () => report() })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            yield* runReview(reviewInput(head))
+
+            expect(turns[0]?.prompt).not.toContain('"rule"')
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('moves a finding to the only other file of its group where its quote anchors', (context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: () =>
+                report(
+                    finding('src/a.ts', 'const b = 2', { message: 'moved' }),
+                    finding('lib/y.ts', 'shared()', { message: 'ambiguous' }),
+                    finding('lib/z.ts', 'const b = 2', { message: 'outside', category: 'performance' }),
+                ),
+        })
+        const head = commit({ 'src/a.ts': 'const a = 1\nshared()\n', 'src/b.ts': 'const b = 2\nshared()\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { rounds: 1 }))
+
+            expect(outcome.unanchored).toBe(1)
+            expect(outcome.findings.map(({ path, message, startLine }) => [path, message, startLine])).toEqual([
+                ['src/b.ts', 'moved', 1],
+                ['src/b.ts', 'outside', 1],
+            ])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})
 
 describe('model grouping', () => {
     it.effect('reviews the groups the model proposes', (context) => {
@@ -404,6 +489,8 @@ describe('review filter', () => {
                 { index: 1, message: 'load may throw' },
             ])
             expect(filters[0]?.prompt).toContain('loopfab-filter.json')
+            expect(filters[0]?.prompt).toContain('must show this directly')
+            expect(filters[0]?.prompt).toContain('Never drop a finding about concurrency')
             expect(outcome).toMatchObject({
                 _tag: 'findings',
                 findings: [{ message: 'load may throw' }],

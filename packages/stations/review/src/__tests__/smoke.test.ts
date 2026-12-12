@@ -26,6 +26,7 @@ const REPORT = JSON.stringify({
             code: 'for (let index = 1; index <= items.length; index++) {',
             severity: 'high',
             category: 'bug',
+            confidence: 'high',
             message: 'The loop skips the first item and reads past the end.',
         },
         {
@@ -33,6 +34,7 @@ const REPORT = JSON.stringify({
             code: 'sum += items[index]',
             severity: 'medium',
             category: 'bug',
+            confidence: 'low',
             message: 'items may not be an array.',
         },
     ],
@@ -150,6 +152,7 @@ const MANY_REPORT = JSON.stringify({
         code: line,
         severity: index === 0 ? 'critical' : 'low',
         category: 'bug',
+        confidence: 'medium',
         message: `v${index} uses the global unit.`,
     })),
 })

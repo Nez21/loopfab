@@ -213,6 +213,7 @@ const outcomeOf = (
     ],
     findings,
     unanchored: 0,
+    outOfScope: 0,
     dropped: [],
     rejectedDrops: 0,
     incompleteGroups: tag === 'incomplete' ? [2] : [],
@@ -461,6 +462,26 @@ describe('loopfab review', () => {
             expect(reviewOutputLines('a', { ...outcomeOf(input, 'clean'), unanchored: 2 })).toEqual([
                 'review a: clean, 2 group(s)',
                 'dropped 2 finding(s) not anchored to a changed line',
+            ])
+        }),
+    )
+
+    it.effect('prints confidence below high, the cited rule and the out of scope count', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+            const cited: Finding = {
+                ...reviewFinding('Errors lose context.'),
+                confidence: 'low',
+                rule: { id: 'errors', quote: 'Errors carry context.' },
+            }
+            const sure: Finding = { ...reviewFinding('Sure.'), confidence: 'high', startLine: 5, endLine: 5 }
+
+            expect(reviewOutputLines('a', { ...outcomeOf(input, 'findings', [cited, sure]), outOfScope: 2 })).toEqual([
+                'review a: 2 finding(s), 2 group(s)',
+                '[a] - [high bug, low confidence] src/app.ts:4: Errors lose context.',
+                '[a]   rule: errors',
+                '[a] - [high bug] src/app.ts:5: Sure.',
+                'dropped 2 style or documentation finding(s) that cite no review rule',
             ])
         }),
     )

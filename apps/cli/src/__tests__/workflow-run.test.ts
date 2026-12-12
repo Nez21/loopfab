@@ -135,6 +135,7 @@ function stations(
                 groups: [],
                 findings: [],
                 unanchored: 0,
+                outOfScope: 0,
                 incompleteGroups: 0,
                 dropped: [],
                 rejectedDrops: 0,

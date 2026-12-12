@@ -66,6 +66,7 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                     findings: [],
                     incompleteGroups: [],
                     unanchored: 0,
+                    outOfScope: 0,
                     dropped: [],
                     rejectedDrops: 0,
                 }),

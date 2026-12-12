@@ -185,9 +185,13 @@ const lineRange = (finding: Pick<Finding, 'startLine' | 'endLine'>) =>
 
 const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
 
+const confidenceLabel = (finding: Finding) =>
+    finding.confidence === undefined || finding.confidence === 'high' ? '' : `, ${finding.confidence} confidence`
+
 const reviewFindingLines = (findings: readonly Finding[], protect: Protect): string[] =>
     findings.flatMap((finding) => [
-        `- [${finding.severity} ${finding.category}] ${protect(finding.path)}:${lineRange(finding)}: ${protect(finding.message)}`,
+        `- [${finding.severity} ${finding.category}${confidenceLabel(finding)}] ${protect(finding.path)}:${lineRange(finding)}: ${protect(finding.message)}`,
+        ...(finding.rule === undefined ? [] : [`  rule: ${protect(finding.rule.id)}`]),
         ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(protect(finding.suggestion))]),
     ])
 
@@ -280,6 +284,9 @@ export const reviewOutputLines = (id: string, outcome: ReviewOutcome, protect: P
     `review ${protect(id)}: ${describeReview(outcome)}`,
     ...reviewResultLines(outcome, protect).map((line) => labelLines(line, protect(id))),
     ...(outcome.unanchored === 0 ? [] : [`dropped ${outcome.unanchored} finding(s) not anchored to a changed line`]),
+    ...(outcome.outOfScope === 0
+        ? []
+        : [`dropped ${outcome.outOfScope} style or documentation finding(s) that cite no review rule`]),
     ...((outcome.conformance?.unanchored ?? 0) === 0
         ? []
         : [`dropped ${outcome.conformance?.unanchored} conformance finding(s) whose code was not found`]),

@@ -13,6 +13,7 @@ export const Round = Schema.Struct({
     reason: Schema.optionalKey(Schema.Literals(['report', 'agent'])),
     findings: Schema.Array(Finding),
     unanchored: Schema.Int,
+    outOfScope: Schema.optionalKey(Schema.Int),
 })
 export type Round = typeof Round.Type
 
