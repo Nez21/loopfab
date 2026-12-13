@@ -1,0 +1,104 @@
+import type { TokenResult } from './junit.ts'
+import type { AcceptanceItem } from './plan.ts'
+
+export const VERDICTS = ['pass', 'fail', 'inconclusive', 'missing', 'blocked'] as const
+
+export type Verdict = (typeof VERDICTS)[number]
+
+export const VERDICT_REASONS = ['regression', 'passes-on-base', 'skipped', 'base-unusable'] as const
+
+type VerdictReason = (typeof VERDICT_REASONS)[number]
+
+export interface ItemVerdict {
+    readonly id: string
+    readonly verdict: Verdict
+    readonly reason?: VerdictReason
+    readonly message?: string
+}
+
+export type RunResults =
+    | { readonly _tag: 'blocked'; readonly detail: string }
+    | { readonly _tag: 'ran'; readonly results: ReadonlyMap<string, TokenResult> }
+
+export const VERIFY_OUTCOMES = ['passed', 'failed', 'inconclusive', 'blocked'] as const
+
+export type VerifyVerdict = (typeof VERIFY_OUTCOMES)[number]
+
+const MESSAGE_LIMIT = 500
+
+const failed = (id: string, result: TokenResult, base: TokenResult | undefined): ItemVerdict => ({
+    id,
+    verdict: 'fail',
+    ...(base?.state === 'pass' && { reason: 'regression' as const }),
+    ...(result.message !== undefined && { message: result.message.slice(0, MESSAGE_LIMIT) }),
+})
+
+const passedOnHead = (item: AcceptanceItem, base: RunResults): ItemVerdict => {
+    if (base._tag === 'blocked') {
+        return { id: item.id, verdict: 'inconclusive', reason: 'base-unusable' }
+    }
+
+    const state = base.results.get(item.id)?.state
+
+    if (state === 'skipped') {
+        return { id: item.id, verdict: 'inconclusive', reason: 'base-unusable' }
+    }
+
+    if (state !== 'pass') {
+        return { id: item.id, verdict: 'pass' }
+    }
+
+    return { id: item.id, verdict: item.operation === 'added' ? 'inconclusive' : 'pass', reason: 'passes-on-base' }
+}
+
+export const judgeItem = (item: AcceptanceItem, base: RunResults, head: RunResults): ItemVerdict => {
+    if (head._tag === 'blocked') {
+        return { id: item.id, verdict: 'blocked' }
+    }
+
+    const result = head.results.get(item.id)
+
+    if (result === undefined) {
+        return { id: item.id, verdict: 'missing' }
+    }
+
+    if (result.state === 'skipped') {
+        return { id: item.id, verdict: 'inconclusive', reason: 'skipped' }
+    }
+
+    if (result.state !== 'pass') {
+        return failed(item.id, result, base._tag === 'ran' ? base.results.get(item.id) : undefined)
+    }
+
+    return passedOnHead(item, base)
+}
+
+export const outcomeOf = (verdicts: readonly ItemVerdict[]): VerifyVerdict => {
+    const hasVerdict = (verdict: Verdict) => verdicts.some((item) => item.verdict === verdict)
+
+    if (hasVerdict('fail')) {
+        return 'failed'
+    }
+
+    if (hasVerdict('blocked')) {
+        return 'blocked'
+    }
+
+    return hasVerdict('missing') || hasVerdict('inconclusive') || !hasVerdict('pass') ? 'inconclusive' : 'passed'
+}
+
+export const requiresRepair = (verdict: ItemVerdict) =>
+    verdict.verdict === 'missing' || verdict.verdict === 'inconclusive'
+
+export const orphansOf = (items: readonly AcceptanceItem[], head: RunResults): readonly string[] => {
+    if (head._tag === 'blocked') {
+        return []
+    }
+
+    const known = new Set(items.map((item) => item.id))
+
+    return head.results
+        .keys()
+        .filter((token) => !known.has(token))
+        .toArray()
+}

@@ -13,7 +13,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@loopfab/attempt": "workspace:*",
     "@loopfab/contracts": "workspace:*",
+    "@loopfab/sandbox": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

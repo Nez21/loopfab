@@ -1,0 +1,129 @@
+import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { BASE_REF, fetchArgs, fromNode, fromSandbox, git, initBare, makeCommit, reportCheck } from '@loopfab/attempt'
+import type { CheckResult, CommitInput } from '@loopfab/attempt'
+import { Sandbox, WORK, SOURCE, cloneWorkspace, exportFile } from '@loopfab/sandbox'
+import { Effect } from 'effect'
+
+import { hasFailingCase, readJunit, resultsByToken } from './junit.ts'
+import type { AcceptanceFile, AcceptanceSettings } from './model.ts'
+import type { RunResults } from './verdict.ts'
+
+const JUNIT = '/tmp/loopfab-junit.xml'
+const MAX_JUNIT_BYTES = 4 * 1024 * 1024
+const MAX_OUTPUT_BYTES = 64 * 1024
+
+export const overlayTree = Effect.fnUntraced(function* (
+    directory: string,
+    source: string,
+    commit: string,
+    files: readonly AcceptanceFile[],
+) {
+    const env = { GIT_INDEX_FILE: join(directory, `overlay-${randomUUID()}.index`) }
+    yield* git('scratch', source, 'read-overlay-base', ['read-tree', commit], { env })
+    yield* git('scratch', source, 'add-acceptance-files', ['update-index', '--add', '-z', '--index-info'], {
+        env,
+        input: Buffer.from(files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`).join('')),
+    })
+
+    return (yield* git('scratch', source, 'write-overlay-tree', ['write-tree'], { env })).toString('utf8').trim()
+})
+
+interface TestRun {
+    readonly check: CheckResult
+    readonly junit?: string
+    readonly results: RunResults
+}
+
+const resultsOf = (check: CheckResult, junit: string | undefined): RunResults => {
+    if (check._tag === 'timed-out') {
+        return { _tag: 'blocked', detail: `the tests timed out after ${check.timeoutMs} ms` }
+    }
+
+    if (junit === undefined) {
+        return { _tag: 'blocked', detail: 'the tests wrote no JUnit file' }
+    }
+
+    const cases = readJunit(junit)
+
+    if (cases === undefined) {
+        return { _tag: 'blocked', detail: 'the JUnit file could not be read' }
+    }
+
+    if (check.exitCode !== 0 && !hasFailingCase(cases)) {
+        return { _tag: 'blocked', detail: `the tests exited ${check.exitCode} without a failing test` }
+    }
+
+    return { _tag: 'ran', results: resultsByToken(cases) }
+}
+
+export const runTests = Effect.fnUntraced(function* (
+    input: CommitInput & { readonly checkImage: string; readonly acceptance: AcceptanceSettings },
+    label: 'base' | 'head',
+    directory: string,
+    source: string,
+    tree: string,
+    files: readonly AcceptanceFile[],
+) {
+    const commit = yield* makeCommit('check', input, source, tree, 'loopfab acceptance run')
+    const runId = randomUUID()
+    const hostPath = join(directory, `junit-${label}-${runId}.xml`)
+    const runSource = join(directory, `run-${runId}.git`)
+    yield* initBare(directory, runSource, input.base)
+    yield* git('check', runSource, 'seed-run-source', fetchArgs(source, `${commit}:${BASE_REF}`))
+    yield* git('check', runSource, 'select-run-snapshot', ['symbolic-ref', 'HEAD', BASE_REF])
+    const { exported, ...check } = yield* Effect.scoped(
+        reportCheck(
+            `verify-${label}`,
+            Effect.gen(function* () {
+                const sandbox = yield* Sandbox
+                const vm = yield* sandbox
+                    .create({
+                        label: `verify-${label}`,
+                        image: input.checkImage,
+                        mounts: [{ host: runSource, guest: SOURCE }],
+                        ...input.acceptance.resources,
+                    })
+                    .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
+                yield* cloneWorkspace(vm, commit).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
+                const result = yield* vm
+                    .exec({
+                        cmd: 'sh',
+                        args: ['-c', input.acceptance.command],
+                        cwd: WORK,
+                        env: {
+                            LOOPFAB_TEST_FILES: files.map((file) => file.path).join(' '),
+                            LOOPFAB_JUNIT: JUNIT,
+                        },
+                        timeoutMs: input.acceptance.timeoutMs,
+                        maxOutputBytes: MAX_OUTPUT_BYTES,
+                    })
+                    .pipe(
+                        Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
+                        Effect.catchTags({
+                            CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
+                                Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
+                            RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'run-tests')(failure)),
+                        }),
+                    )
+                const exported = yield* exportFile(vm, { guestPath: JUNIT, hostPath, maxBytes: MAX_JUNIT_BYTES }).pipe(
+                    Effect.as(true),
+                    Effect.catch(() => Effect.succeed(false)),
+                )
+
+                return { ...result, exported }
+            }),
+            runId,
+        ),
+    )
+    const junit = exported
+        ? yield* Effect.tryPromise({
+              try: () => readFile(hostPath, 'utf8'),
+              catch: fromNode('check', 'read-junit'),
+          })
+        : undefined
+
+    return { check, results: resultsOf(check, junit), ...(junit !== undefined && { junit }) } satisfies TestRun
+})

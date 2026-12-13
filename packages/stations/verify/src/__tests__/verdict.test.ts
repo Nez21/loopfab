@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest'
+
+import type { TokenResult } from '../junit.ts'
+import type { AcceptanceItem } from '../plan.ts'
+import { judgeItem, orphansOf, outcomeOf, type ItemVerdict, type RunResults } from '../verdict.ts'
+
+const item = (operation: AcceptanceItem['operation'] = 'added'): AcceptanceItem => ({
+    id: 'sc:0000abcd',
+    capability: 'cart',
+    requirement: 'Totals',
+    scenario: 'Two items',
+    operation,
+    text: '- **WHEN** two items\n- **THEN** the total is their sum',
+})
+
+const ran = (result?: TokenResult): RunResults => ({
+    _tag: 'ran',
+    results: new Map(result === undefined ? [] : [['sc:0000abcd', result]]),
+})
+
+const blocked: RunResults = { _tag: 'blocked', detail: 'no JUnit file' }
+const pass = { state: 'pass' } as const
+const failure = { state: 'failure', message: 'expected 3 to be 4' } as const
+
+describe('judgeItem', () => {
+    it.each([
+        { name: 'head blocked', base: ran(pass), head: blocked, expected: { verdict: 'blocked' } },
+        { name: 'no head case', base: ran(failure), head: ran(), expected: { verdict: 'missing' } },
+        {
+            name: 'skipped on head',
+            base: ran(failure),
+            head: ran({ state: 'skipped' }),
+            expected: { verdict: 'inconclusive', reason: 'skipped' },
+        },
+        {
+            name: 'fails on both',
+            base: ran(failure),
+            head: ran(failure),
+            expected: { verdict: 'fail', message: 'expected 3 to be 4' },
+        },
+        {
+            name: 'passes on base, fails on head',
+            base: ran(pass),
+            head: ran(failure),
+            expected: { verdict: 'fail', reason: 'regression', message: 'expected 3 to be 4' },
+        },
+        { name: 'error on head', base: blocked, head: ran({ state: 'error' }), expected: { verdict: 'fail' } },
+        { name: 'fails on base, passes on head', base: ran(failure), head: ran(pass), expected: { verdict: 'pass' } },
+        { name: 'no base case, passes on head', base: ran(), head: ran(pass), expected: { verdict: 'pass' } },
+        {
+            name: 'passes on both',
+            base: ran(pass),
+            head: ran(pass),
+            expected: { verdict: 'inconclusive', reason: 'passes-on-base' },
+        },
+        {
+            name: 'base blocked',
+            base: blocked,
+            head: ran(pass),
+            expected: { verdict: 'inconclusive', reason: 'base-unusable' },
+        },
+        {
+            name: 'skipped on base',
+            base: ran({ state: 'skipped' }),
+            head: ran(pass),
+            expected: { verdict: 'inconclusive', reason: 'base-unusable' },
+        },
+    ])('$name', ({ base, head, expected }) => {
+        expect(judgeItem(item(), base, head)).toStrictEqual({ id: 'sc:0000abcd', ...expected })
+    })
+
+    it('passes a modified scenario that already passed on base', () => {
+        expect(judgeItem(item('modified'), ran(pass), ran(pass))).toStrictEqual({
+            id: 'sc:0000abcd',
+            verdict: 'pass',
+            reason: 'passes-on-base',
+        })
+    })
+
+    it('cuts a failure message to 500 characters', () => {
+        const verdict = judgeItem(item(), ran(), ran({ state: 'failure', message: 'x'.repeat(600) }))
+
+        expect(verdict.message).toHaveLength(500)
+    })
+})
+
+const verdicts = (...values: ItemVerdict['verdict'][]) =>
+    values.map((verdict, index) => ({ id: `sc:0000000${index}`, verdict }))
+
+describe('outcomeOf', () => {
+    it.each([
+        [verdicts('pass', 'blocked', 'fail'), 'failed'],
+        [verdicts('pass', 'blocked', 'missing'), 'blocked'],
+        [verdicts('pass', 'missing'), 'inconclusive'],
+        [verdicts('pass', 'inconclusive'), 'inconclusive'],
+        [verdicts(), 'inconclusive'],
+        [verdicts('pass', 'pass'), 'passed'],
+    ] as const)('%j is %s', (items, expected) => {
+        expect(outcomeOf(items)).toBe(expected)
+    })
+})
+
+describe('orphansOf', () => {
+    it('lists head tokens that match no item', () => {
+        const head: RunResults = {
+            _tag: 'ran',
+            results: new Map([
+                ['sc:0000abcd', pass],
+                ['sc:ffffffff', pass],
+            ]),
+        }
+
+        expect(orphansOf([item()], head)).toStrictEqual(['sc:ffffffff'])
+        expect(orphansOf([item()], blocked)).toStrictEqual([])
+    })
+})

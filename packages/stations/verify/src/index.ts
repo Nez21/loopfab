@@ -1,2 +1,8 @@
 export { AcceptancePlanError, planAcceptance, scenarioToken } from './plan.ts'
 export type { AcceptanceItem, AcceptancePlan } from './plan.ts'
+export { runVerify } from './station.ts'
+export { loadVerify } from './journal.ts'
+export type { RecordedVerify } from './journal.ts'
+export type { AcceptanceSettings, PublishedTests, VerifyInput, VerifyOutcome } from './model.ts'
+export { VERDICTS, VERIFY_OUTCOMES } from './verdict.ts'
+export type { ItemVerdict, Verdict, VerifyVerdict } from './verdict.ts'

@@ -1,0 +1,446 @@
+import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
+
+import {
+    COMMIT_ID,
+    captureCandidate,
+    fetchArgs,
+    fetchCandidate,
+    fromSandbox,
+    git,
+    keepCheckpoint,
+    openSession,
+    publishTree,
+    reportCheck,
+    scratchDirectory,
+    seedSource,
+    stageFailure,
+} from '@loopfab/attempt'
+import type { CheckResult } from '@loopfab/attempt'
+import { Spec } from '@loopfab/contracts'
+import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
+import { Effect, Option } from 'effect'
+
+import { intakeCandidate } from './intake.ts'
+import { candidateReference, loadVerify, makeVerifyJournal, restoreOutcome } from './journal.ts'
+import type { VerifyProgress } from './journal.ts'
+import type { AcceptanceFile, VerifyInput, VerifyOutcome } from './model.ts'
+import { AcceptancePlanError, planAcceptance } from './plan.ts'
+import type { AcceptancePlan } from './plan.ts'
+import { rejectionPrompt, repairPrompt, writePrompt } from './prompt.ts'
+import { overlayTree, runTests } from './run.ts'
+import { judgeItem, requiresRepair, orphansOf, outcomeOf } from './verdict.ts'
+import type { ItemVerdict, RunResults } from './verdict.ts'
+
+const PLAN_TIMEOUT_MS = 120_000
+const MAX_PLAN_OUTPUT_BYTES = 1024 * 1024
+
+const validate = (input: VerifyInput) => {
+    if (!COMMIT_ID.test(input.base) || !COMMIT_ID.test(input.head)) {
+        return 'resolve-base'
+    }
+
+    const { command, paths, timeoutMs } = input.acceptance
+
+    if (command.trim() === '' || paths.length === 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        return 'validate-acceptance'
+    }
+
+    return Number.isSafeInteger(input.maxRepairs) && input.maxRepairs >= 0 ? undefined : 'validate-repairs'
+}
+
+const hasPath = Effect.fnUntraced(function* (source: string, commit: string, path: string, isDirectory: boolean) {
+    const output = yield* git(
+        'input',
+        source,
+        'find-path',
+        ['ls-tree', ...(isDirectory ? ['-d'] : []), '--full-tree', '--name-only', commit, '--', path],
+        { env: { GIT_LITERAL_PATHSPECS: '1' } },
+    )
+
+    return output.toString('utf8').trim() !== ''
+})
+
+const readPlan = Effect.fnUntraced(function* (input: VerifyInput, source: string) {
+    const spec = yield* Spec
+    const scenarios = spec.scenarios(input.id)
+    const check = yield* Effect.scoped(
+        reportCheck(
+            'verify-plan',
+            Effect.gen(function* () {
+                const sandbox = yield* Sandbox
+                const vm = yield* sandbox
+                    .create({
+                        label: 'verify-plan',
+                        image: input.agentVm.image,
+                        ...(input.agentVm.allowUnpinned !== undefined && {
+                            allowUnpinned: input.agentVm.allowUnpinned,
+                        }),
+                        mounts: [{ host: source, guest: SOURCE }],
+                    })
+                    .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
+                yield* cloneWorkspace(vm, input.head).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
+
+                return yield* vm
+                    .exec({
+                        cmd: 'sh',
+                        args: ['-c', scenarios.command],
+                        cwd: WORK,
+                        timeoutMs: PLAN_TIMEOUT_MS,
+                        maxOutputBytes: MAX_PLAN_OUTPUT_BYTES,
+                    })
+                    .pipe(
+                        Effect.map((result): CheckResult => ({ _tag: 'exited', ...result })),
+                        Effect.catchTags({
+                            CommandTimeout: ({ timeoutMs, stdout, stderr }) =>
+                                Effect.succeed<CheckResult>({ _tag: 'timed-out', timeoutMs, stdout, stderr }),
+                            RuntimeFailure: (failure) => Effect.fail(fromSandbox('check', 'read-scenarios')(failure)),
+                        }),
+                    )
+            }),
+            randomUUID(),
+        ),
+    )
+
+    if (check._tag === 'timed-out') {
+        return { _tag: 'plan-failed', detail: `reading the scenarios timed out after ${check.timeoutMs} ms` } as const
+    }
+
+    return yield* scenarios.read(check).pipe(
+        Effect.flatMap((found) => planAcceptance(found)),
+        Effect.map((plan) => ({ _tag: 'planned', plan }) as const),
+        Effect.catchTags({
+            'spec-error': (error) => Effect.succeed({ _tag: 'plan-failed', detail: error.detail } as const),
+            'acceptance-plan-error': (error: AcceptancePlanError) =>
+                Effect.succeed({
+                    _tag: 'plan-failed',
+                    detail: `scenarios share a token: ${error.clashes.map((clash) => clash.id).join(', ')}`,
+                } as const),
+        }),
+    )
+})
+
+const judge = (plan: AcceptancePlan, base: RunResults, head: RunResults) => ({
+    items: plan.items.map((item) => judgeItem(item, base, head)),
+    orphans: orphansOf(plan.items, head),
+})
+
+const detailOf = (base: RunResults, head: RunResults) => {
+    if (head._tag === 'blocked') {
+        return head.detail
+    }
+
+    return base._tag === 'blocked' ? `base: ${base.detail}` : undefined
+}
+
+export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) {
+    const invalid = validate(input)
+
+    if (invalid !== undefined) {
+        return yield* stageFailure('input', invalid)
+    }
+
+    const repository = resolve(input.repository)
+    const recorded = yield* loadVerify(input.id)
+    const previous = Option.filter(recorded, (run) => run.progress.base === input.base)
+
+    if (
+        Option.isSome(previous) &&
+        previous.value.status === 'finished' &&
+        previous.value.progress.head === input.head
+    ) {
+        const outcome = restoreOutcome(input.id, previous.value.progress)
+
+        if (Option.isSome(outcome)) {
+            return outcome.value
+        }
+    }
+
+    const save = makeVerifyJournal(
+        input.id,
+        Option.map(recorded, (run) => run.revision),
+    )
+    const ended = (disposition: Record<string, unknown> & { readonly _tag: string }) =>
+        ({ id: input.id, base: input.base, head: input.head, ...disposition }) as VerifyOutcome
+
+    const run = Effect.gen(function* () {
+        const directory = yield* scratchDirectory
+        const resumable = Option.filter(
+            previous,
+            (stored) => stored.status === 'paused' && stored.progress.head === input.head,
+        )
+        const source = yield* seedSource(
+            directory,
+            repository,
+            input.head,
+            Option.flatMap(resumable, (stored) => stored.progress.checkpoint),
+        )
+        yield* git('scratch', source, 'seed-verify-base', fetchArgs(repository, input.base))
+        const spec = yield* Spec
+        let progress: VerifyProgress = {
+            base: input.base,
+            head: input.head,
+            planDigest: '',
+            plan: [],
+            repairs: 0,
+            rounds: [],
+            junit: new Map(),
+            checkpoint: Option.none(),
+            session: Option.none(),
+            ...Option.match(previous, {
+                onNone: () => ({}),
+                onSome: (stored) => ({ rounds: stored.progress.rounds, junit: stored.progress.junit }),
+            }),
+        }
+
+        const finish = Effect.fnUntraced(function* (outcome: VerifyOutcome) {
+            const status = outcome._tag === 'quota' ? 'paused' : 'finished'
+            yield* save(status, progress, Option.some(outcome))
+
+            return outcome
+        })
+
+        if (!(yield* hasPath(source, input.head, spec.implementation(input.id).directory, true))) {
+            return yield* finish(ended({ _tag: 'skipped' }))
+        }
+
+        const planned = yield* readPlan(input, source)
+
+        if (planned._tag === 'plan-failed') {
+            return yield* finish(ended(planned))
+        }
+
+        const { plan } = planned
+
+        if (plan.items.length === 0) {
+            return yield* finish(ended({ _tag: 'skipped' }))
+        }
+
+        const round = progress.rounds.length + 1
+
+        const record = (label: 'base' | 'head', junit: string | undefined) => {
+            if (junit !== undefined) {
+                progress = { ...progress, junit: new Map([...progress.junit, [`${round}-${label}.xml`, junit]]) }
+            }
+        }
+
+        const conclude = (
+            base: RunResults,
+            head: RunResults,
+            verdicts: ReturnType<typeof judge>,
+            tests: Option.Option<{ readonly branch: string; readonly commit: string }>,
+        ) => {
+            const outcome = outcomeOf(verdicts.items)
+            const detail = detailOf(base, head)
+            const { pending: _pending, ...settled } = progress
+            progress = {
+                ...settled,
+                rounds: [
+                    ...progress.rounds,
+                    { head: input.head, outcome, ...verdicts, ...(detail !== undefined && { detail }) },
+                ],
+            }
+
+            return finish(
+                ended({
+                    _tag: outcome,
+                    ...verdicts,
+                    ...Option.match(tests, { onNone: () => ({}), onSome: (published) => ({ tests: published }) }),
+                    ...(detail !== undefined && { detail }),
+                }),
+            )
+        }
+
+        const frozen = Option.filter(
+            previous,
+            (stored) =>
+                stored.progress.planDigest === plan.digest &&
+                stored.progress.tests !== undefined &&
+                stored.progress.published !== undefined &&
+                stored.progress.baseResults !== undefined,
+        )
+
+        if (Option.isSome(frozen)) {
+            const stored = frozen.value.progress
+            const files = stored.tests?.files ?? []
+            const baseResults = stored.baseResults ?? { _tag: 'blocked', detail: 'no base run was recorded' }
+            const branch = `loopfab/verify/${input.id}`
+            const published = { branch, commit: stored.published ?? '' }
+            progress = { ...progress, ...stored, head: input.head, junit: progress.junit, checkpoint: Option.none() }
+
+            for (const file of files) {
+                if (yield* hasPath(source, input.head, file.path, false)) {
+                    const head: RunResults = { _tag: 'blocked', detail: `${file.path} already exists at the new head` }
+
+                    return yield* conclude(baseResults, head, judge(plan, baseResults, head), Option.some(published))
+                }
+            }
+
+            yield* git('scratch', source, 'seed-frozen-tests', fetchArgs(repository, published.commit))
+            const tree = yield* overlayTree(directory, source, input.head, files)
+            const headRun = yield* runTests(input, 'head', directory, source, tree, files)
+            record('head', headRun.junit)
+
+            return yield* conclude(
+                baseResults,
+                headRun.results,
+                judge(plan, baseResults, headRun.results),
+                Option.some(published),
+            )
+        }
+
+        progress = {
+            ...progress,
+            planDigest: plan.digest,
+            plan: plan.items,
+            ...Option.match(resumable, {
+                onNone: () => ({}),
+                onSome: (stored) =>
+                    stored.progress.planDigest === plan.digest
+                        ? {
+                              repairs: stored.progress.repairs,
+                              ...(stored.progress.pending !== undefined && { pending: stored.progress.pending }),
+                              checkpoint: stored.progress.checkpoint,
+                              session: stored.progress.session,
+                          }
+                        : {},
+            }),
+        }
+        yield* save('running', progress)
+
+        const attemptInput = { ...input, base: input.head }
+        const session = yield* openSession(attemptInput, source, progress.checkpoint, progress.session)
+
+        const attempt = (prompt: string) =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const turnDirectory = yield* scratchDirectory
+                    const turnSource = yield* seedSource(turnDirectory, repository, input.head)
+                    yield* git('scratch', turnSource, 'seed-verify-base', fetchArgs(repository, input.base))
+                    const retry = Effect.fnUntraced(function* (
+                        turnSource: string,
+                        prompt: string,
+                        commit: Option.Option<string>,
+                    ) {
+                        const checkpoint = yield* keepCheckpoint(repository, session, turnSource, commit)
+                        progress = { ...progress, ...checkpoint, repairs: progress.repairs + 1, pending: prompt }
+                        yield* save('running', progress)
+
+                        return { _tag: 'repair' } as const
+                    })
+                    const capture = yield* captureCandidate(attemptInput, session, prompt, turnDirectory)
+
+                    if (capture._tag === 'quota' || capture._tag === 'agent-error') {
+                        return { _tag: 'ended', outcome: ended(capture) } as const
+                    }
+
+                    const canRepair = progress.repairs < input.maxRepairs
+
+                    if (capture._tag === 'no-changes') {
+                        return canRepair
+                            ? yield* retry(
+                                  turnSource,
+                                  rejectionPrompt('no test files were added', input.acceptance.paths),
+                                  Option.none(),
+                              )
+                            : ({ _tag: 'ended', outcome: ended({ _tag: 'invalid-candidate' }) } as const)
+                    }
+
+                    const { commit } = capture.bundle
+
+                    if (!(yield* fetchCandidate(turnSource, input.head, capture.bundle.hostPath, commit))) {
+                        return { _tag: 'ended', outcome: ended({ _tag: 'invalid-candidate' }) } as const
+                    }
+
+                    yield* git(
+                        'state',
+                        repository,
+                        'keep-candidate',
+                        fetchArgs(turnSource, `+${commit}:${candidateReference(input.id, commit)}`),
+                    )
+                    const intake = yield* intakeCandidate(turnSource, input.head, commit, input.acceptance.paths)
+
+                    if (intake._tag === 'rejected') {
+                        return canRepair
+                            ? yield* retry(
+                                  turnSource,
+                                  rejectionPrompt(intake.detail, input.acceptance.paths),
+                                  Option.some(commit),
+                              )
+                            : ({
+                                  _tag: 'ended',
+                                  outcome: ended({
+                                      _tag: 'invalid-candidate',
+                                      ...(intake.path !== '' && { path: intake.path }),
+                                  }),
+                              } as const)
+                    }
+
+                    const files: readonly AcceptanceFile[] = intake.files
+                    const baseTree = yield* overlayTree(turnDirectory, turnSource, input.base, files)
+                    const headTree = yield* overlayTree(turnDirectory, turnSource, input.head, files)
+                    const baseRun = yield* runTests(input, 'base', turnDirectory, turnSource, baseTree, files)
+                    const headRun = yield* runTests(input, 'head', turnDirectory, turnSource, headTree, files)
+                    const verdicts = judge(plan, baseRun.results, headRun.results)
+                    const weak: readonly ItemVerdict[] = verdicts.items.filter(
+                        (verdict) => requiresRepair(verdict) && verdict.reason !== 'base-unusable',
+                    )
+
+                    if (canRepair && weak.length > 0 && headRun.results._tag === 'ran') {
+                        return yield* retry(turnSource, repairPrompt(plan.items, weak), Option.some(commit))
+                    }
+
+                    record('base', baseRun.junit)
+                    record('head', headRun.junit)
+                    progress = {
+                        ...progress,
+                        tests: { candidate: commit, files },
+                        baseResults: baseRun.results,
+                    }
+                    const published = yield* publishTree(
+                        { ...attemptInput, message: `loopfab acceptance tests for ${input.id}` },
+                        repository,
+                        turnSource,
+                        headTree,
+                        `loopfab/verify/${input.id}`,
+                        Option.flatMap(recorded, (stored) => Option.fromNullishOr(stored.progress.published)),
+                    )
+
+                    if (published._tag !== 'published') {
+                        return { _tag: 'ended', outcome: ended({ _tag: 'branch-conflict' }) } as const
+                    }
+
+                    progress = { ...progress, published: published.commit }
+
+                    return {
+                        _tag: 'concluded',
+                        base: baseRun.results,
+                        head: headRun.results,
+                        verdicts,
+                        tests: { branch: published.branch, commit: published.commit },
+                    } as const
+                }),
+            )
+
+        let step = yield* attempt(
+            progress.pending ?? writePrompt(plan.items, input.acceptance.paths, input.acceptance.command),
+        )
+
+        while (step._tag === 'repair') {
+            step = yield* attempt(progress.pending ?? '')
+        }
+
+        if (step._tag === 'ended') {
+            if (step.outcome._tag !== 'quota') {
+                const { pending: _pending, ...settled } = progress
+                progress = settled
+            }
+
+            return yield* finish(step.outcome)
+        }
+
+        return yield* conclude(step.base, step.head, step.verdicts, Option.some(step.tests))
+    })
+
+    return yield* Effect.scoped(run)
+})
