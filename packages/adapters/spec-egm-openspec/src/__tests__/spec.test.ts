@@ -317,3 +317,120 @@ describe('OpenSpec check output', () => {
         }),
     )
 })
+
+const delta = (spec: string, operation: string, name: string, scenarios: readonly string[]) => {
+    const requirement = {
+        name,
+        text: `${name} SHALL hold.`,
+        scenarios: scenarios.map((scenario) => ({
+            name: scenario,
+            rawText: `- **WHEN** ${scenario}\n- **THEN** it holds`,
+        })),
+    }
+
+    return {
+        spec,
+        operation,
+        description: `${operation} requirement: ${name}`,
+        requirement,
+        requirements: [requirement],
+    }
+}
+
+const shown = (deltas: readonly object[], exitCode = 0) => ({
+    exitCode,
+    stdout: JSON.stringify({ id: 'add-farewell', title: 'add-farewell', deltaCount: deltas.length, deltas }),
+    stderr: '',
+})
+
+const scenarios = (output: { exitCode: number; stdout: string; stderr: string }) =>
+    Effect.gen(function* () {
+        const spec = yield* Spec
+
+        return yield* spec.scenarios('add-farewell').read(output)
+    }).pipe(Effect.provide(makeOpenSpec()))
+
+describe('OpenSpec scenarios', () => {
+    it.effect('shows only the deltas of the change in the guest', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+
+            expect(spec.scenarios('add-farewell').command).toBe(
+                "openspec show 'add-farewell' --type change --json --deltas-only --no-interactive --no-color",
+            )
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
+
+    it.effect('lists the scenarios of added and modified requirements in delta order', () =>
+        Effect.gen(function* () {
+            const listed = yield* scenarios(
+                shown([
+                    delta('cli/greet', 'ADDED', 'Say farewell', ['Farewell', 'No name']),
+                    delta('cli/wave', 'MODIFIED', 'Say hello', ['Hello', 'Loud', 'Quiet']),
+                ]),
+            )
+
+            expect(
+                listed.map(({ capability, requirement, scenario, operation }) => [
+                    capability,
+                    requirement,
+                    scenario,
+                    operation,
+                ]),
+            ).toEqual([
+                ['cli/greet', 'Say farewell', 'Farewell', 'added'],
+                ['cli/greet', 'Say farewell', 'No name', 'added'],
+                ['cli/wave', 'Say hello', 'Hello', 'modified'],
+                ['cli/wave', 'Say hello', 'Loud', 'modified'],
+                ['cli/wave', 'Say hello', 'Quiet', 'modified'],
+            ])
+            expect(listed[0]).toEqual({
+                capability: 'cli/greet',
+                requirement: 'Say farewell',
+                scenario: 'Farewell',
+                operation: 'added',
+                text: '- **WHEN** Farewell\n- **THEN** it holds',
+            })
+        }),
+    )
+
+    it.effect('lists nothing for removed and renamed requirements', () =>
+        Effect.gen(function* () {
+            const renamed = {
+                spec: 'cli/greet',
+                operation: 'RENAMED',
+                description: 'Rename requirement from "Wave" to "Wave twice"',
+                rename: { from: 'Wave', to: 'Wave twice' },
+            }
+
+            expect(yield* scenarios(shown([delta('cli/greet', 'REMOVED', 'Bow', []), renamed]))).toEqual([])
+        }),
+    )
+
+    it.effect.each([
+        {
+            name: 'an unknown change',
+            output: {
+                exitCode: 1,
+                stdout: JSON.stringify({
+                    status: [{ severity: 'error', code: 'unknown_item', message: "Unknown item 'add-farewell'." }],
+                }),
+                stderr: '',
+            },
+            detail: 'the change add-farewell was not found',
+        },
+        { name: 'a failed command', output: shown([], 2), detail: 'openspec show exited 2' },
+        {
+            name: 'unreadable output',
+            output: { exitCode: 0, stdout: 'not json', stderr: '' },
+            detail: 'no readable deltas',
+        },
+    ])('fails on $name', ({ output: printed, detail }) =>
+        Effect.gen(function* () {
+            const error = yield* Effect.flip(scenarios(printed))
+
+            expect(error).toBeInstanceOf(SpecError)
+            expect(error.detail).toContain(detail)
+        }),
+    )
+})

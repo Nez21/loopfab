@@ -21,6 +21,8 @@ export type {
     SpecProblem,
     SpecReviewAssignment,
     SpecReviewStage,
+    SpecScenario,
+    SpecScenarios,
 } from './spec.ts'
 export { EventReporter, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
 export type { EventSource, RunEvent } from './events.ts'

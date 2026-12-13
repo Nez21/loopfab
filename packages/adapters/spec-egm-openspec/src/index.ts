@@ -1,5 +1,5 @@
 import { Spec, SpecError, listProblems } from '@loopfab/contracts'
-import type { CheckOutput, SpecProblem, SpecReviewStage, WorkItem } from '@loopfab/contracts'
+import type { CheckOutput, SpecProblem, SpecReviewStage, SpecScenario, WorkItem } from '@loopfab/contracts'
 import { Effect, Layer, Option, Schema } from 'effect'
 
 const SEPARATOR = '\u{1E}'
@@ -41,6 +41,23 @@ const decodeJson = <Report extends Schema.Top & { readonly DecodingServices: nev
 const readValidate = decodeJson(ValidateReport)
 const readStatus = decodeJson(StatusReport)
 const readMissing = decodeJson(MissingReport)
+
+const DeltaReport = Schema.Struct({
+    deltas: Schema.Array(
+        Schema.Struct({
+            spec: Schema.String,
+            operation: Schema.String,
+            requirement: Schema.optionalKey(
+                Schema.Struct({
+                    name: Schema.String,
+                    scenarios: Schema.Array(Schema.Struct({ name: Schema.String, rawText: Schema.String })),
+                }),
+            ),
+        }),
+    ),
+})
+
+const readDeltas = decodeJson(DeltaReport)
 
 const broken = (detail: string) => Effect.fail(new SpecError({ detail }))
 
@@ -114,6 +131,55 @@ const problems = (item: WorkItem, output: CheckOutput) =>
         }
 
         return Effect.succeed(found)
+    })
+
+const operationOf = (operation: string): SpecScenario['operation'] | undefined => {
+    if (operation === 'ADDED') {
+        return 'added'
+    }
+
+    if (operation === 'MODIFIED') {
+        return 'modified'
+    }
+
+    return undefined
+}
+
+const scenariosOf = (id: string, output: CheckOutput) =>
+    Effect.suspend((): Effect.Effect<readonly SpecScenario[], SpecError> => {
+        if (Option.isSome(readMissing(output.stdout))) {
+            return broken(`the change ${id} was not found`)
+        }
+
+        if (output.exitCode !== 0) {
+            return broken(`openspec show exited ${output.exitCode}`)
+        }
+
+        const report = readDeltas(output.stdout)
+
+        if (Option.isNone(report)) {
+            return broken('openspec show printed no readable deltas')
+        }
+
+        return Effect.succeed(
+            report.value.deltas.flatMap((delta) => {
+                const operation = operationOf(delta.operation)
+
+                if (operation === undefined || delta.requirement === undefined) {
+                    return []
+                }
+
+                const requirement = delta.requirement.name
+
+                return delta.requirement.scenarios.map((scenario) => ({
+                    capability: delta.spec,
+                    requirement,
+                    scenario: scenario.name,
+                    operation,
+                    text: scenario.rawText,
+                }))
+            }),
+        )
     })
 
 const planningGuidance = `Read the issue and relevant specs and code before deciding whether to brainstorm. Draft directly if the problem, in/out scope, observable behavior, and success criteria are settled and no consequential tradeoff remains. Brainstorm only when a missing answer or competing option could change requirements, scope, compatibility, risk, or design direction. Look up facts before asking; leave reversible implementation details to the draft.
@@ -304,5 +370,9 @@ export const makeOpenSpec = (): Layer.Layer<Spec> =>
             directory: `openspec/changes/${id}`,
             command: archiveCommand(id),
             paths: ['openspec/'],
+        }),
+        scenarios: (id) => ({
+            command: `openspec show '${id}' --type change --json --deltas-only --no-interactive --no-color`,
+            read: (output) => scenariosOf(id, output),
         }),
     })

@@ -48,6 +48,14 @@ export interface SpecArchive {
     readonly paths: readonly string[]
 }
 
+export interface SpecScenario {
+    readonly capability: string
+    readonly requirement: string
+    readonly scenario: string
+    readonly operation: 'added' | 'modified'
+    readonly text: string
+}
+
 export interface CheckOutput {
     readonly exitCode: number
     readonly stdout: string
@@ -57,6 +65,11 @@ export interface CheckOutput {
 export interface SpecProblem {
     readonly path?: string
     readonly message: string
+}
+
+export interface SpecScenarios {
+    readonly command: string
+    readonly read: (output: CheckOutput) => Effect.Effect<readonly SpecScenario[], SpecError>
 }
 
 export class SpecError extends Schema.TaggedError<SpecError>()('spec-error', {
@@ -74,6 +87,7 @@ export class Spec extends Context.Service<
         readonly implementation: (id: string) => SpecImplementation
         readonly conformance: (id: string) => SpecConformance
         readonly archive: (id: string) => SpecArchive
+        readonly scenarios: (id: string) => SpecScenarios
     }
 >()('@loopfab/contracts/Spec') {}
 

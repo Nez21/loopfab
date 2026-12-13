@@ -31,6 +31,7 @@ const spec = Layer.succeed(Spec, {
     implementation: (id) => ({ directory: `specs/${id}`, prompt: `Implement specs/${id}`, editable: ['tasks.md'] }),
     conformance: (id) => ({ directory: `specs/${id}`, prompt: 'Compare' }),
     archive: (id) => ({ directory: `specs/${id}`, command: 'true', paths: ['specs/'] }),
+    scenarios: () => ({ command: 'true', read: () => Effect.succeed([]) }),
 })
 
 it.live.skipIf(process.env['LOOPFAB_SPEC_STATION_SMOKE'] !== '1')(

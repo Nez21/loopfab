@@ -83,4 +83,5 @@ export const makeSpecFake = (
         implementation: (id) => ({ directory: `specs/${id}`, prompt: `Implement specs/${id}`, editable: ['tasks.md'] }),
         conformance: (id) => ({ directory: `specs/${id}`, prompt: `Compare the code with specs/${id}` }),
         archive: (id) => ({ directory: `specs/${id}`, command: `archive-spec ${id}`, paths: ['specs/'] }),
+        scenarios: (id) => ({ command: `list-scenarios ${id}`, read: () => Effect.succeed([]) }),
     })
