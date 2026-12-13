@@ -7,7 +7,8 @@ import { EffortTier } from './effort.ts'
 import { Filter } from './filter.ts'
 import { Finding } from './finding.ts'
 import { Judge } from './judge.ts'
-import { LENSES, isLedTier } from './lead.ts'
+import { isLedTier } from './lead.ts'
+import { LENSES } from './model.ts'
 
 const PROGRESS = 'progress.json'
 

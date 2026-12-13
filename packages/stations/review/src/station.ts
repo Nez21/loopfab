@@ -34,7 +34,17 @@ import { groupFindings, isGroupFinished, loadReview, makeReviewJournal } from '.
 import type { GroupProgress, Grouping, Progress, Round } from './journal.ts'
 import { JUDGE_FILE, JudgeReport, acceptJudgement, judgePrompt, skippedJudge } from './judge.ts'
 import type { Judge } from './judge.ts'
-import { LEAD_FILE, LENSES, LeadReport, acceptShards, isLedTier, leadPrompt, lensFocus, shardLimits } from './lead.ts'
+import {
+    LEAD_FILE,
+    LeadReport,
+    acceptShards,
+    isLedTier,
+    leadPrompt,
+    lensFocus,
+    matchingRules,
+    planLenses,
+    shardLimits,
+} from './lead.ts'
 import type { ReviewGroup, ReviewPlan, ReviewPlanInput, ReviewRule } from './model.ts'
 import { planReview } from './plan.ts'
 import { INPUT, agentTurn, prepareInput, prepareWorkspace } from './turn.ts'
@@ -601,9 +611,26 @@ const planGroups = Effect.fnUntraced(function* (
     }
 
     const reviewed = reviewedFiles(plan.files)
+    const matching = matchingRules(plan)
     const inputs = yield* prepareInput(
         directory,
         new Map([
+            ...(matching.length === 0
+                ? []
+                : [
+                      [
+                          'rules.json',
+                          JSON.stringify(
+                              matching.map(({ id, tags, description, paths, exclude }) => ({
+                                  id,
+                                  tags,
+                                  description,
+                                  paths,
+                                  exclude,
+                              })),
+                          ),
+                      ] as const,
+                  ]),
             [
                 'files.json',
                 JSON.stringify(
@@ -624,7 +651,7 @@ const planGroups = Effect.fnUntraced(function* (
         directory,
         workspace,
         inputs,
-        prompt: leadPrompt(shardLimits(plan.files, tier)),
+        prompt: leadPrompt(shardLimits(plan.files, tier), matching.length > 0),
         reportFile: LEAD_FILE,
         schema: LeadReport,
     })
@@ -633,17 +660,20 @@ const planGroups = Effect.fnUntraced(function* (
         return 'quota' as const
     }
 
-    const shards = turn._tag === 'reported' ? acceptShards(plan.files, turn.value.shards, tier) : undefined
+    const shards = turn._tag === 'reported' ? acceptShards(plan.files, turn.value.shards, tier, matching) : undefined
     const groups = shards ?? plan.groups
-    const lenses = LENSES.filter((lens) =>
-        lens === 'tests' ? plan.effort.signals.includes('tests') : groups.length >= 2,
+    const lenses = planLenses(
+        plan,
+        groups.length,
+        matching,
+        shards === undefined || turn._tag !== 'reported' ? [] : turn.value.lenses,
     )
 
     return {
         grouping: shards === undefined ? ('fallback' as const) : ('lead' as const),
         groups: [
             ...groups.map((group) => pending(group)),
-            ...lenses.map((lens): GroupProgress => ({ ...pending({ ...groupOf(reviewed), rules: [] }), lens })),
+            ...lenses.map(({ lens, rules }): GroupProgress => ({ ...pending({ ...groupOf(reviewed), rules }), lens })),
         ],
     }
 })

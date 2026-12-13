@@ -24,7 +24,7 @@ export { GROUP_CONCURRENCY, REPORT_FILE, loadReviewRun, runReview } from './stat
 export { JUDGE_FILE } from './judge.ts'
 export type { Judge } from './judge.ts'
 export { LEAD_FILE } from './lead.ts'
-export type { Lens } from './lead.ts'
+export type { Lens } from './model.ts'
 export type { DroppedFinding, ReviewInput, ReviewOutcome, ReviewRun, ReviewSummary } from './station.ts'
 export { CONFORMANCE_FILE, DIMENSIONS } from './conformance.ts'
 export type { Conformance, ConformanceFinding } from './conformance.ts'

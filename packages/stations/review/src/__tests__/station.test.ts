@@ -478,6 +478,82 @@ describe('lead turn', () => {
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
 
+    it.effect('gives the lead the matching rules and routes tagged and attached rules', (context) => {
+        const { commit, reviewInput, sandbox, turns, leads } = stationFixture(context, {
+            base: {
+                '.loopfab/review/rules/secrets.md':
+                    "---\npaths: ['src/**']\ntags: [security]\ndescription: No secrets.\n---\nSecrets rule.\n",
+                '.loopfab/review/rules/loops.md': "---\npaths: ['lib/**']\ntags: [performance]\n---\nLoops rule.\n",
+                '.loopfab/review/rules/naming.md': "---\npaths: ['lib/**']\n---\nNaming rule.\n",
+                '.loopfab/review/rules/unused.md': "---\npaths: ['docs/**']\ntags: [contracts]\n---\nUnused rule.\n",
+            },
+            lead: () => ({
+                report: {
+                    shards: [
+                        { files: ['src/a.ts', 'src/b.ts'], brief: 'brief 1', rules: ['naming', 'unused', 'nope'] },
+                        { files: ['lib/c.ts', 'lib/d.ts'], brief: 'brief 2' },
+                    ],
+                    lenses: [
+                        { lens: 'security', rules: ['naming'] },
+                        { lens: 'tests', rules: ['naming'] },
+                    ],
+                },
+            }),
+            reply: () => report(),
+        })
+        const head = commit(FOUR_FILES)
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { effort: LED }))
+
+            expect(leads[0]?.prompt).toContain('rules.json')
+            expect(JSON.parse(leads[0]?.inputs['rules.json'] ?? '')).toEqual([
+                { id: 'loops', tags: ['performance'], paths: ['lib/**'], exclude: [] },
+                { id: 'naming', tags: [], paths: ['lib/**'], exclude: [] },
+                { id: 'secrets', tags: ['security'], description: 'No secrets.', paths: ['src/**'], exclude: [] },
+            ])
+            expect(outcome.groups.map(({ rules, lens }) => [lens ?? 'shard', rules])).toEqual([
+                ['shard', ['naming', 'secrets']],
+                ['shard', ['loops', 'naming']],
+                ['contracts', []],
+                ['security', ['naming', 'secrets']],
+                ['performance', ['loops']],
+            ])
+
+            const security = turns.find((turn) => turn.prompt.includes('security lens'))
+
+            expect(Object.keys(security?.inputs ?? {}).filter((name) => name.startsWith('rules/'))).toEqual([
+                'rules/naming.md',
+                'rules/secrets.md',
+            ])
+            expect(turns.find((turn) => turn.prompt.includes('performance lens'))?.inputs['rules/loops.md']).toBe(
+                'Loops rule.',
+            )
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('runs the security lens on sensitive files and keeps tagged rules in the fallback', (context) => {
+        const { commit, reviewInput, sandbox, leads } = stationFixture(context, {
+            base: { '.loopfab/review/rules/secrets.md': "---\npaths: ['src/**']\ntags: [security]\n---\nSecrets.\n" },
+            lead: () => 'none',
+            reply: () => report(),
+        })
+        const head = commit(FOUR_FILES)
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { effort: { mode: 'led', sensitive: ['lib/**'] } }))
+
+            expect(leads[0]?.prompt).toContain('rules.json')
+            expect(outcome.grouping).toBe('fallback')
+            expect(outcome.groups.map(({ rules, lens }) => [lens ?? 'shard', rules])).toEqual([
+                ['shard', []],
+                ['shard', ['secrets']],
+                ['contracts', []],
+                ['security', ['secrets']],
+            ])
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
     it.effect('runs the tests lens for changed tests and no lens for one shard', (context) => {
         const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
             base: { 'src/__tests__/a.test.ts': 'expect(a).toBe(0)\n' },

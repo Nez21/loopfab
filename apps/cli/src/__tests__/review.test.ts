@@ -95,7 +95,8 @@ describe('loopfab review --preview', () => {
         Effect.gen(function* () {
             const { repository, base, publish } = yield* recordedFixture(context, {
                 '.loopfab/config.yaml': "version: 1\nreview:\n  exclude: ['src/generated/**']\n",
-                '.loopfab/review/rules/errors.md': "---\npaths: ['src/**']\n---\nErrors carry context.\n",
+                '.loopfab/review/rules/errors.md':
+                    "---\npaths: ['src/**']\ntags: [security, tests]\n---\nErrors carry context.\n",
             })
             const head = publish({
                 'src/app.ts': 'one\ntwo\n',
@@ -109,7 +110,7 @@ describe('loopfab review --preview', () => {
                 'review: fix-widget',
                 `base: ${base}`,
                 `head: ${head}`,
-                'rules: errors',
+                'rules: errors [security, tests]',
                 'files: 1 reviewed, 2 skipped',
                 '  skip   .env: secret',
                 '  review src/app.ts: 2 changed line(s), rules: errors',
@@ -542,7 +543,7 @@ describe('loopfab review', () => {
                 grouping: 'lead',
                 groups: [
                     { files: ['src/app.ts'], rules: [], rounds: [], done: true, brief: 'brief' },
-                    { files: ['src/app.ts'], rules: [], rounds: [], done: true, lens: 'contracts' },
+                    { files: ['src/app.ts'], rules: ['secrets'], rounds: [], done: true, lens: 'security' },
                 ],
                 judge: { status: 'complete', verdict: 'incorrect', explanation: 'The guard is missing.' },
             }
@@ -557,7 +558,7 @@ describe('loopfab review', () => {
             const status = reviewStatusLines('a', { status: 'finished', outcome })
 
             expect(status).toContain('grouping: lead')
-            expect(status).toContain('lens contracts: done, 0 round(s), files: src/app.ts')
+            expect(status).toContain('lens security: done, 0 round(s), files: src/app.ts, rules: secrets')
             expect(status.slice(-3)).toEqual([
                 'verdict: incorrect',
                 '    The guard is missing.',

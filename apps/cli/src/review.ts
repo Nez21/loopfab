@@ -70,7 +70,7 @@ const planLines = (id: string, plan: ReviewPlan, maxFileLines: number, protect: 
         `review: ${protect(id)}`,
         `base: ${protect(plan.base)}`,
         `head: ${protect(plan.head)}`,
-        `rules: ${listOf(plan.rules.map((rule) => protect(rule.id)))}`,
+        `rules: ${listOf(plan.rules.map((rule) => protect(rule.id) + (rule.tags.length === 0 ? '' : ` [${rule.tags.join(', ')}]`)))}`,
         `files: ${reviewed} reviewed, ${plan.files.length - reviewed} skipped`,
         ...plan.files.map((decision) => describeFile(decision, maxFileLines, protect)),
         effortLine(plan.effort),
@@ -369,7 +369,7 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
         `outcome: ${run.status === 'running' ? 'in progress' : describeReview(outcome)}`,
         ...outcome.groups.map(
             (group, index) =>
-                `${groupName(group, index)}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}`,
+                `${groupName(group, index)}: ${group.done ? 'done' : 'pending'}, ${group.rounds.length} round(s), files: ${group.files.join(', ')}${group.rules.length === 0 ? '' : `, rules: ${group.rules.join(', ')}`}`,
         ),
         ...(outcome.conformance === undefined ? [] : [`conformance: ${outcome.conformance.status}`]),
         ...(outcome.aggregation === undefined

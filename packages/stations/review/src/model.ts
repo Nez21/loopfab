@@ -49,11 +49,16 @@ export type FileDecision =
     | { readonly _tag: 'reviewed'; readonly file: ChangedFile; readonly rules: readonly string[] }
     | { readonly _tag: 'skipped'; readonly file: ChangedFile; readonly reason: SkipReason }
 
+export const LENSES = ['tests', 'contracts', 'security', 'performance'] as const
+export type Lens = (typeof LENSES)[number]
+
 export interface ReviewRule {
     readonly id: string
     readonly path: string
     readonly paths: readonly string[]
     readonly exclude: readonly string[]
+    readonly tags: readonly Lens[]
+    readonly description?: string
     readonly text: string
 }
 

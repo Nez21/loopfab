@@ -5,6 +5,15 @@ paths:
 # Optional. Path globs the rule skips even when `paths` matches.
 exclude:
   - 'src/**/__tests__/**'
+# Optional. In led reviews the rule also goes to the whole-change reviewer
+# (lens) of each tag: contracts, tests, security or performance. A tag on a
+# rule that matches a changed file starts that lens. Without tags the rule
+# reaches only the reviewers of the matching files.
+tags:
+  - security
+# Optional. One line of at most 200 characters that tells the lead reviewer
+# what the rule checks, so it can attach the rule to other reviewers.
+description: Errors carry context and never include secrets.
 ---
 
 The rule id is the file path below .loopfab/review/rules/ without `.md`, so

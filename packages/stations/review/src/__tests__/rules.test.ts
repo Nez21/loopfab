@@ -69,6 +69,13 @@ describe('review rules', () => {
         { name: 'an empty body', contents: rule("paths: ['**']", '\n  \n'), message: 'has no rule text' },
         { name: 'broken YAML', contents: rule('paths: [a'), message: '' },
         { name: 'duplicate keys', contents: rule('paths: [a]\npaths: [b]'), message: '' },
+        { name: 'an unknown tag', contents: rule("paths: ['**']\ntags: [style]"), message: 'tags' },
+        { name: 'a repeated tag', contents: rule("paths: ['**']\ntags: [tests, tests]"), message: 'tags' },
+        {
+            name: 'a long description',
+            contents: rule(`paths: ['**']\ndescription: ${'x'.repeat(201)}`),
+            message: 'description',
+        },
         {
             name: 'an oversized file',
             contents: rule("paths: ['**']", 'x'.repeat(MAX_RULE_BYTES)),
@@ -89,6 +96,25 @@ describe('review rules', () => {
             expect(refusal._tag).toBe('ReviewRefused')
             expect(refusal).toHaveProperty('reason', expect.stringContaining('.loopfab/review/rules/bad.md: '))
             expect(refusal).toHaveProperty('reason', expect.stringContaining(message))
+        }),
+    )
+
+    it.live('reads tags and a description and defaults to no tags', (context) =>
+        Effect.gen(function* () {
+            const { commit, input } = repositoryFixture(context, {
+                '.loopfab/review/rules/secrets.md': rule(
+                    "paths: ['src/**']\ntags: [security, tests]\ndescription: Keep secrets out of logs.",
+                ),
+                '.loopfab/review/rules/plain.md': rule("paths: ['src/**']"),
+            })
+            const head = commit({ 'src/app.ts': 'app\n' })
+
+            const plan = yield* planReview(input(head))
+
+            expect(plan.rules.map(({ id, tags, description }) => ({ id, tags, description }))).toEqual([
+                { id: 'plain', tags: [], description: undefined },
+                { id: 'secrets', tags: ['security', 'tests'], description: 'Keep secrets out of logs.' },
+            ])
         }),
     )
 

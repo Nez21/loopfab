@@ -2,12 +2,14 @@ import { git } from '@loopfab/attempt'
 import { Effect, Schema, SchemaIssue } from 'effect'
 import { parseDocument } from 'yaml'
 
-import { ReviewRefused } from './model.ts'
+import { Text } from './finding.ts'
+import { LENSES, ReviewRefused } from './model.ts'
 import type { ReviewRule } from './model.ts'
 
 export const RULES_DIRECTORY = '.loopfab/review/rules'
 export const MAX_RULES = 100
 export const MAX_RULE_BYTES = 16 * 1024
+const MAX_DESCRIPTION = 200
 
 const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]+) +(\d+|-)\t(.*)$/s
 const FRONTMATTER = /^---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)(.*)$/s
@@ -17,6 +19,8 @@ const Glob = Schema.String.check(Schema.isMinLength(1))
 const RuleFrontmatter = Schema.Struct({
     paths: Schema.Array(Glob).check(Schema.isMinLength(1)),
     exclude: Schema.optionalKey(Schema.Array(Glob)),
+    tags: Schema.optionalKey(Schema.Array(Schema.Literals(LENSES)).check(Schema.isUnique())),
+    description: Schema.optionalKey(Text(MAX_DESCRIPTION)),
 })
 
 const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1()
@@ -78,6 +82,8 @@ const decodeRule = Effect.fnUntraced(function* (path: string, bytes: Buffer) {
         path,
         paths: frontmatter.paths,
         exclude: frontmatter.exclude ?? [],
+        tags: frontmatter.tags ?? [],
+        ...(frontmatter.description !== undefined && { description: frontmatter.description }),
         text: rule,
     } satisfies ReviewRule
 })

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Review rules take optional `tags` (`tests`, `contracts`, `security`, `performance`) and a `description`. In led reviews a tagged rule that matches the change starts the lens of that name and goes to it, `security` and `performance` lenses join the existing ones, and the lead may attach matching rules to shards and lenses. The preview shows rule tags and the status shows each group's rules.
 - Larger reviews are led: a lead turn splits the change into shards with a brief for each reviewer, a contracts lens checks across shards and a tests lens checks changed tests, and a judge turn drops disproved findings, clusters the rest and gives a verdict that `loopfab review` and `loopfab status` print.
 - `loopfab review` sizes the review to the change: small changes get one group and one round without a filter turn, large ones get file groups. Changed tests, a spec change across areas, or files matching `review.sensitive` raise the effort. `--effort` and `review.effort` force `solo` or at least `led`, and the preview and output name the tier.
 - `loopfab review` reports only problems the build introduced. Each finding shows its confidence when it is below high and the review rule it cites. Style and documentation findings that cite no rule are dropped and counted, and a finding quoted under the wrong file of its group is moved to the file that has the code.
