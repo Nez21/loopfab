@@ -41,7 +41,7 @@ import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
 import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, kindOf, routeOf } from './workflow.ts'
-import type { StageStep, Workflow } from './workflow.ts'
+import type { StageStep, Workflow, WorkflowStep } from './workflow.ts'
 
 export const WORKFLOW_NAMESPACE = 'workflow'
 const RECORD_FILE = 'workflow.json'
@@ -510,6 +510,37 @@ const approvalQuestion = (branch: string, commit: string) => ({
     context: `Reply ${APPROVE} to approve, or give the reasons to reject.`,
 })
 
+const runStep = (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    record: WorkflowRecord,
+    current: StepRecord,
+    definition: Exclude<WorkflowStep, { readonly gate: unknown }>,
+    answers: Option.Option<string>,
+) => {
+    if (isTool(definition)) {
+        return runArchiveStep(context, stations, record.steps).pipe(
+            Effect.map((outcome): StepRun => ({ step: current.step, stage: 'archive', outcome })),
+        )
+    }
+
+    if (current.stage === 'build') {
+        return runBuildStep(context, stations, record, definition, current.namespace!).pipe(
+            Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
+        )
+    }
+
+    if (current.stage === 'review') {
+        return runReviewStep(context, stations, record.steps, current.namespace!).pipe(
+            Effect.map((outcome): StepRun => ({ step: current.step, stage: 'review', outcome })),
+        )
+    }
+
+    return runSpecStep(context, stations, record, definition, current.namespace!, answers).pipe(
+        Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
+    )
+}
+
 export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     request: WorkflowRequest,
     stations: WorkflowStations,
@@ -677,29 +708,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             continue
         }
 
-        const stageStep = (stage: StageStep) => {
-            if (current.stage === 'build') {
-                return runBuildStep(context, stations, record, stage, current.namespace!).pipe(
-                    Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
-                )
-            }
-
-            if (current.stage === 'review') {
-                return runReviewStep(context, stations, record.steps, current.namespace!).pipe(
-                    Effect.map((outcome): StepRun => ({ step: current.step, stage: 'review', outcome })),
-                )
-            }
-
-            return runSpecStep(context, stations, record, stage, current.namespace!, stageAnswers).pipe(
-                Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
-            )
-        }
-
-        const step = isTool(definition)
-            ? runArchiveStep(context, stations, record.steps).pipe(
-                  Effect.map((outcome): StepRun => ({ step: current.step, stage: 'archive', outcome })),
-              )
-            : stageStep(definition)
+        const step = runStep(context, stations, record, current, definition, stageAnswers)
         const ran = yield* runStage(step, source, ({ outcome }) => outcome._tag).pipe(
             Effect.provide(makeOpenSpec()),
             Effect.map((success) => ({ _tag: 'ran', run: success }) as const),
