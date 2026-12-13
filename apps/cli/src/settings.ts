@@ -3,7 +3,7 @@ import { Effect, Option } from 'effect'
 
 import { CONFIG_PATH, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
-import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest } from './request.ts'
+import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
 
 export const DEFAULTS = {
     agentTimeoutSeconds: 1800,
@@ -13,6 +13,17 @@ export const DEFAULTS = {
     maxQuestionRounds: 3,
     reviewRounds: 2,
     reviewEffort: 'auto',
+    acceptanceTimeoutSeconds: 600,
+    verifyMaxRepairs: 1,
+    acceptancePaths: [
+        '**/__tests__/**',
+        '**/test/**',
+        '**/tests/**',
+        '**/*.test.*',
+        '**/*.spec.*',
+        '**/*_test.*',
+        '**/test_*',
+    ],
 } as const
 
 interface VmResources {
@@ -128,5 +139,28 @@ export const reviewSettings = Effect.fnUntraced(function* (request: ReviewReques
         agent: yield* agentSettings(request, config),
         rounds: resolve(request.rounds, config.review?.rounds, DEFAULTS.reviewRounds),
         effort: effortOf(request.effort, config),
+    }
+})
+
+export const verifySettings = Effect.fnUntraced(function* (request: VerifyRequest, config: RepositoryConfig) {
+    const acceptance = config.verify?.acceptance
+
+    return {
+        agent: yield* agentSettings(request, config, acceptance?.image ?? config.build?.check?.image),
+        acceptance: {
+            command: yield* required(
+                [request.acceptance.command, configured(acceptance?.command)],
+                missing('acceptance test command', '--acceptance', Option.none(), 'verify.acceptance.command'),
+            ),
+            paths: acceptance?.paths ?? DEFAULTS.acceptancePaths,
+            timeoutMs:
+                resolve(
+                    request.acceptance.timeoutSeconds,
+                    acceptance?.timeoutSeconds,
+                    DEFAULTS.acceptanceTimeoutSeconds,
+                ) * 1000,
+            resources: resourcesOf(acceptance),
+        },
+        maxRepairs: resolve(request.maxRepairs, config.verify?.maxRepairs, DEFAULTS.verifyMaxRepairs),
     }
 })

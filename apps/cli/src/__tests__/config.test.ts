@@ -102,6 +102,8 @@ describe('decodeConfig', () => {
         ['version: 1\nagent:\n  timeoutSeconds: 0\n', 'agent.timeoutSeconds'],
         ['version: 1\nreview:\n  rounds: 0\n', 'review.rounds'],
         ['version: 1\nreview:\n  effort: max\n', 'review.effort'],
+        ['version: 1\nverify:\n  acceptance:\n    timeoutSeconds: 0\n', 'verify.acceptance.timeoutSeconds'],
+        ['version: 1\nverify:\n  acceptance:\n    runner: x\n', 'verify.acceptance.runner'],
         ['version: 1\nagent:\n  cpus: 0\n', 'agent.cpus'],
         ['version: 1\nbuild:\n  check:\n    memoryMib: 1.5\n', 'build.check.memoryMib'],
         ['version: 1\nagent:\n  model: ""\n', 'agent.model'],

@@ -58,12 +58,26 @@ const ReviewConfig = Schema.Struct({
     sensitive: Schema.optionalKey(Schema.Array(Text)),
 })
 
+const VerifyConfig = Schema.Struct({
+    acceptance: Schema.optionalKey(
+        Schema.Struct({
+            command: Schema.optionalKey(Text),
+            paths: Schema.optionalKey(Schema.Array(Text)),
+            timeoutSeconds: Schema.optionalKey(Seconds),
+            image: Schema.optionalKey(Text),
+            ...VmSize,
+        }),
+    ),
+    maxRepairs: Schema.optionalKey(Count),
+})
+
 export const RepositoryConfig = Schema.Struct({
     version: Schema.Literal(1),
     agent: Schema.optionalKey(AgentConfig),
     spec: Schema.optionalKey(SpecConfig),
     build: Schema.optionalKey(BuildConfig),
     review: Schema.optionalKey(ReviewConfig),
+    verify: Schema.optionalKey(VerifyConfig),
     workflows: Schema.optionalKey(Workflows),
 })
 

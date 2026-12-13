@@ -46,7 +46,7 @@ const QUOTA_URL = ['--base-url', 'https://httpbin.org/status/429?x=']
 const summaryOf = (stdout: string) =>
     stdout
         .split('\n')
-        .filter((line) => !line.startsWith('[answer / '))
+        .filter((line) => !/^\[[^\]]+ \/ /.test(line))
         .join('\n')
 
 const fixture = (context: Parameters<typeof repositoryFixture>[0]) => {
@@ -201,6 +201,21 @@ describe.skipIf(!isEnabled)('loopfab spec against real microVMs', () => {
         expect(touched.filter((path) => path.startsWith('openspec/')).every((path) => path.endsWith('/tasks.md'))).toBe(
             true,
         )
+
+        const acceptance =
+            'node --test --test-reporter=junit --test-reporter-destination=$LOOPFAB_JUNIT $LOOPFAB_TEST_FILES'
+        const verified = loopfab(repository, ['verify', 'add-farewell', '--acceptance', acceptance, ...dnsFlags()])
+        const verdicts = summaryOf(verified.stdout)
+
+        expect(verified.stderr).toBe('')
+        expect(verdicts).toMatch(/^verify add-farewell: passed$/m)
+        expect(verdicts).toMatch(/^\[pass\] .+ \(sc:[0-9a-f]{8}\)$/m)
+        expect(verdicts).toMatch(/^tests: loopfab\/verify\/add-farewell [0-9a-f]{40}$/m)
+        expect(verified.status).toBe(0)
+        expect(git('merge-base', '--is-ancestor', 'loopfab/build/add-farewell', 'loopfab/verify/add-farewell')).toBe('')
+
+        const verifyStatus = loopfab(repository, ['status'])
+        expect(verifyStatus.stdout).toMatch(/^verify\tadd-farewell\tfinished\tpassed$/m)
     }, 3_600_000)
 })
 

@@ -31,6 +31,8 @@ describe('configuration examples', () => {
             expect(config.review?.maxFileLines).toBe(1500)
             expect(config.review?.rounds).toBe(DEFAULTS.reviewRounds)
             expect(config.review?.effort).toBe(DEFAULTS.reviewEffort)
+            expect(config.verify?.acceptance?.timeoutSeconds).toBe(DEFAULTS.acceptanceTimeoutSeconds)
+            expect(config.verify?.maxRepairs).toBe(DEFAULTS.verifyMaxRepairs)
             expect(config.workflows?.['reviewed']?.maxSteps).toBe(DEFAULT_MAX_STEPS)
             expect(Object.keys(workflowsOf(config)).toSorted((left, right) => left.localeCompare(right))).toEqual([
                 'feature',

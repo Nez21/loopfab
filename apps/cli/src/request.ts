@@ -46,3 +46,17 @@ export interface ReviewRequest extends HostRequest {
     readonly rounds: Option.Option<number>
     readonly effort: Option.Option<EffortMode>
 }
+
+export interface VerifyRequest extends HostRequest {
+    readonly cwd: string
+    readonly id: string
+    readonly model: Option.Option<string>
+    readonly agentImage: Option.Option<string>
+    readonly checkImage: Option.Option<string>
+    readonly agentTimeoutSeconds: Option.Option<number>
+    readonly acceptance: {
+        readonly command: Option.Option<string>
+        readonly timeoutSeconds: Option.Option<number>
+    }
+    readonly maxRepairs: Option.Option<number>
+}

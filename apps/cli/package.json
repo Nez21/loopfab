@@ -26,6 +26,7 @@
     "@loopfab/spec": "workspace:*",
     "@loopfab/spec-egm-openspec": "workspace:*",
     "@loopfab/state-gitref": "workspace:*",
+    "@loopfab/verify": "workspace:*",
     "effect": "catalog:",
     "yaml": "catalog:"
   },

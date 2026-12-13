@@ -68,6 +68,20 @@ describe('loopfab review', () => {
     })
 })
 
+describe('loopfab verify', () => {
+    it('takes the work item as its only argument', (context) => {
+        const { repository } = repositoryFixture(context)
+        const result = spawnSync('node', [MAIN, 'verify', 'fix-widget', '--acceptance', 'node --test'], {
+            cwd: repository,
+            encoding: 'utf8',
+            env: childEnv,
+        })
+
+        expect(result.status).toBe(2)
+        expect(result.stderr).toBe('refused: set OPENAI_API_KEY to the API key\n')
+    })
+})
+
 describe('loopfab build --feedback', () => {
     it.for([
         { $name: 'blank', text: ' \n', reason: 'is empty' },
@@ -100,6 +114,7 @@ describe('loopfab spec', () => {
                         {
                             build: () => Effect.die('not a build'),
                             archive: () => Effect.die('not an archive'),
+                            verify: () => Effect.die('not a verify'),
                             review: () => Effect.die('not a review'),
                             spec: (input) => {
                                 inputs.push(input)

@@ -122,6 +122,9 @@ importers:
       '@loopfab/state-gitref':
         specifier: workspace:*
         version: link:../../packages/adapters/state-gitref
+      '@loopfab/verify':
+        specifier: workspace:*
+        version: link:../../packages/stations/verify
       effect:
         specifier: 'catalog:'
         version: 4.1.5

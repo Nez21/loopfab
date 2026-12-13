@@ -1,0 +1,164 @@
+import type { StageFailure } from '@loopfab/build'
+import type { RunState, Spec } from '@loopfab/contracts'
+import type { Sandbox } from '@loopfab/sandbox'
+import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
+import { makeGitRunState } from '@loopfab/state-gitref'
+import { loadVerify } from '@loopfab/verify'
+import type { AcceptanceItem, ItemVerdict, RecordedVerify, VerifyInput, VerifyOutcome } from '@loopfab/verify'
+import { Cause, Clock, Effect, Option } from 'effect'
+
+import { agentAccess } from './agent.ts'
+import { builtScope } from './built.ts'
+import { Refused } from './errors.ts'
+import { runStage } from './lifecycle.ts'
+import type { Protect } from './output.ts'
+import { authorOf, checkHost, checkSandbox } from './preflight.ts'
+import type { VerifyRequest } from './request.ts'
+import { verifySettings } from './settings.ts'
+import { runReferenceOf } from './stage.ts'
+
+export type Verify = (input: VerifyInput) => Effect.Effect<VerifyOutcome, StageFailure, Sandbox | RunState | Spec>
+
+export interface VerifyResult {
+    readonly id: string
+    readonly outcome: VerifyOutcome
+    readonly plan: readonly AcceptanceItem[]
+}
+
+const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
+    new Refused({ reason: `cannot read the verify run: ${failure.detail ?? failure.operation}` })
+
+export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequest, verify: Verify) {
+    const access = yield* checkHost(request)
+    const scope = yield* builtScope(request.cwd, request.id)
+    const settings = yield* verifySettings(request, scope.config)
+    const author = yield* authorOf(scope.repository)
+    yield* checkSandbox
+
+    const timestamp = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+    const state = makeGitRunState(scope.repository, 'verify')
+    const outcome = yield* runStage(
+        verify({
+            repository: scope.repository,
+            id: request.id,
+            base: scope.base,
+            head: scope.head,
+            identity: { ...author, timestamp },
+            message: `loopfab acceptance tests for ${request.id}`,
+            checkImage: settings.agent.checkImage,
+            acceptance: settings.acceptance,
+            maxRepairs: settings.maxRepairs,
+            ...agentAccess(request, settings.agent, access),
+        }),
+        { workItem: request.id, stage: 'verify', step: 'verify' },
+        (ended) => ended._tag,
+        (cause) => ({ outcome: Cause.hasInterruptsOnly(cause) ? 'interrupted' : 'failed' }),
+    ).pipe(Effect.provide(makeOpenSpec()), Effect.provide(state))
+    const recorded = yield* loadVerify(request.id).pipe(Effect.mapError(unreadable), Effect.provide(state))
+
+    return {
+        id: request.id,
+        outcome,
+        plan: Option.match(recorded, { onNone: () => [], onSome: (run) => run.progress.plan }),
+    } satisfies VerifyResult
+})
+
+const identity: Protect = (text) => text
+
+const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
+
+const scenarioName = (plan: readonly AcceptanceItem[], id: string) => {
+    const item = plan.find((candidate) => candidate.id === id)
+
+    return item === undefined ? id : `${item.capability} / ${item.requirement} / ${item.scenario} (${id})`
+}
+
+const itemLines = (plan: readonly AcceptanceItem[], items: readonly ItemVerdict[], protect: Protect) =>
+    items.flatMap((item) => [
+        `[${item.verdict}] ${protect(scenarioName(plan, item.id))}${item.reason === undefined ? '' : ` [${item.reason}]`}`,
+        ...(item.message === undefined ? [] : indented(protect(item.message))),
+    ])
+
+const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], protect: Protect): string[] => {
+    switch (outcome._tag) {
+        case 'skipped': {
+            return ['no spec change or no scenario to verify']
+        }
+
+        case 'quota':
+
+        case 'branch-conflict': {
+            return []
+        }
+
+        case 'plan-failed': {
+            return [`detail: ${protect(outcome.detail)}`]
+        }
+
+        case 'agent-error': {
+            return [
+                `reason: ${outcome.reason}${outcome.exitCode === undefined ? '' : `, exit code ${outcome.exitCode}`}`,
+            ]
+        }
+
+        case 'invalid-candidate': {
+            return outcome.path === undefined ? [] : [`path: ${protect(outcome.path)}`]
+        }
+
+        default: {
+            return [
+                ...itemLines(plan, outcome.items, protect),
+                ...outcome.orphans.map((token) => `orphan: ${protect(token)}`),
+                ...(outcome.tests === undefined
+                    ? []
+                    : [`tests: ${protect(outcome.tests.branch)} ${protect(outcome.tests.commit)}`]),
+                ...(outcome.detail === undefined ? [] : [`detail: ${protect(outcome.detail)}`]),
+            ]
+        }
+    }
+}
+
+export const verifyOutputLines = (result: VerifyResult, protect: Protect = identity): string[] => [
+    `verify ${protect(result.id)}: ${result.outcome._tag}`,
+    ...verdictLines(result.outcome, result.plan, protect),
+]
+
+export const verifyExitCode = (outcome: VerifyOutcome) => {
+    switch (outcome._tag) {
+        case 'passed':
+
+        case 'skipped': {
+            return 0
+        }
+
+        case 'quota': {
+            return 3
+        }
+
+        default: {
+            return 4
+        }
+    }
+}
+
+export const verifyOutcomeOf = (run: RecordedVerify) =>
+    run.status === 'running' || run.progress.outcome === undefined ? 'in progress' : run.progress.outcome._tag
+
+export const verifyStatusLines = (id: string, run: RecordedVerify): string[] => {
+    const { progress } = run
+    const last = progress.rounds.at(-1)
+
+    return [
+        `run: ${id}`,
+        'stage: verify',
+        `status: ${run.status}`,
+        `base: ${progress.base}`,
+        `head: ${progress.head}`,
+        `plan: ${progress.plan.length} scenario(s), digest ${progress.planDigest}`,
+        `rounds: ${progress.rounds.length}`,
+        `outcome: ${verifyOutcomeOf(run)}`,
+        ...(last === undefined ? [] : itemLines(progress.plan, last.items, identity)),
+        ...(progress.published === undefined ? [] : [`tests: loopfab/verify/${id} ${progress.published}`]),
+        `history: git log ${runReferenceOf('verify', id)}`,
+    ]
+}

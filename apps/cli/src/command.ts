@@ -38,6 +38,8 @@ import {
     summary,
     workflowExitCode,
 } from './summary.ts'
+import { verifyExitCode, verifyOutputLines, verifyWork } from './verify.ts'
+import type { Verify } from './verify.ts'
 import { runWorkflow } from './workflow-run.ts'
 import type { Archive, WorkflowResult } from './workflow-run.ts'
 
@@ -46,6 +48,7 @@ export interface Stations {
     readonly build: Build
     readonly review: Review
     readonly archive: Archive
+    readonly verify: Verify
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
 
@@ -71,9 +74,8 @@ const count = (name: string, description: string, fallback: number) =>
 
 const jsonFlag = Flag.Boolean('json').pipe(Flag.withDescription('Stream events as JSON Lines'), Flag.withDefault(false))
 
-const agentFlags = {
+const hostFlags = {
     json: jsonFlag,
-    issue: Argument.String('issue').pipe(Argument.withDescription('Markdown issue file')),
     agentTimeout: seconds('agent-timeout', 'Agent turn timeout in seconds', DEFAULTS.agentTimeoutSeconds),
     baseUrl: fromEnv('base-url', BASE_URL_ENV, 'Responses API base URL').pipe(
         Flag.withDefault('https://api.openai.com/v1'),
@@ -89,6 +91,11 @@ const agentFlags = {
         Flag.withDescription('Accept private addresses from the --dns resolver'),
         Flag.withDefault(false),
     ),
+}
+
+const agentFlags = {
+    ...hostFlags,
+    issue: Argument.String('issue').pipe(Argument.withDescription('Markdown issue file')),
 }
 
 interface AgentFlags {
@@ -635,5 +642,75 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
     ).pipe(Command.withDescription('Review the code of a published build, or preview the review plan'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, status]))
+    const verify = Command.make(
+        'verify',
+        {
+            ...hostFlags,
+            id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a published build')),
+            acceptance: Flag.String('acceptance').pipe(
+                Flag.withDescription('Shell command that runs the acceptance tests and writes JUnit to $LOOPFAB_JUNIT'),
+                Flag.optional,
+            ),
+            acceptanceTimeout: seconds(
+                'acceptance-timeout',
+                'Acceptance test timeout in seconds',
+                DEFAULTS.acceptanceTimeoutSeconds,
+            ),
+            maxRepairs: count(
+                'max-repairs',
+                'Repair turns allowed for missing or weak tests',
+                DEFAULTS.verifyMaxRepairs,
+            ),
+        },
+        (flags) =>
+            runWithOutput(flags.json, 'verify', write, (key) =>
+                Effect.gen(function* () {
+                    const result = yield* verifyWork(
+                        {
+                            cwd: process.cwd(),
+                            id: flags.id,
+                            baseUrl: flags.baseUrl,
+                            key,
+                            model: flags.model,
+                            agentImage: flags.agentImage,
+                            checkImage: flags.checkImage,
+                            agentTimeoutSeconds: flags.agentTimeout,
+                            dns: flags.dns,
+                            dnsAllowPrivate: flags.dnsAllowPrivate,
+                            acceptance: { command: flags.acceptance, timeoutSeconds: flags.acceptanceTimeout },
+                            maxRepairs: flags.maxRepairs,
+                        },
+                        stations.verify,
+                    ).pipe(
+                        Effect.catchTags({
+                            Refused: (refused) => endRefused(refused, flags.id),
+                            StageFailure: (failure) =>
+                                output
+                                    .error((protect) => failureDetails('verify', failure, protect).join('\n'))
+                                    .pipe(
+                                        Effect.andThen(output.error(rerun)),
+                                        Effect.andThen(
+                                            Effect.fail(new RunEnded({ code: 1, workItem: flags.id, rerunArgs: args })),
+                                        ),
+                                    ),
+                        }),
+                    )
+
+                    yield* output.log((protect) => verifyOutputLines(result, protect).join('\n'))
+
+                    if (result.outcome._tag === 'quota') {
+                        yield* output.log(paused)
+                    }
+
+                    return yield* finish(
+                        result.id,
+                        verifyExitCode(result.outcome),
+                        result.outcome._tag,
+                        result.outcome._tag === 'quota' ? args : undefined,
+                    )
+                }),
+            ),
+    ).pipe(Command.withDescription('Verify a published build with acceptance tests written from its spec scenarios'))
+
+    return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, verify, status]))
 }

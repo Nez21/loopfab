@@ -1,5 +1,5 @@
 import type { StageFailure } from '@loopfab/build'
-import { Spec, WorkItemId } from '@loopfab/contracts'
+import { Spec } from '@loopfab/contracts'
 import type { RunState } from '@loopfab/contracts'
 import { DEFAULT_MAX_FILE_LINES, planReview } from '@loopfab/review'
 import type {
@@ -21,22 +21,19 @@ import type {
 import type { Sandbox } from '@loopfab/sandbox'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Cause, Effect, Option, Schema } from 'effect'
+import { Cause, Effect, Option } from 'effect'
 
 import { agentAccess } from './agent.ts'
-import { loadConfig } from './config.ts'
+import { builtScope } from './built.ts'
 import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
-import { git } from './git.ts'
 import { runStage } from './lifecycle.ts'
 import type { Protect } from './output.ts'
-import { checkHost, checkSandbox, refuse, repositoryOf } from './preflight.ts'
+import { checkHost, checkSandbox, refuse } from './preflight.ts'
 import type { ReviewRequest } from './request.ts'
 import { effortOf, reviewSettings } from './settings.ts'
-import { STAGES, branchOf, runReferenceOf } from './stage.ts'
+import { runReferenceOf } from './stage.ts'
 import { labelLines } from './summary.ts'
-
-const isWorkItemId = (id: string) => Schema.is(WorkItemId)(id)
 
 export const selectionOf = (config: RepositoryConfig): SelectionSettings => ({
     include: config.review?.include ?? [],
@@ -82,34 +79,14 @@ const planLines = (id: string, plan: ReviewPlan, maxFileLines: number, protect: 
     ]
 }
 
+const reviewScope = Effect.fnUntraced(function* (cwd: string, id: string) {
+    const scope = yield* builtScope(cwd, id)
+
+    return { ...scope, selection: selectionOf(scope.config) }
+})
+
 const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
     new Refused({ reason: `cannot plan the review: ${failure.detail ?? failure.operation}` })
-
-const reviewScope = Effect.fnUntraced(function* (cwd: string, id: string) {
-    if (!isWorkItemId(id)) {
-        return yield* refuse(`${id} is not a valid work item id`)
-    }
-
-    const repository = yield* repositoryOf(cwd)
-    const recorded = yield* STAGES.build
-        .load(id)
-        .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, 'build')))
-
-    if (Option.isNone(recorded)) {
-        return yield* refuse(`no build run recorded for ${id}`)
-    }
-
-    const branch = branchOf('build', id)
-    const head = yield* git(repository, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch + '^{commit}'])
-
-    if (head.code !== 0) {
-        return yield* refuse(`${id} has no published build: ${branch} does not exist`)
-    }
-
-    const config = yield* loadConfig(repository, recorded.value.base)
-
-    return { repository, base: recorded.value.base, head: head.stdout.trim(), config, selection: selectionOf(config) }
-})
 
 const refusedPlan = <A, R>(effect: Effect.Effect<A, ReviewRefused | StageFailure, R>) =>
     effect.pipe(

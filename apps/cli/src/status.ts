@@ -1,6 +1,7 @@
 import { RunState } from '@loopfab/contracts'
 import { loadReviewRun } from '@loopfab/review'
 import { makeGitRunState } from '@loopfab/state-gitref'
+import { loadVerify } from '@loopfab/verify'
 import { Effect, Option, Schema } from 'effect'
 
 import { Refused } from './errors.ts'
@@ -8,6 +9,7 @@ import { feedbackNamespace } from './feedback.ts'
 import { git } from './git.ts'
 import { reviewOutcomeOf, reviewStatusLines } from './review.ts'
 import { STAGES } from './stage.ts'
+import { verifyOutcomeOf, verifyStatusLines } from './verify.ts'
 import { WORKFLOW_NAMESPACE, showWorkflowRun } from './workflow-run.ts'
 
 export class UnknownRun extends Schema.TaggedError<UnknownRun>()('UnknownRun', {
@@ -29,6 +31,7 @@ const unreadable = (failure: { readonly operation: string; readonly detail?: str
 const stages = Object.values(STAGES)
 
 const REVIEW_STAGE = 'review'
+const VERIFY_STAGE = 'verify'
 
 const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
     const sections: string[][] = []
@@ -62,6 +65,15 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
 
     if (Option.isSome(review)) {
         sections.push(reviewStatusLines(id, review.value))
+    }
+
+    const verify = yield* loadVerify(id).pipe(
+        Effect.mapError(unreadable),
+        Effect.provide(makeGitRunState(repository, VERIFY_STAGE)),
+    )
+
+    if (Option.isSome(verify)) {
+        sections.push(verifyStatusLines(id, verify.value))
     }
 
     const workflow = yield* showWorkflowRun(id).pipe(
@@ -123,6 +135,17 @@ const listRuns = Effect.fnUntraced(function* (repository: string) {
             lines.push(`${REVIEW_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
         }
     }).pipe(Effect.provide(makeGitRunState(repository, REVIEW_STAGE)))
+
+    yield* Effect.gen(function* () {
+        const state = yield* RunState
+        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+
+        for (const summary of runs) {
+            const run = yield* loadVerify(summary.id).pipe(Effect.mapError(unreadable))
+            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: verifyOutcomeOf })
+            lines.push(`${VERIFY_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
+        }
+    }).pipe(Effect.provide(makeGitRunState(repository, VERIFY_STAGE)))
 
     yield* Effect.gen(function* () {
         const state = yield* RunState

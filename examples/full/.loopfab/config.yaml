@@ -157,6 +157,46 @@ review:
   # Review rules aren't configured here: each Markdown file under
   # .loopfab/review/rules/ is one rule. See review/rules/errors.md.
 
+# `loopfab verify <id>`. A verify agent writes acceptance tests for the
+# scenarios of the spec change, one test per scenario carrying its
+# `[sc:xxxxxxxx]` token in its name. The tests run on the base and on the
+# published build, each in a fresh VM with no network, and the verdict comes
+# from their JUnit report. They are published to loopfab/verify/<id> and
+# frozen: a later build reruns them without an agent.
+verify:
+  acceptance:
+    # Shell command that runs the acceptance tests. The host sets
+    # LOOPFAB_TEST_FILES (the test files, separated by spaces) and
+    # LOOPFAB_JUNIT (where the JUnit XML report must be written).
+    # Flag --acceptance. No default: verify without a command is refused.
+    command: node --test --test-reporter=junit --test-reporter-destination=$LOOPFAB_JUNIT $LOOPFAB_TEST_FILES
+
+    # Globs the verify agent may add test files under. Anything else, and
+    # runner configuration such as package.json, conftest.py, *.config.* or
+    # dotfiles, rejects the candidate.
+    # No flag. Default: **/__tests__/**, **/test/**, **/tests/**, **/*.test.*,
+    # **/*.spec.*, **/*_test.*, **/test_*.
+    paths:
+      - "tests/acceptance/**"
+
+    # Seconds each test run may take before it counts as blocked.
+    # Flag --acceptance-timeout. Default 600.
+    timeoutSeconds: 600
+
+    # Image for the test VMs, pinned by digest.
+    # Flag --check-image. Default: build.check.image, then agent.image.
+    image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
+
+    # Virtual CPUs and memory in MiB for the test VMs. Positive integers.
+    # No flag. Default: the microsandbox default.
+    cpus: 2
+    memoryMib: 4096
+
+  # Repair turns for missing or weak tests and rejected candidates. Each
+  # continues the verify agent's session. 0 disables repairs.
+  # Flag --max-repairs. Default 1.
+  maxRepairs: 1
+
 # `loopfab run <workflow> <issue.md>`.
 #
 # Two workflows are built in. Writing a workflow with the same name here
