@@ -275,13 +275,69 @@ describe.skipIf(!isEnabled)('loopfab review against real microVMs', () => {
 
         expect(reviewed.stderr).toBe('')
         expect(reviewed.status).toBe(4)
-        expect(reviewed.stdout).toMatch(/^review answer: \d+ finding\(s\), 1 group\(s\)\n/m)
-        expect(reviewed.stdout).toMatch(/^\[answer\] - \[\w+ \w+\] src\/total\.mjs:\d+(-\d+)?: /m)
+        expect(summaryOf(reviewed.stdout)).toMatch(/^review answer: \d+ finding\(s\), 1 group\(s\), effort solo\+\n/m)
+        expect(summaryOf(reviewed.stdout)).toMatch(/^\[answer\] - \[\w+ \w+\] src\/total\.mjs:\d+(-\d+)?: /m)
 
         const again = loopfab(repository, ['review', 'answer', ...dnsFlags()])
 
         expect(again.status).toBe(4)
         expect(summaryOf(again.stdout)).toBe(summaryOf(reviewed.stdout))
         expect(loopfab(repository, ['status', 'answer']).stdout).toContain('stage: review\nstatus: finished\n')
+    }, 1_800_000)
+    it('leads a review, runs the lens of a tagged rule and judges the findings', (context) => {
+        requireApi()
+        const { repository, git } = fixture(context)
+        write(
+            repository,
+            '.loopfab/review/rules/secrets.md',
+            "---\npaths: ['src/**']\ntags: [security]\ndescription: Secrets never reach logs.\n---\nNever write tokens, passwords or API keys to logs.\n",
+        )
+        git('add', '.')
+        git('commit', '-m', 'add review rule')
+        const recorded = loopfab(repository, ['build', 'answer.md', '--check', 'node --test', ...QUOTA_URL], QUOTA_API)
+
+        expect(recorded.status).toBe(3)
+
+        git('switch', '--quiet', '-c', 'loopfab/build/answer')
+        write(
+            repository,
+            'src/cart/total.mjs',
+            `export const total = (items) => {
+    let sum = 0
+    for (let index = 0; index <= items.length; index++) {
+        sum += items[index].price
+    }
+    return sum
+}
+`,
+        )
+        write(
+            repository,
+            'src/auth/login.mjs',
+            `export const login = async (user, password, fetchToken) => {
+    const token = await fetchToken(user, password)
+    console.log('login', user, token)
+    return token
+}
+`,
+        )
+        git('add', '.')
+        git('commit', '-m', 'add total and login')
+        git('switch', '--quiet', '-')
+
+        const reviewed = loopfab(repository, ['review', 'answer', '--effort', 'led', ...dnsFlags()])
+
+        expect(reviewed.stderr).toBe('')
+        expect(reviewed.status).toBe(4)
+        expect(summaryOf(reviewed.stdout)).toMatch(/^review answer: \d+ finding\(s\), \d+ group\(s\), effort led\n/m)
+        expect(summaryOf(reviewed.stdout)).toMatch(/^\[answer\] - \[\w+ \w+.*\] src\/cart\/total\.mjs:\d+(-\d+)?: /m)
+        expect(summaryOf(reviewed.stdout)).toMatch(/^\[answer\] - \[\w+ \w+.*\] src\/auth\/login\.mjs:\d+(-\d+)?: /m)
+        expect(summaryOf(reviewed.stdout)).toMatch(/^verdict: incorrect$/m)
+
+        const status = loopfab(repository, ['status', 'answer']).stdout
+
+        expect(status).toContain('stage: review\nstatus: finished\n')
+        expect(status).toContain('grouping: lead\n')
+        expect(status).toMatch(/^lens security: done, 1 round\(s\), files: .*, rules: secrets$/m)
     }, 1_800_000)
 })
