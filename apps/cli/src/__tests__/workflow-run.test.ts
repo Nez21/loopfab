@@ -8,6 +8,7 @@ import { ReviewRefused } from '@loopfab/review'
 import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
+import type { VerifyInput, VerifyOutcome } from '@loopfab/verify'
 import { Effect, Option, Terminal } from 'effect'
 
 import type { Ask } from '../ask.ts'
@@ -42,22 +43,33 @@ type Reply = object | ((call: number) => object | StageFailure | ReviewRefused)
 
 const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT }
 const reviewClean = { _tag: 'clean' }
+const verifyPassed = { _tag: 'passed', items: [], orphans: [] }
+const verifyFailed = {
+    _tag: 'failed',
+    items: [
+        { id: 'sc:600dcafe', verdict: 'pass' },
+        { id: 'sc:0badf00d', verdict: 'fail', message: 'expected Hello, Ada' },
+    ],
+    orphans: [],
+}
 
 interface FakeOptions {
     readonly shouldMark?: boolean
     readonly archive?: Reply
     readonly review?: Reply
+    readonly verify?: Reply
 }
 
 function stations(
     spec: Reply,
     build: Reply,
-    { shouldMark = true, archive = archived, review = reviewClean }: FakeOptions = {},
+    { shouldMark = true, archive = archived, review = reviewClean, verify = verifyPassed }: FakeOptions = {},
 ) {
     const reviewInputs: ReviewInput[] = []
     const specInputs: SpecInput[] = []
     const buildInputs: BuildInput[] = []
     const archiveInputs: ArchiveInput[] = []
+    const verifyInputs: VerifyInput[] = []
     const reply = (respond: Reply, call: number) => (typeof respond === 'function' ? respond(call) : respond)
 
     const specStation: SpecStation = (input) =>
@@ -143,9 +155,28 @@ function stations(
             } as unknown as ReviewOutcome
         })
 
+    const verifyStation: WorkflowStations['verify'] = (input) =>
+        Effect.gen(function* () {
+            verifyInputs.push(input)
+            const answer = reply(verify, verifyInputs.length)
+
+            if (answer instanceof StageFailure) {
+                return yield* answer
+            }
+
+            return { id: input.id, base: input.base, head: input.head, ...answer } as unknown as VerifyOutcome
+        })
+
     return {
-        stations: { spec: specStation, build: buildStation, archive: archiveStation, review: reviewStation },
+        stations: {
+            spec: specStation,
+            build: buildStation,
+            archive: archiveStation,
+            review: reviewStation,
+            verify: verifyStation,
+        },
         reviewInputs,
+        verifyInputs,
         specInputs,
         buildInputs,
         archiveInputs,
@@ -172,7 +203,12 @@ const question = { question: 'Which widget?', options: ['left', 'right'] }
 function workflowFixture(context: Parameters<typeof repositoryFixture>[0], workflow = 'feature') {
     const fixture = repositoryFixture(context)
     const { maxRepairs: _maxRepairs, ...agent } = fixture.request
-    const request: WorkflowRequest = { ...agent, workflow, answers: Option.none() }
+    const request: WorkflowRequest = {
+        ...agent,
+        workflow,
+        acceptance: Option.some('node --test'),
+        answers: Option.none(),
+    }
     const references = () =>
         fixture
             .git('for-each-ref', '--format=%(refname)', 'refs/loopfab/runs')
@@ -232,10 +268,20 @@ describe('runWorkflow', () => {
                         outcome: 'published',
                         commit: BUILD_COMMIT,
                     },
+                    { step: 'verify', stage: 'verify', namespace: 'feature-verify', outcome: 'passed' },
                     { step: 'review', stage: 'review', namespace: 'feature-review-1', outcome: 'clean' },
                     { step: 'archive', stage: 'archive', outcome: 'archived', commit: ARCHIVE_COMMIT },
                 ],
             })
+            expect(fake.verifyInputs).toEqual([
+                expect.objectContaining({
+                    id: 'fix-widget',
+                    base,
+                    head: BUILD_COMMIT,
+                    acceptance: expect.objectContaining({ command: 'node --test' }),
+                    maxRepairs: 1,
+                }),
+            ])
             expect(fake.reviewInputs).toEqual([
                 expect.objectContaining({ id: 'fix-widget', base: SPEC_COMMIT(1), head: BUILD_COMMIT, rounds: 2 }),
             ])
@@ -283,7 +329,7 @@ describe('runWorkflow', () => {
             const result = yield* runAll(request, fake.stations, none)
 
             expect(result).toMatchObject({ _tag: 'ended', end: 'budget-exhausted', note: 'next step: revise' })
-            expect(fake.specInputs.length + fake.buildInputs.length).toBe(6)
+            expect(fake.specInputs.length + fake.buildInputs.length).toBe(10)
             expect(record().end).toBe('budget-exhausted')
         }).pipe(Effect.provide(sandbox)),
     )
@@ -312,7 +358,7 @@ describe('runWorkflow', () => {
             expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
             expect(fake.specInputs).toHaveLength(1)
             expect(fake.buildInputs.map((input) => input.base)).toEqual([SPEC_COMMIT(1), SPEC_COMMIT(1)])
-            expect(record().steps).toHaveLength(4)
+            expect(record().steps).toHaveLength(5)
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -366,6 +412,7 @@ describe('runWorkflow', () => {
             expect(record().steps.map((step: { namespace: string }) => step.namespace)).toEqual([
                 'feature-spec-1',
                 'feature-build-1',
+                'feature-verify',
                 'feature-review-1',
                 undefined,
             ])
@@ -887,12 +934,92 @@ describe('review steps', () => {
             expect(record().steps.map((step: { step: string }) => step.step)).toEqual([
                 'spec',
                 'build',
+                'verify',
                 'review',
                 'fix',
+                'verify',
                 'review',
                 'archive',
             ])
             expect(record().feedback).toContain(`The code review of the build at ${BUILD_COMMIT} found these problems:`)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('sends failed scenarios to a repair build and verifies again', (context) =>
+        Effect.gen(function* () {
+            const { request, base, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, {
+                verify: (call) => (call === 1 ? verifyFailed : verifyPassed),
+            })
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'archive' }) })
+            const body = fake.buildInputs[1]?.workItem.body ?? ''
+            expect(body).toContain(`The acceptance tests of the build at ${BUILD_COMMIT} failed these scenarios:`)
+            expect(body).toContain('- sc:0badf00d')
+            expect(body).toContain('expected Hello, Ada')
+            expect(body).not.toContain('sc:600dcafe')
+            expect(fake.buildInputs[1]).toMatchObject({ base: BUILD_COMMIT, revision: true })
+            expect(fake.verifyInputs.map((input) => [input.base, input.head])).toEqual([
+                [base, BUILD_COMMIT],
+                [base, FIX_COMMIT],
+            ])
+            expect(
+                record().steps.map((step: { step: string; namespace?: string }) => [step.step, step.namespace]),
+            ).toEqual([
+                ['spec', 'feature-spec-1'],
+                ['build', 'feature-build-1'],
+                ['verify', 'feature-verify'],
+                ['repair', 'feature-repair-1'],
+                ['verify', 'feature-verify'],
+                ['review', 'feature-review-1'],
+                ['archive', undefined],
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('ends budget-exhausted when the repair step reaches its run limit', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, { verify: verifyFailed })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'budget-exhausted',
+                note: 'step repair already ran 2 time(s)',
+            })
+            expect(fake.buildInputs).toHaveLength(3)
+            expect(fake.verifyInputs).toHaveLength(3)
+            expect(fake.reviewInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops when verify is blocked', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished, {
+                verify: { _tag: 'blocked', items: [], orphans: [], detail: 'the tests wrote no JUnit file' },
+            })
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'ended',
+                end: 'stop',
+                last: Option.some({ step: 'verify' }),
+            })
+            expect(fake.reviewInputs).toHaveLength(0)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses a verify workflow without an acceptance command before any step', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* refusalOf({ ...request, acceptance: Option.none() }, fake)).toContain(
+                'verify.acceptance.command',
+            )
+            expect(fake.specInputs).toHaveLength(0)
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -922,8 +1049,8 @@ describe('review steps', () => {
                 end: 'budget-exhausted',
                 note: 'next step: repair',
             })
-            expect(fake.buildInputs).toHaveLength(3)
-            expect(fake.reviewInputs).toHaveLength(3)
+            expect(fake.buildInputs).toHaveLength(5)
+            expect(fake.reviewInputs).toHaveLength(5)
         }).pipe(Effect.provide(sandbox)),
     )
 

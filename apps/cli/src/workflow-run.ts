@@ -10,6 +10,8 @@ import type { Sandbox } from '@loopfab/sandbox'
 import type { SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
+import { loadVerify } from '@loopfab/verify'
+import type { AcceptanceItem, VerifyOutcome } from '@loopfab/verify'
 import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { agentAccess, attemptInput } from './agent.ts'
@@ -36,10 +38,12 @@ import type { AgentRequest } from './request.ts'
 import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
-import { buildSettings, reviewSettings, specSettings } from './settings.ts'
+import { buildSettings, reviewSettings, specSettings, verifySettings } from './settings.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
+import { verifyFeedback } from './verify.ts'
+import type { Verify } from './verify.ts'
 import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, kindOf, routeOf } from './workflow.ts'
 import type { StageStep, Workflow, WorkflowStep } from './workflow.ts'
 
@@ -55,6 +59,7 @@ export interface WorkflowRequest extends AgentRequest {
         readonly command: Option.Option<string>
         readonly timeoutSeconds: Option.Option<number>
     }
+    readonly acceptance: Option.Option<string>
     readonly answers: Option.Option<string>
 }
 
@@ -65,11 +70,12 @@ export interface WorkflowStations {
     readonly spec: SpecStation
     readonly archive: Archive
     readonly review: Review
+    readonly verify: Verify
 }
 
 const StepRecord = Schema.Struct({
     step: Schema.String,
-    stage: Schema.Literals(['spec', 'build', 'review', 'approval', 'archive']),
+    stage: Schema.Literals(['spec', 'build', 'review', 'verify', 'approval', 'archive']),
     namespace: Schema.optionalKey(Schema.String),
     outcome: Schema.optionalKey(Schema.String),
     branch: Schema.optionalKey(Schema.String),
@@ -104,6 +110,12 @@ export type StepRun =
     | { readonly step: string; readonly stage: 'approval'; readonly outcome: Decision }
     | { readonly step: string; readonly stage: 'archive'; readonly outcome: ArchiveOutcome }
     | { readonly step: string; readonly stage: 'review'; readonly outcome: ReviewOutcome }
+    | {
+          readonly step: string
+          readonly stage: 'verify'
+          readonly outcome: VerifyOutcome
+          readonly plan: readonly AcceptanceItem[]
+      }
 
 export type WorkflowResult =
     | {
@@ -186,6 +198,7 @@ const buildFeedback = (outcome: BuildOutcome): string => {
 type BuildSettings = Effect.Success<ReturnType<typeof buildSettings>>
 type SpecSettings = Effect.Success<ReturnType<typeof specSettings>>
 type ReviewSettings = Effect.Success<ReturnType<typeof reviewSettings>>
+type VerifySettings = Effect.Success<ReturnType<typeof verifySettings>>
 
 const reviewFeedback = (outcome: ReviewOutcome) =>
     [`The code review of the build at ${outcome.head} found these problems:`, '', ...reviewResultLines(outcome)].join(
@@ -200,6 +213,7 @@ interface WorkflowContext {
     readonly build: Option.Option<BuildSettings>
     readonly spec: Option.Option<SpecSettings>
     readonly review: Option.Option<ReviewSettings>
+    readonly verify: Option.Option<VerifySettings>
 }
 
 const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: WorkflowRequest) {
@@ -257,6 +271,10 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
             yield* cleanWorktree(repository, issuePath)
             yield* refuseExistingBranch(repository, branchOf('spec', id))
             yield* refuseExistingBranch(repository, branchOf('build', id))
+
+            if (Object.values(workflow.steps).some((step) => kindOf(step) === 'verify')) {
+                yield* refuseExistingBranch(repository, `loopfab/verify/${id}`)
+            }
         }
 
         const author = yield* authorOf(repository)
@@ -345,6 +363,36 @@ const runReviewStep = Effect.fnUntraced(function* (
         )
 })
 
+const runVerifyStep = Effect.fnUntraced(function* (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    steps: readonly StepRecord[],
+    namespace: string,
+) {
+    const { request, prepared } = context
+    const settings = Option.getOrThrow(context.verify)
+    const { id } = prepared.workItem
+    const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+    const state = makeGitRunState(prepared.repository, namespace)
+    const outcome = yield* stations
+        .verify({
+            repository: prepared.repository,
+            id,
+            base: prepared.base,
+            head: Option.getOrThrow(latestBuildCommit(steps)),
+            identity: { ...prepared.author, timestamp: seconds },
+            message: `loopfab acceptance tests for ${id}`,
+            checkImage: settings.agent.checkImage,
+            acceptance: settings.acceptance,
+            maxRepairs: settings.maxRepairs,
+            ...agentAccess(request, settings.agent, prepared),
+        })
+        .pipe(Effect.provide(state))
+    const recorded = yield* loadVerify(id).pipe(Effect.mapError(stateFailure('load-verify')), Effect.provide(state))
+
+    return { outcome, plan: Option.match(recorded, { onNone: () => [], onSome: (run) => run.progress.plan }) }
+})
+
 const runArchiveStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
     stations: WorkflowStations,
@@ -397,8 +445,10 @@ const runSpecStep = Effect.fnUntraced(function* (
         .pipe(Effect.provide(Layer.merge(makeGitRunState(prepared.repository, namespace), makeOpenSpec())))
 })
 
-const namespaceOf = (name: string, steps: readonly StepRecord[], step: string) =>
-    `${name}-${step}-${steps.filter((recorded) => recorded.step === step).length + 1}`
+const runsOf = (steps: readonly StepRecord[], step: string) => steps.filter((recorded) => recorded.step === step).length
+
+const namespaceOf = (name: string, steps: readonly StepRecord[], step: string, stage: string) =>
+    stage === 'verify' ? `${name}-${step}` : `${name}-${step}-${runsOf(steps, step) + 1}`
 
 type Next =
     | { readonly _tag: 'end'; readonly end: WorkflowEnd; readonly note?: string }
@@ -406,7 +456,7 @@ type Next =
 
 const ending = (end: WorkflowEnd, note?: string): Next => ({ _tag: 'end', end, ...(note !== undefined && { note }) })
 
-const COUNTED_STAGES: ReadonlySet<string> = new Set(['spec', 'build', 'review'])
+const COUNTED_STAGES: ReadonlySet<string> = new Set(['spec', 'build', 'review', 'verify'])
 
 const stageRuns = (steps: readonly StepRecord[]) => steps.filter((step) => COUNTED_STAGES.has(step.stage)).length
 
@@ -437,12 +487,19 @@ const nextStep = (name: string, id: string, workflow: Workflow, record: Workflow
             : { _tag: 'step', step: { step: target, stage: 'archive' } }
     }
 
+    if (definition.maxRuns !== undefined && runsOf(record.steps, target) >= definition.maxRuns) {
+        return ending('budget-exhausted', `step ${target} already ran ${definition.maxRuns} time(s)`)
+    }
+
     if (stageRuns(record.steps) >= (workflow.maxSteps ?? DEFAULT_MAX_STEPS)) {
         return ending('budget-exhausted', `next step: ${target}`)
     }
 
-    if (definition.stage === 'review' && Option.isNone(latestBuildCommit(record.steps))) {
-        return ending('stop', `step ${target} has no published build to review`)
+    if (
+        (definition.stage === 'review' || definition.stage === 'verify') &&
+        Option.isNone(latestBuildCommit(record.steps))
+    ) {
+        return ending('stop', `step ${target} has no published build to ${definition.stage}`)
     }
 
     if (definition.feedback === true) {
@@ -456,7 +513,11 @@ const nextStep = (name: string, id: string, workflow: Workflow, record: Workflow
 
     return {
         _tag: 'step',
-        step: { step: target, stage: definition.stage, namespace: namespaceOf(name, record.steps, target) },
+        step: {
+            step: target,
+            stage: definition.stage,
+            namespace: namespaceOf(name, record.steps, target, definition.stage),
+        },
     }
 }
 
@@ -469,6 +530,10 @@ const feedbackOf = (run: StepRun, reply: string): Option.Option<string> => {
 
     if (run.stage === 'review') {
         return run.outcome._tag === 'findings' ? Option.some(reviewFeedback(run.outcome)) : Option.none()
+    }
+
+    if (run.stage === 'verify') {
+        return run.outcome._tag === 'failed' ? Option.some(verifyFeedback(run.outcome, run.plan)) : Option.none()
     }
 
     return run.stage === 'build' && run.outcome._tag !== 'published'
@@ -536,6 +601,12 @@ const runStep = (
         )
     }
 
+    if (current.stage === 'verify') {
+        return runVerifyStep(context, stations, record.steps, current.namespace!).pipe(
+            Effect.map((result): StepRun => ({ step: current.step, stage: 'verify', ...result })),
+        )
+    }
+
     return runSpecStep(context, stations, record, definition, current.namespace!, answers).pipe(
         Effect.map((outcome): StepRun => ({ step: current.step, stage: 'spec', outcome })),
     )
@@ -582,6 +653,19 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                 ? Option.some(
                       yield* reviewSettings(
                           { ...request, id: prepared.workItem.id, rounds: Option.none(), effort: Option.none() },
+                          prepared.config,
+                      ),
+                  )
+                : Option.none(),
+            verify: stages.has('verify')
+                ? Option.some(
+                      yield* verifySettings(
+                          {
+                              ...request,
+                              id,
+                              acceptance: { command: request.acceptance, timeoutSeconds: Option.none() },
+                              maxRepairs: Option.none(),
+                          },
                           prepared.config,
                       ),
                   )

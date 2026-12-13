@@ -42,6 +42,7 @@ const requireApi = () => {
 
 const QUOTA_API = { OPENAI_API_KEY: 'not-a-real-key', LOOPFAB_MODEL: 'any' }
 const QUOTA_URL = ['--base-url', 'https://httpbin.org/status/429?x=']
+const ACCEPTANCE = 'node --test --test-reporter=junit --test-reporter-destination=$LOOPFAB_JUNIT $LOOPFAB_TEST_FILES'
 
 const summaryOf = (stdout: string) =>
     stdout
@@ -202,9 +203,7 @@ describe.skipIf(!isEnabled)('loopfab spec against real microVMs', () => {
             true,
         )
 
-        const acceptance =
-            'node --test --test-reporter=junit --test-reporter-destination=$LOOPFAB_JUNIT $LOOPFAB_TEST_FILES'
-        const verified = loopfab(repository, ['verify', 'add-farewell', '--acceptance', acceptance, ...dnsFlags()])
+        const verified = loopfab(repository, ['verify', 'add-farewell', '--acceptance', ACCEPTANCE, ...dnsFlags()])
         const verdicts = summaryOf(verified.stdout)
 
         expect(verified.stderr).toBe('')
@@ -226,7 +225,7 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         const answers = join(temporaryDirectory(context), 'answers.txt')
         write('/', answers, 'No further constraints. Choose the simplest option and record it as an assumption.\n')
         const check = `node -e "import('./greet.mjs').then(({ farewell }) => { if (farewell('Ada') !== 'Goodbye, Ada!') process.exit(1) })"`
-        const args = ['run', 'feature', 'add-farewell.md', '--check', check, ...dnsFlags()]
+        const args = ['run', 'feature', 'add-farewell.md', '--check', check, '--acceptance', ACCEPTANCE, ...dnsFlags()]
         let result = loopfab(repository, args)
 
         for (let round = 0; round < 3 && result.status === 5; round += 1) {
@@ -255,7 +254,9 @@ describe.skipIf(!isEnabled)('loopfab run against real microVMs', () => {
         const status = loopfab(repository, ['status', 'add-farewell'])
         expect(status.status).toBe(0)
         expect(status.stdout).toContain('workflow: feature')
-        expect(status.stdout).toMatch(/^step 3: review \(review\) (clean|findings|incomplete);/m)
+        expect(status.stdout).toMatch(/^step 3: verify \(verify\) /m)
+        expect(status.stdout).toMatch(/^step \d+: review \(review\) (clean|findings|incomplete);/m)
+        expect(git('rev-parse', '--verify', 'loopfab/verify/add-farewell')).toMatch(/^[0-9a-f]{40}$/)
         const progress = JSON.parse(git('show', 'refs/loopfab/runs/feature-review-1/add-farewell:files/progress.json'))
         expect(progress.conformance).toMatchObject({ status: 'complete' })
     }, 3_600_000)

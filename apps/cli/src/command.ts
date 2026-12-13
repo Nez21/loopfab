@@ -38,7 +38,7 @@ import {
     summary,
     workflowExitCode,
 } from './summary.ts'
-import { verifyExitCode, verifyOutputLines, verifyWork } from './verify.ts'
+import { verifyResultLines, verifyExitCode, verifyOutputLines, verifyWork } from './verify.ts'
 import type { Verify } from './verify.ts'
 import { runWorkflow } from './workflow-run.ts'
 import type { Archive, WorkflowResult } from './workflow-run.ts'
@@ -220,6 +220,18 @@ const stepDetails = (result: WorkflowResult, answerArgs: readonly string[]) => {
                 [
                     description(protect),
                     ...reviewResultLines(last.outcome, protect).map((line) => labelLines(line, protect(last.step))),
+                ].join('\n'),
+        ]
+    }
+
+    if (last.stage === 'verify') {
+        return [
+            (protect: Protect) =>
+                [
+                    description(protect),
+                    ...verifyResultLines(last.outcome, last.plan, protect).map((line) =>
+                        labelLines(line, protect(last.step)),
+                    ),
                 ].join('\n'),
         ]
     }
@@ -437,6 +449,10 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                 Flag.optional,
             ),
             checkTimeout: seconds('check-timeout', 'Build check timeout in seconds', DEFAULTS.buildCheckTimeoutSeconds),
+            acceptance: Flag.String('acceptance').pipe(
+                Flag.withDescription('Shell command that runs the acceptance tests of verify steps'),
+                Flag.optional,
+            ),
             answers: Flag.String('answers').pipe(
                 Flag.withDescription('File with answers to the pending questions'),
                 Flag.optional,
@@ -455,6 +471,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         json: flags.json,
                         workflow: flags.workflow,
                         check: { command: flags.check, timeoutSeconds: flags.checkTimeout },
+                        acceptance: flags.acceptance,
                         answers,
                     }
                     const ran = yield* runWorkflow(
@@ -464,6 +481,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                             spec: stations.spec,
                             archive: stations.archive,
                             review: stations.review,
+                            verify: stations.verify,
                         },
                         redirectAsk(stations.ask, flags.json),
                         answersHint,

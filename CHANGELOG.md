@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The built-in `feature` workflow verifies each build with acceptance tests before review: failed scenarios go to a `repair` build (at most twice) and are verified again. `loopfab run` takes `--acceptance`, workflows accept `stage: verify` steps and a per-step `maxRuns`, and the default `maxSteps` is now 10.
 - `loopfab verify <id>` has an agent write acceptance tests for each scenario of the spec change, runs them on the base and on the published build in offline VMs, and prints a verdict per scenario from the JUnit report. Configure the test command under `verify.acceptance` in `.loopfab/config.yaml`; `loopfab status` lists verify runs.
 - Review rules take optional `tags` (`tests`, `contracts`, `security`, `performance`) and a `description`. In led reviews a tagged rule that matches the change starts the lens of that name and goes to it, `security` and `performance` lenses join the existing ones, and the lead may attach matching rules to shards and lenses. The preview shows rule tags and the status shows each group's rules.
 - Larger reviews are led: a lead turn splits the change into shards with a brief for each reviewer, a contracts lens checks across shards and a tests lens checks changed tests, and a judge turn drops disproved findings, clusters the rest and gives a verdict that `loopfab review` and `loopfab status` print.

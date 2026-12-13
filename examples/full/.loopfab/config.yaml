@@ -202,25 +202,29 @@ verify:
 # Two workflows are built in. Writing a workflow with the same name here
 # replaces the built-in one.
 #
-#   feature: spec -> build -> review -> archive. A build whose check fails goes
-#            back to a `revise` spec step with the failure as feedback, then
-#            builds again. Review findings go to a `fix` build step with the
-#            findings as feedback, then the fix is reviewed again. An
-#            incomplete review still archives.
+#   feature: spec -> build -> verify -> review -> archive. A build whose check
+#            fails goes back to a `revise` spec step with the failure as
+#            feedback, then builds again. Failed acceptance scenarios go to a
+#            `repair` build step (at most 2 runs), then verify runs again.
+#            Review findings go to a `fix` build step, which is verified and
+#            reviewed again. An inconclusive or skipped verify still reviews,
+#            a blocked verify stops, and an incomplete review still archives.
+#            Needs an acceptance command (`verify.acceptance.command` or
+#            `--acceptance`).
 #   fix:     build -> review -> archive (archive is skipped when there is no
 #            spec change). Review findings go to a `repair` build step.
 #
 # Each workflow has:
-#   start     the first step. It can't be an approval gate, an archive step or
-#             a review step.
-#   maxSteps  spec, build and review steps allowed per run (gates and archive
-#             steps don't count). When it runs out the workflow ends as
-#             `budget-exhausted`. Positive integer, default 6.
+#   start     the first step. It can't be an approval gate, an archive step, a
+#             review step or a verify step.
+#   maxSteps  spec, build, verify and review steps allowed per run (gates and
+#             archive steps don't count). When it runs out the workflow ends as
+#             `budget-exhausted`. Positive integer, default 10.
 #   steps     named steps. Names use lowercase letters, digits and single
 #             hyphens, and can't be `done` or `stop`.
 #
 # A step is exactly one of:
-#   stage: spec | build | review
+#   stage: spec | build | verify | review
 #                          run that stage. `feedback: true` on a spec step
 #                          revises the latest published spec with the latest
 #                          feedback (a failed build's output, review findings or
@@ -231,6 +235,16 @@ verify:
 #                          commit, or from the workflow base when there is no
 #                          spec, using the rules and `review:` settings of the
 #                          workflow base.
+#                          Verify steps take no feedback either; they run the
+#                          acceptance tests of the latest build against the
+#                          workflow base with the `verify:` settings. Their
+#                          tests are written once and rerun on later builds.
+#                          A `failed` verify becomes feedback for the next
+#                          build step: the failed scenarios and what the tests
+#                          observed, never the test source.
+#                          `maxRuns: <n>` on a stage step ends the workflow as
+#                          `budget-exhausted` when the step would run an
+#                          (n+1)th time.
 #   gate: approval         wait for a person to approve the latest published
 #                          commit. A terminal asks; otherwise the run pauses
 #                          with exit code 6 and you rerun with --answers <file>
@@ -247,6 +261,8 @@ verify:
 #   build:    published, no-changes, invalid-candidate, agent-error,
 #             gate-changed, check-failed, branch-conflict
 #   review:   clean, findings, incomplete
+#   verify:   passed, failed, inconclusive, blocked, skipped, plan-failed,
+#             agent-error, invalid-candidate, branch-conflict
 #   approval: approved, rejected
 #   archive:  archived, skipped, archive-failed, invalid-candidate,
 #             branch-conflict
@@ -254,7 +270,7 @@ workflows:
   # A feature workflow where a person approves the spec before it is built.
   reviewed:
     start: spec
-    maxSteps: 6
+    maxSteps: 10
     steps:
       spec:
         stage: spec

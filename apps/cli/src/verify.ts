@@ -118,6 +118,41 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
     }
 }
 
+export const verifyResultLines = (
+    outcome: VerifyOutcome,
+    plan: readonly AcceptanceItem[],
+    protect: Protect = identity,
+): string[] => verdictLines(outcome, plan, protect)
+
+const failedScenarioLines = (plan: readonly AcceptanceItem[], item: ItemVerdict) => {
+    const scenario = plan.find((candidate) => candidate.id === item.id)
+    const name =
+        scenario === undefined ? item.id : `${scenario.capability} / ${scenario.requirement} / ${scenario.scenario}`
+
+    return [
+        `- ${name}${item.reason === 'regression' ? ' (passed before the change)' : ''}`,
+        ...(scenario === undefined ? [] : indented(scenario.text)),
+        ...(item.message === undefined ? [] : ['  Observed:', ...indented(item.message)]),
+        '',
+    ]
+}
+
+export const verifyFeedback = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[]) =>
+    [
+        `The acceptance tests of the build at ${outcome.head} failed these scenarios:`,
+        '',
+        ...('items' in outcome ? outcome.items : [])
+            .filter((item) => item.verdict === 'fail')
+            .flatMap((item) => failedScenarioLines(plan, item)),
+    ]
+        .join('\n')
+        .trimEnd()
+
+export const describeVerify = (outcome: VerifyOutcome) =>
+    'items' in outcome
+        ? `${outcome._tag}, ${outcome.items.filter((item) => item.verdict === 'pass').length} of ${outcome.items.length} scenario(s) passed`
+        : outcome._tag
+
 export const verifyOutputLines = (result: VerifyResult, protect: Protect = identity): string[] => [
     `verify ${protect(result.id)}: ${result.outcome._tag}`,
     ...verdictLines(result.outcome, result.plan, protect),

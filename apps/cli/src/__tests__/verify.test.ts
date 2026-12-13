@@ -12,7 +12,14 @@ import type { VerifyRequest } from '../request.ts'
 import { runIssue } from '../run.ts'
 import type { Build } from '../run.ts'
 import { showStatus } from '../status.ts'
-import { verifyExitCode, verifyOutputLines, verifyStatusLines, verifyWork } from '../verify.ts'
+import {
+    describeVerify,
+    verifyExitCode,
+    verifyFeedback,
+    verifyOutputLines,
+    verifyStatusLines,
+    verifyWork,
+} from '../verify.ts'
 import type { Verify } from '../verify.ts'
 
 import { IMAGE, repositoryFixture, write } from './fixture.ts'
@@ -273,6 +280,42 @@ describe('verify output', () => {
             ...lines,
         ])
         expect(verifyExitCode(outcome)).toBe(exitCode)
+    })
+})
+
+describe('verify in a workflow', () => {
+    it('feeds the build the failed scenarios with what was observed and no test source', () => {
+        const feedback = verifyFeedback(FAILED, PLAN)
+
+        expect(feedback).toBe(
+            [
+                `The acceptance tests of the build at ${'h'.repeat(40)} failed these scenarios:`,
+                '',
+                '- greet / Greet by name / Named greeting',
+                '    WHEN a name is given THEN it greets by name',
+                '  Observed:',
+                '    expected "Hello, Ada"',
+                '    received "Hello"',
+            ].join('\n'),
+        )
+        expect(feedback).not.toContain('Anonymous greeting')
+        expect(feedback).not.toContain('sc:')
+    })
+
+    it('marks a scenario that passed before the change as a regression', () => {
+        const regression: VerifyOutcome = {
+            ...FAILED,
+            items: [{ id: 'sc:bbbbbbbb', verdict: 'fail', reason: 'regression' }],
+        }
+
+        expect(verifyFeedback(regression, PLAN)).toContain(
+            '- greet / Greet by name / Anonymous greeting (passed before the change)',
+        )
+    })
+
+    it('describes a step by its outcome and passed scenarios', () => {
+        expect(describeVerify(FAILED)).toBe('failed, 1 of 2 scenario(s) passed')
+        expect(describeVerify({ _tag: 'skipped', id: 'fix-widget', base: 'b', head: 'h' })).toBe('skipped')
     })
 })
 

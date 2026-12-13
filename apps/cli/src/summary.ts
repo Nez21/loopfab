@@ -5,6 +5,7 @@ import type { SpecOutcome } from '@loopfab/spec'
 
 import type { Protect } from './output.ts'
 import { describeReview } from './review.ts'
+import { describeVerify } from './verify.ts'
 import type { StepRun, WorkflowResult } from './workflow-run.ts'
 
 export type RunResult =
@@ -253,6 +254,10 @@ const describeRun = (run: StepRun, protect: Protect): string => {
 
         case 'review': {
             return describeReview(run.outcome)
+        }
+
+        case 'verify': {
+            return describeVerify(run.outcome)
         }
     }
 }

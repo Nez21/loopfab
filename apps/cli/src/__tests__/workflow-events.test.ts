@@ -17,7 +17,12 @@ const question = { question: 'Which widget?', options: ['left', 'right'] }
 it.effect('reports workflow pauses, resumes, and archive boundaries', (context) =>
     Effect.gen(function* () {
         const { request: agent, git } = repositoryFixture(context)
-        const request = { ...agent, workflow: 'feature', answers: Option.none<string>() }
+        const request = {
+            ...agent,
+            workflow: 'feature',
+            acceptance: Option.some('node --test'),
+            answers: Option.none<string>(),
+        }
         const specBranch = 'loopfab/spec/fix-widget'
         const buildBranch = 'loopfab/build/fix-widget'
         const received: Option.Option<string>[] = []
@@ -71,6 +76,15 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                     rejectedDrops: 0,
                 }),
             archive: (input) => Effect.succeed({ _tag: 'archived', branch: buildBranch, commit: input.base }),
+            verify: (input) =>
+                Effect.succeed({
+                    _tag: 'passed',
+                    id: input.id,
+                    base: input.base,
+                    head: input.head,
+                    items: [],
+                    orphans: [],
+                }),
         }
         const argv = ['loopfab', 'run', 'feature', '--json', '--check=node --test', '--', request.issue]
         const run = (answers: Option.Option<string>) =>
@@ -106,7 +120,7 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
         })
         const milestones = events.filter(({ event }) => event.type === 'stage.started' || event.type === 'stage.ended')
         expect(milestones.map(({ source, event }) => [source.stage, event.type])).toEqual(
-            ['spec', 'spec', 'build', 'review', 'archive'].flatMap((stage) => [
+            ['spec', 'spec', 'build', 'verify', 'review', 'archive'].flatMap((stage) => [
                 [stage, 'stage.started'],
                 [stage, 'stage.ended'],
             ]),
@@ -136,10 +150,11 @@ it.effect('reports the real step record saved by the build station', (context) =
         const { request, git } = repositoryFixture(context)
         const saves: { source: EventSource; event: RunEvent }[] = []
         const result = yield* runWorkflow<never>(
-            { ...request, workflow: 'fix', answers: Option.none() },
+            { ...request, workflow: 'fix', acceptance: Option.none(), answers: Option.none() },
             {
                 spec: () => Effect.die('unexpected spec'),
                 review: () => Effect.die('unexpected review'),
+                verify: () => Effect.die('unexpected verify'),
                 archive: () => Effect.die('unexpected archive'),
                 build: (input) =>
                     runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) }),

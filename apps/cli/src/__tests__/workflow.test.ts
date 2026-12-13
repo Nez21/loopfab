@@ -70,6 +70,21 @@ describe('workflow config', () => {
             'workflows.w.steps.r.feedback: review steps take no feedback',
         ],
         [
+            'feedback on a verify step',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build }\n      v: { stage: verify, feedback: true }\n',
+            'workflows.w.steps.v.feedback: verify steps take no feedback',
+        ],
+        [
+            'a verify as the start step',
+            '  w:\n    start: v\n    steps:\n      v: { stage: verify }\n',
+            'workflows.w.start: a verify needs an earlier build',
+        ],
+        [
+            'a verify route that is not a verify outcome',
+            '  w:\n    start: a\n    steps:\n      a: { stage: build }\n      v: { stage: verify, on: { clean: done } }\n',
+            'workflows.w.steps.v.on.clean: not an outcome of the verify stage',
+        ],
+        [
             'a review as the start step',
             '  w:\n    start: r\n    steps:\n      r: { stage: review }\n',
             'workflows.w.start: a review needs an earlier build',
@@ -175,7 +190,17 @@ describe('workflow config', () => {
     )
 
     it('reviews and archives in the built-in workflows', () => {
-        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'review' })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'verify' })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['verify']).toEqual({
+            stage: 'verify',
+            on: { passed: 'review', skipped: 'review', inconclusive: 'review', failed: 'repair' },
+        })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['repair']).toEqual({
+            stage: 'build',
+            feedback: true,
+            maxRuns: 2,
+            on: { published: 'verify' },
+        })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['review']).toEqual({
             stage: 'review',
             on: { clean: 'archive', incomplete: 'archive', findings: 'fix' },
@@ -183,7 +208,7 @@ describe('workflow config', () => {
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['fix']).toEqual({
             stage: 'build',
             feedback: true,
-            on: { published: 'review' },
+            on: { published: 'verify' },
         })
         expect(BUILT_IN_WORKFLOWS['fix']!.steps['build']!.on).toEqual({ published: 'review' })
         expect(BUILT_IN_WORKFLOWS['fix']!.steps['repair']).toEqual({
