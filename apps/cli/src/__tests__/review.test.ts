@@ -358,7 +358,7 @@ describe('loopfab review', () => {
         {
             $name: 'incomplete',
             tag: 'incomplete',
-            line: 'review fix-widget: incomplete, 0 finding(s), groups 2 of 2 not finished',
+            line: 'review fix-widget: incomplete, 0 finding(s), 1 of 2 group(s) not finished: group 2',
             code: 4,
         },
         { $name: 'quota', tag: 'quota', line: 'review fix-widget: quota, 0 of 2 group(s) done', code: 3 },
@@ -530,6 +530,25 @@ describe('loopfab review', () => {
                 '[a] - [high bug] src/app.ts:5: Sure.',
                 'dropped 2 style or documentation finding(s) that cite no review rule',
             ])
+        }),
+    )
+
+    it.effect('names unfinished lens groups in the outcome line', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+            const outcome: ReviewOutcome = {
+                ...outcomeOf(input, 'incomplete'),
+                groups: [
+                    { files: ['src/app.ts'], rules: [], rounds: [], done: true },
+                    { files: ['src/b.ts'], rules: [], rounds: [], done: true },
+                    { files: ['src/app.ts', 'src/b.ts'], rules: [], rounds: [], done: true, lens: 'contracts' },
+                ],
+                incompleteGroups: [2, 3],
+            }
+
+            expect(reviewOutputLines('a', outcome)[0]).toBe(
+                'review a: incomplete, 0 finding(s), 2 of 3 group(s) not finished: group 2, lens contracts',
+            )
         }),
     )
 

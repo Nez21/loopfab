@@ -282,7 +282,15 @@ const findingCount = (outcome: ReviewOutcome) =>
 const unfinished = (outcome: ReviewOutcome) => [
     ...(outcome.incompleteGroups.length === 0
         ? []
-        : [`groups ${outcome.incompleteGroups.join(', ')} of ${outcome.groups.length} not finished`]),
+        : [
+              `${outcome.incompleteGroups.length} of ${outcome.groups.length} group(s) not finished: ${outcome.incompleteGroups
+                  .map((number) => {
+                      const group = outcome.groups[number - 1]
+
+                      return group === undefined ? `group ${number}` : groupName(group, number - 1)
+                  })
+                  .join(', ')}`,
+          ]),
     ...(outcome.conformance?.status === 'incomplete' ? ['spec conformance not checked'] : []),
 ]
 
