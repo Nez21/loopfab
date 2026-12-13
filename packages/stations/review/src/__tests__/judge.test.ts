@@ -4,7 +4,7 @@ import { Effect, Option } from 'effect'
 import type { ClusterFinding } from '../aggregation.ts'
 import type { ConformanceFinding } from '../conformance.ts'
 import type { Finding } from '../finding.ts'
-import { acceptJudgement } from '../judge.ts'
+import { acceptJudgement, judgePrompt } from '../judge.ts'
 
 const code = (index: number): Finding => ({
     path: 'src/a.ts',
@@ -94,4 +94,11 @@ describe('judge', () => {
             expect(judged.aggregation).toEqual(Option.none())
         }),
     )
+})
+
+describe('judge prompt', () => {
+    it('describes specConflict as a boolean only when the change has a spec', () => {
+        expect(judgePrompt()).not.toContain('specConflict')
+        expect(judgePrompt('openspec/changes/add-x')).toContain('"specConflict" (optional): true when')
+    })
 })

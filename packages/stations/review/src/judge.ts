@@ -95,7 +95,7 @@ export const acceptJudgement = Effect.fnUntraced(function* <E, R>(
     } satisfies JudgedFindings
 })
 
-export const judgePrompt = (specDirectory: string | undefined) =>
+export const judgePrompt = (specDirectory?: string) =>
     [
         'You are the lead reviewer judging the findings of a code review of changes made by another agent.',
         'The repository at the reviewed commit is mounted read-only at /work.',
@@ -121,7 +121,7 @@ export const judgePrompt = (specDirectory: string | undefined) =>
         '',
         `Write only the result to ${JUDGE_FILE}, then end your turn. Write a JSON object with:`,
         '- "dropped": an array ([] keeps every finding) of {"id", "path": the file that disproves it, relative to /work, "code": the exact lines of that file that disprove it, copied verbatim, "reason": why those lines show the finding is wrong}',
-        `- "clusters": an array (at most ${MAX_CLUSTERS}) of {"title": a short name for the problem, "cause": the shared cause, "fix": the change that would resolve them, "specConflict" (optional), "findings": the ids}`,
+        `- "clusters": an array (at most ${MAX_CLUSTERS}) of {"title": a short name for the problem, "cause": the shared cause, "fix": the change that would resolve them, ${specDirectory === undefined ? '' : '"specConflict" (optional): true when the spec change is the cause, '}"findings": the ids}`,
         '- "verdict": "correct" or "incorrect"',
         '- "explanation": one paragraph on why',
     ].join('\n')
