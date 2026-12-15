@@ -8,7 +8,7 @@ The CLI drafts specs, offers independent spec review, and builds from a spec or 
 
 ## Development
 
-Requires Node 24.14+ and pnpm 10.
+Requires Node 26 and pnpm 12. With [Volta](https://volta.sh), the pinned Node version is picked up automatically.
 
 ```sh
 pnpm install
