@@ -11,13 +11,13 @@
 
 ## 3. Dependencies package
 
-- [ ] 3.1 Create `packages/dependencies` (`@loopfab/dependencies`) with Nx project, tsconfig and knip settings
-- [ ] 3.2 Key a commit from git: sorted `path NUL blob-id LF` lines of files matching `key`; refuse no matches
-- [ ] 3.3 Fetch VM: image, `fetch.allow` egress, no credential, clone, marker, command with timeout, export the newer regular files under `cache` as a tar
-- [ ] 3.4 Host cache `~/.cache/loopfab/dependencies/<image-digest>/<key>.tar` with temp-file rename; reuse a cached bundle
-- [ ] 3.5 Check bundle entries on the host: regular files under `cache` only
-- [ ] 3.6 Apply a bundle in a VM before its command
-- [ ] 3.7 Tests with a fake sandbox: key stability, cache hit, fetch failure, refused paths
+- [x] 3.1 Create `packages/dependencies` (`@loopfab/dependencies`) with Nx project, tsconfig and knip settings
+- [x] 3.2 Key a commit from git: sorted `path NUL blob-id LF` lines of files matching `key`; refuse no matches
+- [x] 3.3 Fetch VM: image, `fetch.allow` egress, no credential, clone, marker, command with timeout, export the newer regular files under `cache` as a tar
+- [x] 3.4 Host cache `~/.cache/loopfab/dependencies/<image-digest>/<key>.tar` with temp-file rename; reuse a cached bundle
+- [x] 3.5 Check bundle entries on the host: regular files under `cache` only
+- [x] 3.6 Apply a bundle in a VM before its command
+- [x] 3.7 Tests with a fake sandbox: key stability, cache hit, fetch failure, refused paths
 
 ## 4. Protected paths and dependency changes
 
