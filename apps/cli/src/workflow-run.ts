@@ -768,31 +768,10 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         )
     const ended = (result: WorkflowResult) => ({ id, workflow: request.workflow, result })
 
-    if (Option.isNone(revision)) {
-        yield* save('running', record)
-    }
-
-    for (;;) {
-        const pending = record.steps.at(-1)
-        const isResumed = pending !== undefined && pending.outcome === undefined
-
-        if (!isResumed) {
-            const next = nextStep(context.name, id, workflow, record)
-
-            if (next._tag === 'end') {
-                return yield* end(next.end, Option.none(), next.note)
-            }
-
-            yield* save('running', { ...record, steps: [...record.steps, next.step] })
-        }
-
-        const current = record.steps.at(-1)!
-        const definition = workflow.steps[current.step]!
-        const source = { workItem: id, stage: current.stage, step: current.step }
-        const stageAnswers = isResumed ? answers : Option.none<string>()
-        answers = Option.none()
-
-        if (isGate(definition) || isDependencyWait(current)) {
+    // A gate or a dependency wait: asks for (or reads) the reply and records the decision. `none` continues the loop.
+    const awaitApproval = (current: StepRecord, stageAnswers: Option.Option<string>) =>
+        Effect.gen(function* () {
+            const source = { workItem: id, stage: current.stage, step: current.step }
             const branch = current.branch!
             const commit = current.commit!
             const questions = [
@@ -821,7 +800,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                     yield* reportQuestions(source, questions, rerunArgs)
                 }
 
-                return ended({ _tag: 'awaiting-approval', step: current.step, branch, commit })
+                return Option.some(ended({ _tag: 'awaiting-approval', step: current.step, branch, commit }))
             }
 
             const run: StepRun = {
@@ -833,7 +812,41 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             const target = targetAfter(workflow, record.steps.at(-1)!)
 
             if (target === DONE || target === STOP) {
-                return yield* end(target === DONE ? 'done' : 'stop', Option.some(run))
+                return Option.some(yield* end(target === DONE ? 'done' : 'stop', Option.some(run)))
+            }
+
+            return Option.none<ReturnType<typeof ended>>()
+        })
+
+    if (Option.isNone(revision)) {
+        yield* save('running', record)
+    }
+
+    for (;;) {
+        const pending = record.steps.at(-1)
+        const isResumed = pending !== undefined && pending.outcome === undefined
+
+        if (!isResumed) {
+            const next = nextStep(context.name, id, workflow, record)
+
+            if (next._tag === 'end') {
+                return yield* end(next.end, Option.none(), next.note)
+            }
+
+            yield* save('running', { ...record, steps: [...record.steps, next.step] })
+        }
+
+        const current = record.steps.at(-1)!
+        const definition = workflow.steps[current.step]!
+        const source = { workItem: id, stage: current.stage, step: current.step }
+        const stageAnswers = isResumed ? answers : Option.none<string>()
+        answers = Option.none()
+
+        if (isGate(definition) || isDependencyWait(current)) {
+            const result = yield* awaitApproval(current, stageAnswers)
+
+            if (Option.isSome(result)) {
+                return result.value
             }
 
             continue
