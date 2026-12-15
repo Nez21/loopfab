@@ -127,6 +127,14 @@ describe('candidate lines', () => {
         ])
     })
 
+    it('lists the changed dependency files of a build', () => {
+        expect(candidateLines([{ ...first, dependencyFiles: ['Cargo.lock', 'Cargo.toml'] }], true)).toEqual([
+            'changed dependency files:',
+            '- Cargo.lock',
+            '- Cargo.toml',
+        ])
+    })
+
     it('prints nothing without candidates and the ref alone without changed tests', () => {
         expect(candidateLines([], false)).toEqual([])
         expect(candidateLines([first], false)).toEqual(['candidate: refs/loopfab/candidates/build/fix-widget/c1'])

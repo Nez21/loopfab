@@ -73,6 +73,9 @@ export const candidateLines = (candidates: readonly BuildCandidate[], isPublishe
         ...(last.changedTests.length === 0
             ? []
             : ['changed existing tests:', ...last.changedTests.map((path) => `- ${path}`)]),
+        ...(last.dependencyFiles.length === 0
+            ? []
+            : ['changed dependency files:', ...last.dependencyFiles.map((path) => `- ${path}`)]),
         ...(isPublished ? [] : [`candidate: ${last.ref}`]),
     ]
 }

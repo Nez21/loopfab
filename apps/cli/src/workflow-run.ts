@@ -16,7 +16,7 @@ import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
-import { loadConfig, workflowsOf } from './config.ts'
+import { dependencyChangesOf, loadConfig, workflowsOf } from './config.ts'
 import { Refused, RunEnded, withRefusalWorkItem } from './errors.ts'
 import { withFeedback } from './feedback.ts'
 import { reportQuestions, runStage } from './lifecycle.ts'
@@ -80,6 +80,7 @@ const StepRecord = Schema.Struct({
     outcome: Schema.optionalKey(Schema.String),
     branch: Schema.optionalKey(Schema.String),
     commit: Schema.optionalKey(Schema.String),
+    dependencies: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 
 const WorkflowEnd = Schema.Literals(['done', 'stop', 'budget-exhausted'])
@@ -306,7 +307,7 @@ const runBuildStep = Effect.fnUntraced(function* (
     const { request, prepared } = context
     const { steps } = record
     const settings = Option.getOrThrow(context.build)
-    const isRevision = step.feedback === true
+    const isRevision = step.feedback === true || isDependencyWait(steps.at(-2))
     const spec = latestSpecCommit(steps)
     const implementation = Option.isSome(spec)
         ? Option.some((yield* Spec).implementation(prepared.workItem.id))
@@ -452,7 +453,20 @@ const runSpecStep = Effect.fnUntraced(function* (
         .pipe(Effect.provide(Layer.merge(makeGitRunState(prepared.repository, namespace), makeOpenSpec())))
 })
 
-const runsOf = (steps: readonly StepRecord[], step: string) => steps.filter((recorded) => recorded.step === step).length
+// A dependency wait carries its build step's name but is not a run of that step.
+const isDependencyWait = (step: StepRecord | undefined) => step?.stage === 'approval' && step.dependencies !== undefined
+
+const runsOf = (steps: readonly StepRecord[], step: string) =>
+    steps.filter((recorded) => recorded.step === step && !isDependencyWait(recorded)).length
+
+// After a dependency wait, approval follows the build's route and a rejection revises the same build.
+const targetAfter = (workflow: Workflow, last: StepRecord) => {
+    if (!isDependencyWait(last)) {
+        return routeOf(workflow, last.step, last.outcome ?? '')
+    }
+
+    return last.outcome === 'approved' ? routeOf(workflow, last.step, 'published') : last.step
+}
 
 const namespaceOf = (name: string, steps: readonly StepRecord[], step: string, stage: string) =>
     stage === 'verify' ? `${name}-${step}` : `${name}-${step}-${runsOf(steps, step) + 1}`
@@ -469,7 +483,7 @@ const stageRuns = (steps: readonly StepRecord[]) => steps.filter((step) => COUNT
 
 const nextStep = (name: string, id: string, workflow: Workflow, record: WorkflowRecord): Next => {
     const last = record.steps.at(-1)
-    const target = last === undefined ? workflow.start : routeOf(workflow, last.step, last.outcome ?? '')
+    const target = last === undefined ? workflow.start : targetAfter(workflow, last)
 
     if (target === DONE || target === STOP) {
         return ending(target === DONE ? 'done' : 'stop')
@@ -581,6 +595,26 @@ const approvalQuestion = (branch: string, commit: string) => ({
     question: `Approve ${branch} at ${commit}?`,
     context: `Reply ${APPROVE} to approve, or give the reasons to reject.`,
 })
+
+const dependencyQuestion = (branch: string, commit: string, files: readonly string[]) => ({
+    question: `Approve the dependency changes in ${branch} at ${commit}?`,
+    context: `Changed dependency files: ${files.join(', ')}. Reply ${APPROVE} to approve, or give the reasons to reject; a rejection revises the build.`,
+})
+
+// Under `dependencies.changes: approve`, a published build that changed key files waits for a person.
+const dependencyWait = (context: WorkflowContext, run: StepRun): Option.Option<StepRecord> =>
+    run.stage === 'build' &&
+    run.outcome._tag === 'published' &&
+    run.outcome.dependencyFiles.length > 0 &&
+    dependencyChangesOf(context.prepared.config) === 'approve'
+        ? Option.some({
+              step: run.step,
+              stage: 'approval',
+              branch: branchOf('build', context.prepared.workItem.id),
+              commit: run.outcome.commit,
+              dependencies: run.outcome.dependencyFiles,
+          })
+        : Option.none()
 
 const runStep = (
     context: WorkflowContext,
@@ -756,10 +790,14 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         const stageAnswers = isResumed ? answers : Option.none<string>()
         answers = Option.none()
 
-        if (isGate(definition)) {
+        if (isGate(definition) || isDependencyWait(current)) {
             const branch = current.branch!
             const commit = current.commit!
-            const questions = [approvalQuestion(branch, commit)]
+            const questions = [
+                current.dependencies === undefined
+                    ? approvalQuestion(branch, commit)
+                    : dependencyQuestion(branch, commit, current.dependencies),
+            ]
             const isAsked = Option.isNone(stageAnswers) && Option.isSome(ask)
             const reply = yield* Option.match(isAsked ? ask : Option.none(), {
                 onNone: () => Effect.succeed(Option.getOrElse(stageAnswers, () => '')),
@@ -790,7 +828,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                 outcome: { _tag: decision.value, branch, commit },
             }
             yield* save('running', completeStep(record, run, reply.trim()))
-            const target = routeOf(workflow, current.step, decision.value)
+            const target = targetAfter(workflow, record.steps.at(-1)!)
 
             if (target === DONE || target === STOP) {
                 return yield* end(target === DONE ? 'done' : 'stop', Option.some(run))
@@ -844,7 +882,15 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             return ended({ _tag: 'paused', last: run })
         }
 
-        yield* save('running', completeStep(record, run))
+        const completed = completeStep(record, run)
+        const wait = dependencyWait(context, run)
+
+        if (Option.isSome(wait)) {
+            yield* save('running', { ...completed, steps: [...completed.steps, wait.value] })
+            continue
+        }
+
+        yield* save('running', completed)
 
         const target = routeOf(workflow, current.step, tag)
 
@@ -856,7 +902,9 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
 
 const describeStepRecord = (step: StepRecord) => {
     if (step.stage === 'approval') {
-        return `${step.outcome ?? 'waiting for approval of'} ${step.branch} at ${step.commit}`
+        const files = step.dependencies === undefined ? '' : `; dependency files: ${step.dependencies.join(', ')}`
+
+        return `${step.outcome ?? 'waiting for approval of'} ${step.branch} at ${step.commit}${files}`
     }
 
     if (step.outcome === undefined) {

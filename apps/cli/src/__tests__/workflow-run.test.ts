@@ -193,6 +193,7 @@ const buildPublished = {
     branch: 'loopfab/build/fix-widget',
     commit: BUILD_COMMIT,
     check: { _tag: 'exited', exitCode: 0, stdout: '', stderr: '' },
+    dependencyFiles: [],
 }
 const checkFailed = {
     _tag: 'check-failed',
@@ -865,6 +866,128 @@ const customWorkflow = (fixture: ReturnType<typeof workflowFixture>, yaml: strin
     fixture.git('add', '.loopfab')
     fixture.git('commit', '-m', 'config')
 }
+
+const dependencyConfig = (changes: string, maxSteps = '') =>
+    [
+        'version: 1',
+        'workflows:',
+        '  deps:',
+        '    start: build',
+        `${maxSteps}    steps:`,
+        '      build: { stage: build, on: { published: done } }',
+        'dependencies:',
+        '  key: [pnpm-lock.yaml]',
+        '  cache: [/opt/pnpm-store]',
+        `  changes: ${changes}`,
+        '  fetch:',
+        '    command: pnpm fetch',
+        '    allow: [registry.npmjs.org:443]',
+        '',
+    ].join('\n')
+
+function dependencyFixture(context: Parameters<typeof repositoryFixture>[0], text: string) {
+    const fixture = workflowFixture(context, 'deps')
+    write(fixture.repository, '.loopfab/config.yaml', text)
+    fixture.git('add', '.loopfab')
+    fixture.git('commit', '-m', 'config')
+
+    return fixture
+}
+
+const lockChanged = (call: number) => ({
+    ...buildPublished,
+    commit: String(call).repeat(40),
+    dependencyFiles: ['pnpm-lock.yaml'],
+})
+
+describe('dependency approval', () => {
+    it.effect('waits for approval of changed key files and follows the build route on yes', (context) =>
+        Effect.gen(function* () {
+            const { request, record, repository } = dependencyFixture(context, dependencyConfig('approve'))
+            const fake = stations(specPublished(1), lockChanged, { shouldMark: false })
+
+            expect(yield* runAll(request, fake.stations, none)).toEqual({
+                _tag: 'awaiting-approval',
+                step: 'build',
+                branch: 'loopfab/build/fix-widget',
+                commit: '1'.repeat(40),
+            })
+            expect(record().steps).toEqual([
+                expect.objectContaining({ step: 'build', stage: 'build', outcome: 'published' }),
+                {
+                    step: 'build',
+                    stage: 'approval',
+                    branch: 'loopfab/build/fix-widget',
+                    commit: '1'.repeat(40),
+                    dependencies: ['pnpm-lock.yaml'],
+                },
+            ])
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toContain(
+                `step 2: build (approval) waiting for approval of loopfab/build/fix-widget at ${'1'.repeat(40)}; dependency files: pnpm-lock.yaml`,
+            )
+
+            const result = yield* runAll({ ...request, answers: Option.some('yes') }, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.buildInputs).toHaveLength(1)
+            expect(record().steps.at(-1)).toMatchObject({ stage: 'approval', outcome: 'approved' })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('asks about the changed files and revises the same build on a rejection', (context) =>
+        Effect.gen(function* () {
+            const { request } = dependencyFixture(context, dependencyConfig('approve'))
+            const fake = stations(specPublished(1), lockChanged)
+            const asked: string[] = []
+            const ask: Ask = (questions) =>
+                Effect.sync(() => {
+                    asked.push(`${questions[0]!.question} ${questions[0]!.context}`)
+
+                    return [asked.length === 1 ? 'use the built-in util.styleText instead of kleur' : 'yes']
+                })
+
+            const result = yield* runAll(request, fake.stations, Option.some(ask))
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(asked).toHaveLength(2)
+            expect(asked[0]).toContain('pnpm-lock.yaml')
+            expect(fake.buildInputs).toHaveLength(2)
+            expect(fake.buildInputs[1]).toMatchObject({ revision: true, base: '1'.repeat(40) })
+            expect(fake.buildInputs[1]!.workItem.body).toContain('use the built-in util.styleText instead of kleur')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('keeps the wait out of the step budget but counts the revision', (context) =>
+        Effect.gen(function* () {
+            const { request } = dependencyFixture(context, dependencyConfig('approve', '    maxSteps: 1\n'))
+            const fake = stations(specPublished(1), lockChanged)
+
+            const result = yield* runAll(request, fake.stations, Option.some(replies('Not this library.')))
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'budget-exhausted' })
+            expect(fake.buildInputs).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each(['allow', 'deny'])('follows the build route without waiting under %s', (changes, context) =>
+        Effect.gen(function* () {
+            const { request, record } = dependencyFixture(context, dependencyConfig(changes))
+            const fake = stations(specPublished(1), lockChanged)
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(record().steps).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('does not wait for a build without changed key files', (context) =>
+        Effect.gen(function* () {
+            const { request } = dependencyFixture(context, dependencyConfig('approve'))
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({ _tag: 'ended', end: 'done' })
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
 
 describe('review steps', () => {
     it.effect('sends review clusters to the feedback build', (context) =>
