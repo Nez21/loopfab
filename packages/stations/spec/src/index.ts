@@ -29,8 +29,8 @@ import { Effect, Option, Schema } from 'effect'
 
 import { selectDraft } from './intake.ts'
 import { loadRun, makeJournal } from './journal.ts'
-import type { RunProgress } from './journal.ts'
-import type { SpecCheck, SpecInput, SpecOutcome } from './model.ts'
+import type { RecordedRun, RunProgress } from './journal.ts'
+import type { PlanningProgress, SpecCheck, SpecInput, SpecOutcome } from './model.ts'
 import { REVIEW_INPUT, openOrchestrator, reviewTarget } from './orchestrator.ts'
 import type { ReviewOrchestrator } from './orchestrator.ts'
 import {
@@ -42,6 +42,7 @@ import {
     readPlanningMessage,
 } from './planning.ts'
 import { consolidateFindings, draftWorkspace, reviewWorkspace, runReview, validReviewPlan } from './review.ts'
+import type { Review } from './review.ts'
 
 export { loadRun } from './journal.ts'
 export type { RecordedRun } from './journal.ts'
@@ -59,12 +60,7 @@ const inputFailure = (operation: string, detail?: string) =>
         ? new StageFailure({ phase: 'input', operation })
         : stageFailure('input', operation, { detail })
 
-export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
-    const workItem = yield* Schema.decodeUnknownEffect(WorkItem)(request.workItem, { onExcessProperty: 'error' }).pipe(
-        Effect.mapError(() => inputFailure('decode-work-item')),
-    )
-    const input = { ...request, workItem }
-
+const validateRequest = Effect.fnUntraced(function* (input: SpecInput) {
     if (!COMMIT_ID.test(input.base)) {
         return yield* inputFailure('resolve-base')
     }
@@ -77,6 +73,142 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         return yield* inputFailure('validate-repairs')
     }
 
+    if (
+        Option.isSome(input.feedback) &&
+        (input.feedback.value.trim() === '' || Buffer.byteLength(input.feedback.value) > MAX_FEEDBACK_BYTES)
+    ) {
+        return yield* inputFailure('validate-feedback', `feedback must hold 1 to ${MAX_FEEDBACK_BYTES} bytes`)
+    }
+})
+
+interface ResumeRequest {
+    readonly base: string
+    readonly issue: string
+    readonly feedback: Option.Option<string>
+    readonly finalReview: boolean | undefined
+}
+
+const validateResume = Effect.fnUntraced(function* (run: RecordedRun, request: ResumeRequest) {
+    if (run.status === 'finished') {
+        return yield* inputFailure('resume-run', `run ${run.id} has already finished`)
+    }
+
+    if (run.workflow === undefined) {
+        return yield* inputFailure(
+            'resume-run',
+            `run ${run.id} predates the EGM planning workflow; delete refs/loopfab/runs/spec/${run.id} to start a new run`,
+        )
+    }
+
+    if (run.base !== request.base) {
+        return yield* inputFailure('resume-run', `run ${run.id} started from ${run.base}`)
+    }
+
+    if (run.issue !== request.issue) {
+        return yield* inputFailure('resume-run', `the issue of run ${run.id} changed`)
+    }
+
+    if (Option.getOrUndefined(run.feedback) !== Option.getOrUndefined(request.feedback)) {
+        return yield* inputFailure('resume-run', `the feedback of run ${run.id} changed`)
+    }
+
+    if (request.finalReview === true && !run.finalReview) {
+        return yield* inputFailure('resume-run', `run ${run.id} did not request final review`)
+    }
+})
+
+const validateRevision = Effect.fnUntraced(function* (
+    repository: string,
+    base: string,
+    directory: string,
+    initialDirectory: string,
+) {
+    if (directory !== initialDirectory) {
+        return yield* inputFailure('validate-revision', `a revision must stay in ${initialDirectory}`)
+    }
+
+    const existing = yield* git(
+        'input',
+        repository,
+        'validate-revision',
+        ['ls-tree', '-d', '--full-tree', base, '--', directory],
+        { env: { GIT_LITERAL_PATHSPECS: '1' } },
+    )
+
+    if (existing.length === 0) {
+        return yield* inputFailure('validate-revision', `${directory} is not in the base ${base}`)
+    }
+})
+
+// The user's yes or no on a readiness or alignment question moves the planning phase.
+const answerPlanning = (progress: RunProgress, phase: 'readiness' | 'alignment', isYes: boolean) => {
+    if (isYes) {
+        const brief = progress.planning?.brief
+        const planning: PlanningProgress = {
+            phase: phase === 'readiness' ? 'reviewing' : 'aligned',
+            ...(brief !== undefined && { brief }),
+        }
+        const instruction =
+            phase === 'readiness'
+                ? 'The user approved the hypothesis for independent brainstorming.'
+                : `The user explicitly aligned on the brief. Proceed to native drafting.\n\nApproved brief:\n${brief ?? ''}`
+
+        return { progress: { ...progress, planning }, instruction }
+    }
+
+    const declined: RunProgress =
+        phase === 'readiness'
+            ? { ...progress, planning: { phase: 'exploring' }, brainstormReports: undefined }
+            : { ...progress, planning: { ...progress.planning, phase: 'reviewing' } }
+
+    return {
+        progress: declined,
+        instruction:
+            'The user did not approve. Refine the proposal using their feedback and ask again before proceeding.',
+    }
+}
+
+// Which approval question a planning message may ask in the current phase, if any.
+const approvalKind = (
+    phase: PlanningProgress['phase'] | undefined,
+    tag: string,
+    hasAllReports: boolean,
+): 'readiness' | 'alignment' | undefined => {
+    if (tag === 'readiness' && phase !== 'readiness' && phase !== 'alignment') {
+        return 'readiness'
+    }
+
+    if (tag === 'alignment' && phase === 'reviewing' && hasAllReports) {
+        return 'alignment'
+    }
+
+    return
+}
+
+// The completed reports a reviewer may read, or undefined when one is missing.
+const priorReportsOf = (reviews: ReadonlyMap<string, Review>, allowed: readonly string[]) => {
+    const prior: Review[] = []
+
+    for (const id of allowed) {
+        const report = reviews.get(id)
+
+        if (report?.result._tag !== 'complete') {
+            return
+        }
+
+        prior.push(report)
+    }
+
+    return prior
+}
+
+export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
+    const workItem = yield* Schema.decodeUnknownEffect(WorkItem)(request.workItem, { onExcessProperty: 'error' }).pipe(
+        Effect.mapError(() => inputFailure('decode-work-item')),
+    )
+    const input = { ...request, workItem }
+    yield* validateRequest(input)
+
     const policy: InterviewPolicy = {
         maxRounds: input.maxQuestionRounds,
         whenToAsk:
@@ -84,13 +216,6 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         withoutQuestions: 'Do not assume approval or decide consequential open points. Stop if the user must decide.',
     }
     yield* validateInterview(policy, input.answers)
-
-    if (
-        Option.isSome(input.feedback) &&
-        (input.feedback.value.trim() === '' || Buffer.byteLength(input.feedback.value) > MAX_FEEDBACK_BYTES)
-    ) {
-        return yield* inputFailure('validate-feedback', `feedback must hold 1 to ${MAX_FEEDBACK_BYTES} bytes`)
-    }
 
     const spec = yield* Spec
 
@@ -101,34 +226,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     const recorded = yield* loadRun(workItem.id)
 
     if (Option.isSome(recorded)) {
-        const run = recorded.value
-
-        if (run.status === 'finished') {
-            return yield* inputFailure('resume-run', `run ${workItem.id} has already finished`)
-        }
-
-        if (run.workflow === undefined) {
-            return yield* inputFailure(
-                'resume-run',
-                `run ${workItem.id} predates the EGM planning workflow; delete refs/loopfab/runs/spec/${workItem.id} to start a new run`,
-            )
-        }
-
-        if (run.base !== input.base) {
-            return yield* inputFailure('resume-run', `run ${workItem.id} started from ${run.base}`)
-        }
-
-        if (run.issue !== issue) {
-            return yield* inputFailure('resume-run', `the issue of run ${workItem.id} changed`)
-        }
-
-        if (Option.getOrUndefined(run.feedback) !== Option.getOrUndefined(feedback)) {
-            return yield* inputFailure('resume-run', `the feedback of run ${workItem.id} changed`)
-        }
-
-        if (input.finalReview === true && !run.finalReview) {
-            return yield* inputFailure('resume-run', `run ${workItem.id} did not request final review`)
-        }
+        yield* validateResume(recorded.value, { base: input.base, issue, feedback, finalReview: input.finalReview })
     }
 
     const finalReview = Option.getOrUndefined(recorded)?.finalReview ?? input.finalReview ?? false
@@ -153,21 +251,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
     }
 
     if (Option.isSome(input.feedback)) {
-        if (draft.directory !== initial.directory) {
-            return yield* inputFailure('validate-revision', `a revision must stay in ${initial.directory}`)
-        }
-
-        const existing = yield* git(
-            'input',
-            repository,
-            'validate-revision',
-            ['ls-tree', '-d', '--full-tree', input.base, '--', draft.directory],
-            { env: { GIT_LITERAL_PATHSPECS: '1' } },
-        )
-
-        if (existing.length === 0) {
-            return yield* inputFailure('validate-revision', `${draft.directory} is not in the base ${input.base}`)
-        }
+        yield* validateRevision(repository, input.base, draft.directory, initial.directory)
     }
 
     const reviewStages = stages.map(({ name, assignments }) => ({ name, assignments: assignments.map(({ id }) => id) }))
@@ -234,27 +318,9 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         let prompt = answering.prompt
 
         if (phase === 'readiness' || phase === 'alignment') {
-            let instruction: string
-
-            if (isApproved(Option.getOrThrow(input.answers))) {
-                const brief = progress.planning?.brief
-                const nextPhase = phase === 'readiness' ? 'reviewing' : 'aligned'
-                progress = { ...progress, planning: { phase: nextPhase, ...(brief !== undefined && { brief }) } }
-                instruction =
-                    phase === 'readiness'
-                        ? 'The user approved the hypothesis for independent brainstorming.'
-                        : `The user explicitly aligned on the brief. Proceed to native drafting.\n\nApproved brief:\n${brief ?? ''}`
-            } else {
-                progress =
-                    phase === 'readiness'
-                        ? { ...progress, planning: { phase: 'exploring' }, brainstormReports: undefined }
-                        : { ...progress, planning: { ...progress.planning, phase: 'reviewing' } }
-
-                instruction =
-                    'The user did not approve. Refine the proposal using their feedback and ask again before proceeding.'
-            }
-
-            prompt += `\n\n${instruction}\n\n${planningProtocol}`
+            const answered = answerPlanning(progress, phase, isApproved(Option.getOrThrow(input.answers)))
+            progress = answered.progress
+            prompt += `\n\n${answered.instruction}\n\n${planningProtocol}`
         }
 
         progress = { ...progress, interview: answering.interview, pending: Option.some(prompt) }
@@ -300,26 +366,14 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         return { _tag: 'repair' } as const
     })
 
-    const review = Effect.fnUntraced(function* (
-        session: Session,
+    // Runs every review stage that has not completed for this tree; returns a result only when one stops the review.
+    const runStages = Effect.fnUntraced(function* (
         directory: string,
         source: string,
         tree: string,
-        commit: string,
+        reviews: Map<string, Review>,
+        orchestratorPrompt: string,
     ) {
-        if (finalPlan === undefined) {
-            return yield* publish(source, tree)
-        }
-
-        if (!progress.reviewing) {
-            yield* keep(session, source, Option.some(commit))
-            progress = { ...progress, reviewCandidate: tree, reviewing: true, pending: Option.none() }
-            yield* save('running', progress)
-        }
-
-        const reviews = new Map(
-            progress.reviews.filter((report) => report.tree === tree).map((report) => [report.reviewer, report]),
-        )
         let workspace: string | undefined
         let projection: string | undefined
         let target: string | undefined
@@ -334,7 +388,7 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
 
             workspace ??= yield* reviewWorkspace(input, directory, source, tree)
             target ??= yield* reviewTarget(directory, workspace, draft)
-            orchestrate ??= yield* openOrchestrator(input, directory, workspace, target, finalPlan.prompt)
+            orchestrate ??= yield* openOrchestrator(input, directory, workspace, target, orchestratorPrompt)
             const dispatch = yield* orchestrate(stage)
 
             if (dispatch._tag === 'quota' || dispatch._tag === 'agent-error') {
@@ -365,18 +419,10 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
                     view = projection
                 }
 
-                const prior = []
+                const prior = priorReportsOf(reviews, reviewer.priorReports ?? [])
 
-                const allowed = reviewer.priorReports ?? []
-
-                for (const id of allowed) {
-                    const report = reviews.get(id)
-
-                    if (report?.result._tag !== 'complete') {
-                        return { _tag: 'review-failed', reason: 'missing-prior-report' } as const
-                    }
-
-                    prior.push(report)
+                if (prior === undefined) {
+                    return { _tag: 'review-failed', reason: 'missing-prior-report' } as const
                 }
 
                 const prompt = reviewer.prompt ?? prompts.get(reviewer.id)
@@ -415,6 +461,35 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
 
                 yield* save('running', progress)
             }
+        }
+
+        return
+    })
+
+    const review = Effect.fnUntraced(function* (
+        session: Session,
+        directory: string,
+        source: string,
+        tree: string,
+        commit: string,
+    ) {
+        if (finalPlan === undefined) {
+            return yield* publish(source, tree)
+        }
+
+        if (!progress.reviewing) {
+            yield* keep(session, source, Option.some(commit))
+            progress = { ...progress, reviewCandidate: tree, reviewing: true, pending: Option.none() }
+            yield* save('running', progress)
+        }
+
+        const reviews = new Map(
+            progress.reviews.filter((report) => report.tree === tree).map((report) => [report.reviewer, report]),
+        )
+        const stopped = yield* runStages(directory, source, tree, reviews, finalPlan.prompt)
+
+        if (stopped !== undefined) {
+            return stopped
         }
 
         progress = { ...progress, reviewing: false }
@@ -537,17 +612,18 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
             return { _tag: 'planning-failed' } as const
         }
 
-        const isReadiness =
-            value._tag === 'readiness' &&
-            (phase === undefined || phase === 'exploring' || canDraft || phase === 'reviewing')
-        const isAlignment =
-            value._tag === 'alignment' &&
-            phase === 'reviewing' &&
-            progress.brainstormReports?.length === draft.brainstorm.reviewers.length
+        const kind = approvalKind(
+            phase,
+            value._tag,
+            progress.brainstormReports?.length === draft.brainstorm.reviewers.length,
+        )
 
-        if (!isReadiness && !isAlignment) {
+        if (kind === undefined || value._tag === 'settled') {
             return { _tag: 'planning-failed' } as const
         }
+
+        // Same as kind === 'readiness', written on value so TypeScript narrows it.
+        const isReadiness = value._tag === 'readiness'
 
         const questions = [
             {

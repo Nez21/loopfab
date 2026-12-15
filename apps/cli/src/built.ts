@@ -8,11 +8,14 @@ import { git } from './git.ts'
 import { refuse, repositoryOf } from './preflight.ts'
 import { STAGES, branchOf } from './stage.ts'
 
+// A plain boolean, so the refusal below still sees `id` as a string.
+const isWorkItemId = (value: string): boolean => Schema.is(WorkItemId)(value)
+
 const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
     new Refused({ reason: `cannot read the build run: ${failure.detail ?? failure.operation}` })
 
 export const builtScope = Effect.fnUntraced(function* (cwd: string, id: string) {
-    if (!Schema.is(WorkItemId)(id)) {
+    if (!isWorkItemId(id)) {
         return yield* refuse(`${id} is not a valid work item id`)
     }
 
