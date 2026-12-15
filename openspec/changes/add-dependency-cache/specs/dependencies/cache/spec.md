@@ -30,6 +30,12 @@ For an image and key with no cached delta, the host SHALL run one fetch VM from 
 - **WHEN** the delta is fetched
 - **THEN** the bundle holds the store files for `kleur` and the changed store index, and no file that was already in the image
 
+#### Scenario: Another package manager
+
+- **GIVEN** `fetch.command: cargo fetch --locked` and `cache: [/home/agent/.cargo/registry]`
+- **WHEN** a delta is fetched for a candidate that changes `Cargo.lock`
+- **THEN** the fetch VM runs `cargo fetch --locked`, and the bundle holds only files under `/home/agent/.cargo/registry`
+
 #### Scenario: Other hosts are blocked
 
 - **GIVEN** `fetch.allow` lists only `registry.npmjs.org:443`

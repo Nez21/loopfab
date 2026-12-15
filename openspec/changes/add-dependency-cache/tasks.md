@@ -1,7 +1,8 @@
 ## 1. Config
 
-- [ ] 1.1 Add the `dependencies:` schema to `apps/cli/src/config.ts`, with required fields, absolute `cache` folders and `agentNetwork` false by default
-- [ ] 1.2 Tests for a full section, a missing fetch command, a relative cache folder and no section
+- [ ] 1.1 Add the `dependencies:` schema to `apps/cli/src/config.ts`, with required fields, absolute `cache` folders, `changes` defaulting to `approve` and `agentNetwork` false by default
+- [ ] 1.2 Add `build.protected` (path globs, empty by default)
+- [ ] 1.3 Tests for a full section, a missing fetch command, a relative cache folder, an unknown `changes` value, no section, and `build.protected` that is not a list
 
 ## 2. Prepared workspace
 
@@ -18,20 +19,29 @@
 - [ ] 3.6 Apply a bundle in a VM before its command
 - [ ] 3.7 Tests with a fake sandbox: key stability, cache hit, fetch failure, refused paths
 
-## 4. Stations
+## 4. Protected paths and dependency changes
 
-- [ ] 4.1 Build: get and apply the candidate's delta before the check; a fetch failure is a check failure with diagnostics for the repair turn
-- [ ] 4.2 Build: apply the base's delta to the agent VM; add `fetch.allow` to agent egress when `agentNetwork` is true
-- [ ] 4.3 Verify: apply each tree's delta to its acceptance VM; base fetch failure blocks, head fetch failure fails
-- [ ] 4.4 Station tests for each scenario
+- [ ] 4.1 Replace the `PROTECTED` regex in `packages/stations/build/src/intake.ts` with the configured globs, plus the key globs when `changes` is `deny`; keep `.loopfab/` and the fixed folder
+- [ ] 4.2 List changed key files in the build outcome and run record
+- [ ] 4.3 Build the protected-file sentence in the build prompt and `repair.ts` from config instead of the fixed manifests-and-lockfiles text
+- [ ] 4.4 Workflow: after a build step publishes with changed key files under `approve`, wait as a gate (exit 6, `--answers`), route `yes` onward and revise the build with any other reply
+- [ ] 4.5 `loopfab build` and `loopfab status <id>` show changed dependency files
+- [ ] 4.6 Tests for each scenario, including a `Cargo.lock` key with `deny` and an unconfigured `package.json`
 
-## 5. This repository
+## 5. Stations
 
-- [ ] 5.1 `images/loopfab-dev`: install the base workspace into `/work` in the fetch layer
-- [ ] 5.2 `.loopfab/config.yaml`: add `dependencies:` for pnpm and `--trust-lockfile` in the check command; update `examples/full/.loopfab/config.yaml`
-- [ ] 5.3 Update the CLI `AGENTS.md` and CHANGELOG
+- [ ] 5.1 Build: get and apply the candidate's delta before the check; a fetch failure is a check failure with diagnostics for the repair turn
+- [ ] 5.2 Build: apply the base's delta to the agent VM; add `fetch.allow` to agent egress when `agentNetwork` is true
+- [ ] 5.3 Verify: apply each tree's delta to its acceptance VM; base fetch failure blocks, head fetch failure fails
+- [ ] 5.4 Station tests for each scenario
 
-## 6. Smoke
+## 6. This repository
 
-- [ ] 6.1 Run the build station on a candidate that adds a library, with a fresh image, and record the timings
-- [ ] 6.2 `pnpm check`
+- [ ] 6.1 `images/loopfab-dev`: install the base workspace into `/work` in the fetch layer
+- [ ] 6.2 `.loopfab/config.yaml`: add `dependencies:` for pnpm, `build.protected` with the old list plus `**/project.json`, and `--trust-lockfile` in the check command; update `examples/full/.loopfab/config.yaml`
+- [ ] 6.3 Update the CLI `AGENTS.md` and CHANGELOG, marking the protected-path change as breaking
+
+## 7. Smoke
+
+- [ ] 7.1 Run the build station on a candidate that adds a library, with a fresh image, and record the timings
+- [ ] 7.2 `pnpm check`
