@@ -1,5 +1,7 @@
 import type { AttemptInput, VmResources } from '@loopfab/attempt'
 import type { AgentErrorReason } from '@loopfab/contracts'
+import type { DependencyInput } from '@loopfab/dependencies'
+import type { Option } from 'effect'
 
 import type { ItemVerdict, VerifyVerdict } from './verdict.ts'
 
@@ -16,6 +18,8 @@ export interface VerifyInput extends AttemptInput {
     readonly checkImage: string
     readonly acceptance: AcceptanceSettings
     readonly maxRepairs: number
+    // The repository's `dependencies:` section and the host cache folder, when configured.
+    readonly dependencies: Option.Option<DependencyInput>
 }
 
 export interface AcceptanceFile {

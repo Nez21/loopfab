@@ -1,11 +1,25 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from '@effect/vitest'
 import { SpecError } from '@loopfab/contracts'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect } from 'effect'
+import type { TestContext } from 'vitest'
 
 import { runVerify } from '../index.ts'
 
-import { TOKEN, junitOf, layers, repositoryFixture, sandboxFixture, specLayer } from './fixture.ts'
+import {
+    FETCH_COMMAND,
+    TOKEN,
+    junitOf,
+    layers,
+    repositoryFixture,
+    sandboxFixture,
+    specLayer,
+    withDependencies,
+} from './fixture.ts'
 import type { Candidate } from './fixture.ts'
 
 const TEST_FILE = 'tests/greet.test.js'
@@ -214,6 +228,96 @@ describe('verify record', () => {
             expect(rerun).toMatchObject({ _tag: 'passed', head, tests: first._tag === 'passed' ? first.tests : {} })
             expect(turns).toBe(1)
             expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const cacheRoot = (context: TestContext) => {
+    const root = mkdtempSync(join(tmpdir(), 'loopfab-verify-deps-'))
+    context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+
+    return root
+}
+
+const fetchReplies = (...replies: readonly number[]) => {
+    let calls = 0
+
+    return () => {
+        const exitCode = replies[Math.min(calls, replies.length - 1)] ?? 0
+        calls += 1
+
+        return exitCode === 0 ? { exitCode } : { exitCode, stderr: 'ERR_PNPM_NO_MATURE_MATCHING_VERSION' }
+    }
+}
+
+const failsOnBase = (label: 'base' | 'head') => ({
+    exitCode: label === 'base' ? 1 : 0,
+    junit: junitOf({ name: named, ...(label === 'base' && { failure: 'expected hello Ada' }) }),
+})
+
+describe('verify dependencies', () => {
+    it.effect('gives each run the delta of its own tree and keeps it offline', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture)
+            const vm = sandboxFixture({ candidates: () => candidate, tests: failsOnBase, fetch: fetchReplies(0) })
+            const outcome = yield* runVerify(withDependencies(fixture.input, cacheRoot(context))).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome._tag).toBe('passed')
+            const runLabels = new Set(['dependencies', 'verify-base', 'verify-head'])
+            const created = vm.events.flatMap((event) =>
+                event._tag === 'Created' && runLabels.has(event.spec.label) ? [event.spec] : [],
+            )
+            expect(created.map((spec) => spec.label)).toEqual([
+                'dependencies',
+                'verify-base',
+                'dependencies',
+                'verify-head',
+            ])
+
+            for (const spec of created) {
+                if (spec.label === 'dependencies') {
+                    continue
+                }
+
+                expect(spec.mounts.map((mount) => mount.guest)).toContain('/loopfab-dependencies')
+                expect(spec.allow ?? []).toEqual([])
+            }
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('blocks with the fetch output when the head tree does not fetch', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture)
+            const vm = sandboxFixture({ candidates: () => candidate, tests: failsOnBase, fetch: fetchReplies(0, 1) })
+            const outcome = yield* runVerify(withDependencies(fixture.input, cacheRoot(context))).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'blocked', items: [{ id: TOKEN, verdict: 'blocked' }] })
+            expect(outcome._tag === 'blocked' && outcome.detail).toContain(`\`${FETCH_COMMAND}\` exited 1`)
+            expect(outcome._tag === 'blocked' && outcome.detail).toContain('ERR_PNPM_NO_MATURE_MATCHING_VERSION')
+            expect(vm.runs.map((run) => run.label)).toEqual(['base'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('treats a base tree that does not fetch as an unusable base', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture)
+            const vm = sandboxFixture({ candidates: () => candidate, tests: failsOnBase, fetch: fetchReplies(1, 0) })
+            const outcome = yield* runVerify(withDependencies(fixture.input, cacheRoot(context))).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'inconclusive',
+                items: [{ id: TOKEN, verdict: 'inconclusive', reason: 'base-unusable' }],
+            })
+            expect(vm.runs.map((run) => run.label)).toEqual(['head'])
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 })

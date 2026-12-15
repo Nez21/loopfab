@@ -394,6 +394,7 @@ const runVerifyStep = Effect.fnUntraced(function* (
             checkImage: settings.agent.checkImage,
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,
+            dependencies: settings.dependencies,
             ...agentAccess(request, settings.agent, prepared),
         })
         .pipe(Effect.provide(state))

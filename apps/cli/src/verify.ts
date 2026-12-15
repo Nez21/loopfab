@@ -48,6 +48,7 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
             checkImage: settings.agent.checkImage,
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,
+            dependencies: settings.dependencies,
             ...agentAccess(request, settings.agent, access),
         }),
         { workItem: request.id, stage: 'verify', step: 'verify' },

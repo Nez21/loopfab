@@ -10,7 +10,7 @@ import { makeAgentFake, makeSpecFake } from '@loopfab/contracts/testing'
 import { Sandbox } from '@loopfab/sandbox'
 import type { Command } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Layer, Stream } from 'effect'
+import { Effect, Layer, Option, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
 import type { VerifyInput } from '../model.ts'
@@ -102,6 +102,7 @@ export function repositoryFixture(context: TestContext) {
         checkImage: IMAGE,
         acceptance: { command: 'run-acceptance', paths: ['tests/**'], timeoutMs: 1000, resources: {} },
         maxRepairs: 0,
+        dependencies: Option.none(),
     }
 
     return { repository, base, head, git, apply, candidate, input }
@@ -112,7 +113,28 @@ export type Candidate = ReturnType<ReturnType<typeof repositoryFixture>['candida
 export interface SandboxOptions {
     readonly candidates?: () => Candidate | undefined
     readonly tests?: (label: 'base' | 'head', command: Command) => TestReply
+    // Replies to the dependency fetch command, in the order the fetch VMs run it.
+    readonly fetch?: () => { readonly exitCode: number; readonly stderr?: string }
 }
+
+export const FETCH_COMMAND = 'pnpm fetch --frozen-lockfile'
+
+export const withDependencies = (input: VerifyInput, root: string): VerifyInput => ({
+    ...input,
+    dependencies: Option.some({
+        root,
+        settings: {
+            key: ['**'],
+            cache: ['/opt/pnpm-store'],
+            fetch: {
+                command: FETCH_COMMAND,
+                allow: [{ host: 'registry.npmjs.org', port: 443 }],
+                timeoutMs: 60_000,
+                resources: {},
+            },
+        },
+    }),
+})
 
 const JUNIT_NAME = 'loopfab-junit.xml'
 
@@ -140,7 +162,11 @@ export function sandboxFixture(options: SandboxOptions = {}) {
             { argv: ['true'], reply: {} },
             { argv: ['rm'], reply: {} },
             { argv: ['sh'], reply: {} },
+            { argv: ['tar'], reply: {} },
+            { argv: ['sh', '-c', FETCH_COMMAND], reply: () => options.fetch?.() ?? {} },
         ],
+        // An empty tar archive: the fetch VM's bundle when the fetch adds nothing.
+        files: { '/tmp/loopfab-dependencies.tar': '\0'.repeat(1024) },
     })
     const sandbox = Layer.succeed(Sandbox, {
         ...fake.service,

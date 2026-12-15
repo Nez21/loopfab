@@ -211,5 +211,6 @@ export const verifySettings = Effect.fnUntraced(function* (request: VerifyReques
             resources: resourcesOf(acceptance),
         },
         maxRepairs: resolve(request.maxRepairs, config.verify?.maxRepairs, DEFAULTS.verifyMaxRepairs),
+        dependencies: dependencyInputOf(config),
     }
 })

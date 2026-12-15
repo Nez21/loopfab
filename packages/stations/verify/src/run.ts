@@ -2,10 +2,22 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { BASE_REF, fetchArgs, fromNode, fromSandbox, git, initBare, makeCommit, reportCheck } from '@loopfab/attempt'
+import {
+    BASE_REF,
+    fetchArgs,
+    fromNode,
+    fromSandbox,
+    git,
+    initBare,
+    makeCommit,
+    reportCheck,
+    stageFailure,
+} from '@loopfab/attempt'
 import type { CheckResult, CommitInput } from '@loopfab/attempt'
+import { applyDelta, deltaMount, prepareDependencies } from '@loopfab/dependencies'
+import type { DependencyInput, PreparedDependencies } from '@loopfab/dependencies'
 import { Sandbox, WORK, SOURCE, cloneWorkspace, exportFile } from '@loopfab/sandbox'
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
 
 import { hasFailingCase, readJunit, resultsByToken } from './junit.ts'
 import type { AcceptanceFile, AcceptanceSettings } from './model.ts'
@@ -59,8 +71,46 @@ const resultsOf = (check: CheckResult, junit: string | undefined): RunResults =>
     return { _tag: 'ran', results: resultsByToken(cases) }
 }
 
+const FETCH_DETAIL_BYTES = 2000
+
+// A failed fetch makes the run unusable, like a run that times out.
+const fetchFailure = (prepared: Extract<PreparedDependencies, { _tag: 'failed' }>, timeoutMs: number): TestRun => {
+    const ended = prepared.timedOut ? `timed out after ${timeoutMs} ms` : `exited ${prepared.exitCode}`
+    const output = prepared.stderr.trim() === '' ? prepared.stdout : prepared.stderr
+
+    return {
+        check: prepared.timedOut
+            ? { _tag: 'timed-out', timeoutMs, stdout: prepared.stdout, stderr: prepared.stderr }
+            : {
+                  _tag: 'exited',
+                  exitCode: prepared.exitCode,
+                  stdout: prepared.stdout,
+                  stderr: prepared.stderr,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+              },
+        results: {
+            _tag: 'blocked',
+            detail: `the dependency fetch \`${prepared.command}\` ${ended}: ${output.trim().slice(-FETCH_DETAIL_BYTES)}`,
+        },
+    }
+}
+
+const fetchDelta = (dependencies: DependencyInput, image: string, source: string, commit: string) =>
+    prepareDependencies(dependencies, image, source, commit).pipe(
+        Effect.mapError((error) =>
+            stageFailure('check', 'fetch-dependencies', {
+                detail: error.message === '' ? error._tag : `${error._tag}: ${error.message}`,
+            }),
+        ),
+    )
+
 export const runTests = Effect.fnUntraced(function* (
-    input: CommitInput & { readonly checkImage: string; readonly acceptance: AcceptanceSettings },
+    input: CommitInput & {
+        readonly checkImage: string
+        readonly acceptance: AcceptanceSettings
+        readonly dependencies: Option.Option<DependencyInput>
+    },
     label: 'base' | 'head',
     directory: string,
     source: string,
@@ -74,6 +124,15 @@ export const runTests = Effect.fnUntraced(function* (
     yield* initBare(directory, runSource, input.base)
     yield* git('check', runSource, 'seed-run-source', fetchArgs(source, `${commit}:${BASE_REF}`))
     yield* git('check', runSource, 'select-run-snapshot', ['symbolic-ref', 'HEAD', BASE_REF])
+    const prepared = Option.isSome(input.dependencies)
+        ? yield* fetchDelta(input.dependencies.value, input.checkImage, runSource, commit)
+        : undefined
+
+    if (prepared?._tag === 'failed') {
+        return fetchFailure(prepared, Option.getOrThrow(input.dependencies).settings.fetch.timeoutMs)
+    }
+
+    const delta = prepared?.delta
     const { exported, ...check } = yield* Effect.scoped(
         reportCheck(
             `verify-${label}`,
@@ -83,11 +142,28 @@ export const runTests = Effect.fnUntraced(function* (
                     .create({
                         label: `verify-${label}`,
                         image: input.checkImage,
-                        mounts: [{ host: runSource, guest: SOURCE }],
+                        mounts: [
+                            { host: runSource, guest: SOURCE },
+                            ...(delta === undefined ? [] : [deltaMount(delta)]),
+                        ],
                         ...input.acceptance.resources,
                     })
                     .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
                 yield* cloneWorkspace(vm, commit).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
+
+                if (delta !== undefined) {
+                    yield* applyDelta(vm, delta).pipe(
+                        Effect.mapError((failure) =>
+                            failure._tag === 'ApplyFailed'
+                                ? stageFailure('check', 'apply-dependencies', {
+                                      exitCode: failure.exitCode,
+                                      detail: failure.stderr,
+                                  })
+                                : fromSandbox('check', 'apply-dependencies')(failure),
+                        ),
+                    )
+                }
+
                 const result = yield* vm
                     .exec({
                         cmd: 'sh',
