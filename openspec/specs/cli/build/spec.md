@@ -145,3 +145,12 @@ When `loopfab build` is given a directory, it SHALL treat it as a spec change: t
 
 - **WHEN** the branch `loopfab/build/<id>` does not exist, the feedback file is blank or larger than 64 KiB, or an unfinished round was started with different feedback
 - **THEN** the command exits 2 before any VM starts
+
+### Requirement: Show changed dependency files
+
+`loopfab build` SHALL print the changed dependency files of a published build, and `loopfab status <id>` SHALL show them for a build run. It SHALL NOT wait for approval.
+
+#### Scenario: Build adds a library
+
+- **WHEN** a build publishes a candidate that changed `pnpm-lock.yaml`
+- **THEN** the command prints `pnpm-lock.yaml` under changed dependency files and exits as for any published build
