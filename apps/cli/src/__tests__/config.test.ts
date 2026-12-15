@@ -8,7 +8,16 @@ import { makeAgentFake } from '@loopfab/contracts/testing'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Effect, Option } from 'effect'
 
-import { CONFIG_PATH, EMPTY_CONFIG, MAX_CONFIG_BYTES, decodeConfig, loadConfig } from '../config.ts'
+import {
+    CONFIG_PATH,
+    EMPTY_CONFIG,
+    MAX_CONFIG_BYTES,
+    hasAgentNetwork,
+    decodeConfig,
+    dependencyChangesOf,
+    loadConfig,
+    protectedOf,
+} from '../config.ts'
 import type { Build } from '../run.ts'
 import { runIssue } from '../run.ts'
 import { specIssue } from '../spec.ts'
@@ -37,6 +46,10 @@ spec:
   maxRepairs: 0
   maxQuestionRounds: 5
 `
+
+const DEPENDENCIES = (body: string) =>
+    `version: 1\ndependencies:\n  key: [Cargo.lock]\n  cache: [/root/.cargo]\n${body}`
+const FETCH = '  fetch:\n    command: cargo fetch\n    allow: [index.crates.io:443]\n'
 
 const sandbox = makeSandboxFake({
     scripts: [
@@ -94,7 +107,53 @@ describe('decodeConfig', () => {
         }),
     )
 
+    it.effect('decodes a dependencies section with defaults for changes and agentNetwork', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig(`version: 1
+dependencies:
+  key: [pnpm-lock.yaml]
+  cache: [/opt/pnpm-store]
+  fetch:
+    command: pnpm fetch --frozen-lockfile
+    allow: [registry.npmjs.org:443]
+`)
+
+            expect(config.dependencies).toEqual({
+                key: ['pnpm-lock.yaml'],
+                cache: ['/opt/pnpm-store'],
+                fetch: { command: 'pnpm fetch --frozen-lockfile', allow: ['registry.npmjs.org:443'] },
+            })
+            expect(dependencyChangesOf(config)).toBe('approve')
+            expect(hasAgentNetwork(config)).toBe(false)
+        }),
+    )
+
+    it.effect('decodes build.protected and defaults it to empty', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig('version: 1\nbuild:\n  protected: [nx.json, "**/tsconfig*.json"]\n')
+
+            expect(protectedOf(config)).toEqual(['nx.json', '**/tsconfig*.json'])
+            expect(protectedOf(EMPTY_CONFIG)).toEqual([])
+            expect(dependencyChangesOf(EMPTY_CONFIG)).toBe('approve')
+        }),
+    )
+
     it.effect.each([
+        [DEPENDENCIES('  fetch:\n    allow: [index.crates.io:443]\n'), 'dependencies.fetch.command'],
+        ['version: 1\ndependencies:\n  key: [a]\n  cache: [store]\n' + FETCH, 'dependencies.cache'],
+        ['version: 1\ndependencies:\n  key: [a]\n  cache: [/a/../b]\n' + FETCH, 'dependencies.cache'],
+        ['version: 1\ndependencies:\n  key: []\n  cache: [/a]\n' + FETCH, 'dependencies.key'],
+        [DEPENDENCIES(FETCH + '  changes: ask\n'), 'dependencies.changes'],
+        [DEPENDENCIES(FETCH + '  agentNetwork: yes\n'), 'dependencies.agentNetwork'],
+        [
+            DEPENDENCIES('  fetch:\n    command: cargo fetch\n    allow: [index.crates.io]\n'),
+            'dependencies.fetch.allow',
+        ],
+        [
+            DEPENDENCIES('  fetch:\n    command: cargo fetch\n    allow: [index.crates.io:443]\n    cpus: 0\n'),
+            'dependencies.fetch.cpus',
+        ],
+        ['version: 1\nbuild:\n  protected: nx.json\n', 'build.protected'],
         ['version: 1\nbuild:\n  check:\n    timeoutSecs: 3\n', 'build.check.timeoutSecs'],
         ['version: 2\n', 'version'],
         ['agent:\n  model: m\n', 'version'],

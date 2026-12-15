@@ -38,6 +38,7 @@ const SpecConfig = Schema.Struct({
 })
 
 const BuildConfig = Schema.Struct({
+    protected: Schema.optionalKey(Schema.Array(Text)),
     check: Schema.optionalKey(
         Schema.Struct({
             command: Schema.optionalKey(Text),
@@ -71,6 +72,26 @@ const VerifyConfig = Schema.Struct({
     maxRepairs: Schema.optionalKey(Count),
 })
 
+const DEPENDENCY_CHANGES = ['deny', 'approve', 'allow'] as const
+export type DependencyChanges = (typeof DEPENDENCY_CHANGES)[number]
+
+const GuestFolder = Schema.String.check(Schema.isPattern(/^\/(?!.*(?:^|\/)\.\.?(?:\/|$))./))
+const HostPort = Schema.String.check(
+    Schema.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*:([1-9]\d{0,4})$/),
+)
+const DependenciesConfig = Schema.Struct({
+    key: Schema.Array(Text).check(Schema.isMinLength(1)),
+    cache: Schema.Array(GuestFolder).check(Schema.isMinLength(1)),
+    fetch: Schema.Struct({
+        command: Text,
+        allow: Schema.Array(HostPort).check(Schema.isMinLength(1)),
+        timeoutSeconds: Schema.optionalKey(Seconds),
+        ...VmSize,
+    }),
+    changes: Schema.optionalKey(Schema.Literals(DEPENDENCY_CHANGES)),
+    agentNetwork: Schema.optionalKey(Schema.Boolean),
+})
+
 export const RepositoryConfig = Schema.Struct({
     version: Schema.Literal(1),
     agent: Schema.optionalKey(AgentConfig),
@@ -78,6 +99,7 @@ export const RepositoryConfig = Schema.Struct({
     build: Schema.optionalKey(BuildConfig),
     review: Schema.optionalKey(ReviewConfig),
     verify: Schema.optionalKey(VerifyConfig),
+    dependencies: Schema.optionalKey(DependenciesConfig),
     workflows: Schema.optionalKey(Workflows),
 })
 
@@ -136,6 +158,13 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
 
     return config
 })
+
+export const dependencyChangesOf = (config: RepositoryConfig): DependencyChanges =>
+    config.dependencies?.changes ?? 'approve'
+
+export const hasAgentNetwork = (config: RepositoryConfig): boolean => config.dependencies?.agentNetwork ?? false
+
+export const protectedOf = (config: RepositoryConfig): readonly string[] => config.build?.protected ?? []
 
 export const workflowsOf = (config: RepositoryConfig): Readonly<Record<string, Workflow>> => ({
     ...BUILT_IN_WORKFLOWS,

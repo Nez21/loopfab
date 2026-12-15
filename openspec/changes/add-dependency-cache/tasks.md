@@ -1,8 +1,8 @@
 ## 1. Config
 
-- [ ] 1.1 Add the `dependencies:` schema to `apps/cli/src/config.ts`, with required fields, absolute `cache` folders, `changes` defaulting to `approve` and `agentNetwork` false by default
-- [ ] 1.2 Add `build.protected` (path globs, empty by default)
-- [ ] 1.3 Tests for a full section, a missing fetch command, a relative cache folder, an unknown `changes` value, no section, and `build.protected` that is not a list
+- [x] 1.1 Add the `dependencies:` schema to `apps/cli/src/config.ts`, with required fields, absolute `cache` folders, `changes` defaulting to `approve` and `agentNetwork` false by default
+- [x] 1.2 Add `build.protected` (path globs, empty by default)
+- [x] 1.3 Tests for a full section, a missing fetch command, a relative cache folder, an unknown `changes` value, no section, and `build.protected` that is not a list
 
 ## 2. Prepared workspace
 
