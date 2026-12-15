@@ -81,9 +81,10 @@ spec:
 build:
   check:
     # Shell command that decides whether a build passes. It runs in a fresh
-    # VM with no network and no secrets, on the candidate tree plus the
-    # trusted check inputs (manifests, lockfiles, workspace config and
-    # existing tests are protected). Exit code 0 passes.
+    # VM with no network and no secrets, on the candidate tree. With a
+    # `dependencies:` section the candidate's dependency delta is unpacked
+    # first, so an offline install works (pnpm: `pnpm install --offline
+    # --frozen-lockfile --trust-lockfile`). Exit code 0 passes.
     # Flag --check. No default: a build without a check is refused.
     command: npm test
 
@@ -109,6 +110,68 @@ build:
   # agent session with the check output. 0 disables repairs.
   # Flag --max-repairs. Default 2.
   maxRepairs: 2
+
+  # Path globs (Node path.matchesGlob) a build may not add, delete or change;
+  # a candidate that does ends as `gate-changed`, and the build prompts name
+  # them. .loopfab/ is always protected. Write `**/name` to match a file name
+  # in any folder.
+  # No flag. Default: none.
+  protected:
+    - "**/tsconfig*.json"
+    - "**/*.config.*"
+    - "**/.npmrc"
+
+# Dependencies for offline VMs. The image should hold the base branch's
+# installed dependencies; when a tree's key files differ, one fetch VM that may
+# only reach `fetch.allow` runs `fetch.command` on that tree, and the files it
+# adds under `cache` are kept on the host as a delta
+# (~/.cache/loopfab/dependencies/<image digest>/<key>.tar). Build check and
+# acceptance VMs unpack their tree's delta and stay offline; agent VMs get the
+# base's delta. A fetch that fails or times out counts as a failed check.
+# Without this section no fetch VM runs and no delta is unpacked.
+dependencies:
+  # Path globs whose files (from git, at the tree's commit) form the key.
+  # Required.
+  key:
+    - package-lock.json
+    - "**/package.json"
+
+  # Absolute guest folders the fetch writes to. Only regular files under them
+  # are kept. Required.
+  cache:
+    - /home/agent/.npm
+
+  fetch:
+    # Shell command that downloads the tree's dependencies into `cache`. It
+    # runs in /work on the tree; supply-chain checks such as a minimum release
+    # age run here. Required.
+    command: npm ci --ignore-scripts
+
+    # `host:port` entries the fetch VM may reach. Required.
+    allow:
+      - registry.npmjs.org:443
+
+    # Seconds the fetch may run. Positive integer. Default 900.
+    timeoutSeconds: 900
+
+    # Virtual CPUs and memory in MiB for the fetch VM. Positive integers.
+    # Default: the microsandbox default.
+    cpus: 2
+    memoryMib: 4096
+
+  # What a build that changes key files gets:
+  #   deny     the key files are protected: the build ends as `gate-changed`.
+  #   approve  the build is checked and published and lists the changed
+  #            dependency files; a workflow waits for a person to approve them
+  #            (like `gate: approval`), and a rejection revises the build.
+  #   allow    the build is checked and published and lists the files.
+  # A path matched by both `build.protected` and `key` stays protected.
+  # Default approve.
+  changes: approve
+
+  # Let agent VMs reach `fetch.allow` too, so the agent can add a library
+  # itself. Default false.
+  agentNetwork: false
 
 # `loopfab review <id>`.
 review:

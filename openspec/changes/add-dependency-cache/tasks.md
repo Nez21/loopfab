@@ -37,9 +37,9 @@
 
 ## 6. This repository
 
-- [ ] 6.1 `images/loopfab-dev`: install the base workspace into `/work` in the fetch layer
-- [ ] 6.2 `.loopfab/config.yaml`: add `dependencies:` for pnpm, `build.protected` with the old list plus `**/project.json`, and `--trust-lockfile` in the check command; update `examples/full/.loopfab/config.yaml`
-- [ ] 6.3 Update the CLI `AGENTS.md` and CHANGELOG, marking the protected-path change as breaking
+- [x] 6.1 `images/loopfab-dev`: install the base workspace into `/work` in the fetch layer
+- [x] 6.2 `.loopfab/config.yaml`: add `dependencies:` for pnpm (manifests, lockfile and workspace file as key files under `approve`), `build.protected` with the rest of the old list plus `**/project.json`, and `--trust-lockfile` in the check command; update `examples/full/.loopfab/config.yaml`
+- [x] 6.3 Update the CLI `AGENTS.md` and CHANGELOG, marking the protected-path change as breaking
 
 ## 7. Smoke
 

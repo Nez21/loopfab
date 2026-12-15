@@ -7,7 +7,31 @@ agent:
 
 build:
   check:
-    command: pnpm install --offline --frozen-lockfile && pnpm check
+    command: pnpm install --offline --frozen-lockfile --trust-lockfile && pnpm check
     timeoutSeconds: 1800
     cpus: 4
     memoryMib: 8192
+  protected:
+    - "**/nx.json"
+    - "**/project.json"
+    - "**/tsconfig*.json"
+    - "**/.oxlintrc.json"
+    - "**/*.config.*"
+    - "**/.npmrc"
+
+dependencies:
+  key:
+    - pnpm-lock.yaml
+    - pnpm-workspace.yaml
+    - "**/package.json"
+  cache:
+    - /opt/pnpm-store
+  fetch:
+    command: pnpm fetch --frozen-lockfile
+    allow:
+      - registry.npmjs.org:443
+    timeoutSeconds: 900
+    cpus: 4
+    memoryMib: 4096
+  changes: approve
+  agentNetwork: true
