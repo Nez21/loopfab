@@ -455,13 +455,11 @@ const runSpecStep = Effect.fnUntraced(function* (
         .pipe(Effect.provide(Layer.merge(makeGitRunState(prepared.repository, namespace), makeOpenSpec())))
 })
 
-// A dependency wait carries its build step's name but is not a run of that step.
 const isDependencyWait = (step: StepRecord | undefined) => step?.stage === 'approval' && step.dependencies !== undefined
 
 const runsOf = (steps: readonly StepRecord[], step: string) =>
     steps.filter((recorded) => recorded.step === step && !isDependencyWait(recorded)).length
 
-// After a dependency wait, approval follows the build's route and a rejection revises the same build.
 const targetAfter = (workflow: Workflow, last: StepRecord) => {
     if (!isDependencyWait(last)) {
         return routeOf(workflow, last.step, last.outcome ?? '')
@@ -603,7 +601,6 @@ const dependencyQuestion = (branch: string, commit: string, files: readonly stri
     context: `Changed dependency files: ${files.join(', ')}. Reply ${APPROVE} to approve, or give the reasons to reject; a rejection revises the build.`,
 })
 
-// Under `dependencies.changes: approve`, a published build that changed key files waits for a person.
 const dependencyWait = (context: WorkflowContext, run: StepRun): Option.Option<StepRecord> =>
     run.stage === 'build' &&
     run.outcome._tag === 'published' &&
@@ -768,7 +765,6 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
         )
     const ended = (result: WorkflowResult) => ({ id, workflow: request.workflow, result })
 
-    // A gate or a dependency wait: asks for (or reads) the reply and records the decision. `none` continues the loop.
     const awaitApproval = (current: StepRecord, stageAnswers: Option.Option<string>) =>
         Effect.gen(function* () {
             const source = { workItem: id, stage: current.stage, step: current.step }

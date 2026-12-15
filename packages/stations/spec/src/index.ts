@@ -140,7 +140,6 @@ const validateRevision = Effect.fnUntraced(function* (
     }
 })
 
-// The user's yes or no on a readiness or alignment question moves the planning phase.
 const answerPlanning = (progress: RunProgress, phase: 'readiness' | 'alignment', isYes: boolean) => {
     if (isYes) {
         const brief = progress.planning?.brief
@@ -168,7 +167,6 @@ const answerPlanning = (progress: RunProgress, phase: 'readiness' | 'alignment',
     }
 }
 
-// Which approval question a planning message may ask in the current phase, if any.
 const approvalKind = (
     phase: PlanningProgress['phase'] | undefined,
     tag: string,
@@ -185,7 +183,6 @@ const approvalKind = (
     return
 }
 
-// The completed reports a reviewer may read, or undefined when one is missing.
 const priorReportsOf = (reviews: ReadonlyMap<string, Review>, allowed: readonly string[]) => {
     const prior: Review[] = []
 
@@ -366,7 +363,6 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
         return { _tag: 'repair' } as const
     })
 
-    // Runs every review stage that has not completed for this tree; returns a result only when one stops the review.
     const runStages = Effect.fnUntraced(function* (
         directory: string,
         source: string,
@@ -622,7 +618,6 @@ export const runSpec = Effect.fn('spec.run')(function* (request: SpecInput) {
             return { _tag: 'planning-failed' } as const
         }
 
-        // Same as kind === 'readiness', written on value so TypeScript narrows it.
         const isReadiness = value._tag === 'readiness'
 
         const questions = [

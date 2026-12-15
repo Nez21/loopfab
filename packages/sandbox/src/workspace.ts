@@ -99,9 +99,6 @@ export const cloneWorkspace = (vm: Vm, base: string): Effect.Effect<void, Failur
         yield* checkCommitId(base)
         yield* requireMount(vm, 'clone', SOURCE, false)
 
-        // `/work` may already hold files baked into the image, such as installed dependencies. Fill it in place:
-        // a fresh repository, the source's branches and tags, then a forced checkout that overwrites tracked files
-        // and keeps ignored ones.
         const run = Effect.gen(function* () {
             yield* vm.exec({ cmd: 'rm', args: ['-rf', `${WORK}/.git`] })
             yield* git(vm, 'clone', ['init', '--quiet', '--template=', WORK])

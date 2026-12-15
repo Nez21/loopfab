@@ -9,8 +9,6 @@ import { Effect } from 'effect'
 import { applyDelta, deltaMount } from '../delta.ts'
 import { prepareDependencies } from '../prepare.ts'
 
-// Fetches the dependency delta of a real commit in a registry-only VM, then unpacks it in an offline VM and runs a
-// check there. Set LOOPFAB_DEPENDENCIES_SMOKE=1, the image (pinned by digest), the source repository and the commit.
 const isEnabled = process.env['LOOPFAB_DEPENDENCIES_SMOKE'] === '1'
 const image = process.env['LOOPFAB_DEPENDENCIES_SMOKE_IMAGE'] ?? ''
 const source = process.env['LOOPFAB_DEPENDENCIES_SMOKE_SOURCE'] ?? ''

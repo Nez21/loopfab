@@ -23,7 +23,6 @@ export interface DependencySettings {
 
 export const DEFAULT_FETCH_TIMEOUT_SECONDS = 900
 
-// Where a VM sees the folder that holds its delta.
 export const DELTA_GUEST = '/loopfab-dependencies'
 
 const MARKER = '/tmp/loopfab-dependencies.marker'
@@ -32,7 +31,6 @@ const MAX_BUNDLE_BYTES = 4 * 1024 * 1024 * 1024
 const MAX_OUTPUT_BYTES = 64 * 1024
 const STDERR_CAP = 4096
 
-// Files under the cache folders that the fetch command wrote, as one tar with paths relative to `/`.
 const PACK = `set -eu
 list=/tmp/loopfab-dependencies.list
 : > "$list"
@@ -46,10 +44,8 @@ export const defaultCacheRoot = () => join(homedir(), '.cache', 'loopfab', 'depe
 const imageDigest = (image: string) =>
     /@sha256:([0-9a-f]{64})$/.exec(image)?.[1] ?? createHash('sha256').update(image).digest('hex')
 
-// The host path of the delta for an image and key; deltas depend on what the image already holds.
 export const deltaPath = (root: string, image: string, key: string) => join(root, imageDigest(image), `${key}.tar`)
 
-// The read-only mount a VM needs before `applyDelta`.
 export const deltaMount = (delta: string): Mount => ({ host: dirname(delta), guest: DELTA_GUEST })
 
 const cacheFailure = (path: string) => (error: unknown) =>
@@ -126,9 +122,6 @@ const runFetch = Effect.fnUntraced(function* (
     yield* exportFile(vm, { guestPath: BUNDLE, hostPath: incoming, maxBytes: MAX_BUNDLE_BYTES })
 })
 
-// Returns the cached delta for the image and key, fetching it first in a VM that reaches only `fetch.allow` when it
-// is missing. The VM clones `commit` from `source`, runs the fetch command and exports the files it wrote under the
-// cache folders. A bundle is checked before it is stored.
 export const ensureDelta = Effect.fnUntraced(function* (input: {
     readonly settings: DependencySettings
     readonly image: string
@@ -157,7 +150,6 @@ export const ensureDelta = Effect.fnUntraced(function* (input: {
     return { path: target, fetched: true } as const
 })
 
-// Unpacks a delta into the VM as the image's user. The VM must have `deltaMount(delta)`.
 export const applyDelta = (vm: Vm, delta: string) =>
     vm
         .exec({ cmd: 'tar', args: ['-x', '-f', `${DELTA_GUEST}/${basename(delta)}`, '-C', '/', '--no-same-owner'] })

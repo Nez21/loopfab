@@ -18,7 +18,6 @@ export interface VerifyInput extends AttemptInput {
     readonly checkImage: string
     readonly acceptance: AcceptanceSettings
     readonly maxRepairs: number
-    // The repository's `dependencies:` section and the host cache folder, when configured.
     readonly dependencies: Option.Option<DependencyInput>
 }
 

@@ -113,7 +113,6 @@ export type Candidate = ReturnType<ReturnType<typeof repositoryFixture>['candida
 export interface SandboxOptions {
     readonly candidates?: () => Candidate | undefined
     readonly tests?: (label: 'base' | 'head', command: Command) => TestReply
-    // Replies to the dependency fetch command, in the order the fetch VMs run it.
     readonly fetch?: () => { readonly exitCode: number; readonly stderr?: string }
 }
 
@@ -165,7 +164,6 @@ export function sandboxFixture(options: SandboxOptions = {}) {
             { argv: ['tar'], reply: {} },
             { argv: ['sh', '-c', FETCH_COMMAND], reply: () => options.fetch?.() ?? {} },
         ],
-        // An empty tar archive: the fetch VM's bundle when the fetch adds nothing.
         files: { '/tmp/loopfab-dependencies.tar': '\0'.repeat(1024) },
     })
     const sandbox = Layer.succeed(Sandbox, {

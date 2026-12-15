@@ -21,7 +21,6 @@ const text = (header: Buffer, start: number, length: number) => {
 const number = (header: Buffer, start: number, length: number) => {
     const field = header.subarray(start, start + length)
 
-    // GNU base-256 for values that do not fit in octal.
     if (((field[0] ?? 0) & 0x80) !== 0) {
         return field.subarray(1).reduce((total, byte) => total * 256 + byte, (field[0] ?? 0) & 127)
     }
@@ -81,7 +80,6 @@ const readAt = async (handle: FileHandle, offset: number, length: number) => {
     return buffer
 }
 
-// Lists the regular-file paths of a tar archive, refusing every other entry kind.
 const regularFiles = async (path: string) => {
     const handle = await open(path, 'r')
 
@@ -137,8 +135,6 @@ const regularFiles = async (path: string) => {
 
 const isUnder = (path: string, folder: string) => path.startsWith(`${folder.replace(/\/+$/, '')}/`)
 
-// Refuses a bundle unless every entry is a regular file whose absolute path lies under one of the cache folders.
-// Entries are stored relative to `/`, as `tar` writes absolute paths.
 export const checkBundle = (path: string, cache: readonly string[]) =>
     Effect.tryPromise({
         try: () => regularFiles(path),

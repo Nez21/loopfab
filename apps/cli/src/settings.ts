@@ -39,7 +39,6 @@ export interface AgentSettings {
     readonly agentImage: string
     readonly agentTimeoutMs: number
     readonly agentResources: VmResources
-    // Hosts agent VMs reach besides the model host: `dependencies.fetch.allow` when `agentNetwork` is on.
     readonly agentAllow: readonly AllowedHost[]
     readonly checkImage: string
 }
@@ -57,7 +56,6 @@ interface BuildSettings {
     readonly dependencies: Option.Option<DependencyInput>
 }
 
-// Under `deny` the key files are protected; otherwise their changes are reported.
 export const pathRulesOf = (config: RepositoryConfig): PathRules => {
     const key = config.dependencies?.key ?? []
     const isDenied = dependencyChangesOf(config) === 'deny'
@@ -97,7 +95,6 @@ const resourcesOf = (size: VmResources | undefined): VmResources => ({
     ...(size?.memoryMib !== undefined && { memoryMib: size.memoryMib }),
 })
 
-// `host:port` entries, already checked by the config schema.
 const allowOf = (entries: readonly string[]): AllowedHost[] =>
     entries.map((entry) => {
         const colon = entry.lastIndexOf(':')

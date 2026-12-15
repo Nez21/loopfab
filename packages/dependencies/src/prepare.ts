@@ -9,8 +9,6 @@ export interface DependencyInput {
     readonly root: string
 }
 
-// `ready` holds the delta to mount and apply. `failed` is a refusal the candidate can fix: the fetch command failed,
-// no file matches the key, or the fetch wrote something other than regular files under the cache folders.
 export type PreparedDependencies =
     | { readonly _tag: 'ready'; readonly delta: string; readonly fetched: boolean }
     | {
@@ -31,7 +29,6 @@ const refused = (command: string, stderr: string): PreparedDependencies => ({
     stderr,
 })
 
-// Gets the delta for `commit` and `image`, fetching it when it is not cached.
 export const prepareDependencies = (input: DependencyInput, image: string, source: string, commit: string) => {
     const { settings } = input
     const { command } = settings.fetch

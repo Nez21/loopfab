@@ -11,12 +11,9 @@ export interface BuildInput extends AttemptInput {
     readonly fixed: Option.Option<FixedDirectory>
     readonly revision: boolean
     readonly paths: PathRules
-    // The repository's `dependencies:` section and the host cache folder, when configured.
     readonly dependencies: Option.Option<DependencyInput>
 }
 
-// Globs over repository paths. A candidate that changes a `protected` path ends `gate-changed`;
-// changed `dependencyKey` paths are listed on the candidate and on a published outcome.
 export interface PathRules {
     readonly protected: readonly string[]
     readonly dependencyKey: readonly string[]

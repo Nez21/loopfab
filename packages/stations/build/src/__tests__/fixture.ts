@@ -133,7 +133,6 @@ export function sandboxFixture(
             { argv: ['sh'], reply: {} },
             { argv: ['tar'], reply: {} },
         ],
-        // An empty tar archive: the fetch VM's bundle when the fetch adds nothing.
         files: { [FETCH_BUNDLE]: '\0'.repeat(1024) },
     })
     const sandbox = Layer.succeed(Sandbox, {

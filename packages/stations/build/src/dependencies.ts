@@ -23,7 +23,6 @@ const preparationOf = (phase: Phase, delta: string): VmPreparation => ({
         ),
 })
 
-// The delta for `commit` in `image`. A fetch the candidate can fix becomes a failed check.
 export const checkDependencies = (
     input: DependencyInput,
     phase: Phase,
@@ -57,7 +56,6 @@ export const checkDependencies = (
         Effect.mapError((error) => stageFailure(phase, 'fetch-dependencies', { detail: detailOf(error) })),
     )
 
-// The delta for the agent VM. The base is expected to fetch, so any failure stops the stage.
 export const agentDependencies = (input: DependencyInput, image: string, source: string, base: string) =>
     checkDependencies(input, 'capture', image, source, base).pipe(
         Effect.flatMap((prepared) =>

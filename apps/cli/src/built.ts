@@ -8,7 +8,6 @@ import { git } from './git.ts'
 import { refuse, repositoryOf } from './preflight.ts'
 import { STAGES, branchOf } from './stage.ts'
 
-// A plain boolean, so the refusal below still sees `id` as a string.
 const isWorkItemId = (value: string): boolean => Schema.is(WorkItemId)(value)
 
 const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>

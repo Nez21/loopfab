@@ -4,7 +4,6 @@ import type { Effect, Layer, Option } from 'effect'
 
 import type { StageFailure } from './failure.ts'
 
-// Extra mounts for a VM and a step that runs in it after the workspace is cloned.
 export interface VmPreparation {
     readonly mounts: readonly Mount[]
     readonly prepare: (vm: Vm) => Effect.Effect<void, StageFailure>

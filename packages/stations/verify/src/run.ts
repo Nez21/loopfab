@@ -73,7 +73,6 @@ const resultsOf = (check: CheckResult, junit: string | undefined): RunResults =>
 
 const FETCH_DETAIL_BYTES = 2000
 
-// A failed fetch makes the run unusable, like a run that times out.
 const fetchFailure = (prepared: Extract<PreparedDependencies, { _tag: 'failed' }>, timeoutMs: number): TestRun => {
     const ended = prepared.timedOut ? `timed out after ${timeoutMs} ms` : `exited ${prepared.exitCode}`
     const output = prepared.stderr.trim() === '' ? prepared.stdout : prepared.stderr

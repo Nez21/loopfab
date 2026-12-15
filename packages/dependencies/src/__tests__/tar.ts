@@ -7,7 +7,6 @@ import type { TestContext } from 'vitest'
 
 export type Entry = { readonly path: string; readonly data: string } | { readonly path: string; readonly link: string }
 
-// Builds a GNU tar the way the fetch VM does, with paths relative to `/`. Returns its host path.
 export const makeTar = (context: TestContext, entries: readonly Entry[]) => {
     const root = mkdtempSync(join(tmpdir(), 'loopfab-tar-'))
     context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
@@ -41,5 +40,4 @@ export const makeTar = (context: TestContext, entries: readonly Entry[]) => {
     return archive
 }
 
-// The archive as text, for the fake sandbox; GNU tar of ASCII files is ASCII.
 export const tarText = (archive: string) => readFileSync(archive, 'latin1')

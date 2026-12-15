@@ -31,8 +31,6 @@ const listTree = (repository: string, commit: string) =>
         )
     })
 
-// The dependency key of a commit: SHA-256 over the sorted `path NUL blob-id LF` lines of the files that match the
-// key globs. Read from host git, never from a VM.
 export const dependencyKey = Effect.fnUntraced(function* (
     repository: string,
     commit: string,
