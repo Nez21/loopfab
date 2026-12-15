@@ -71,6 +71,33 @@ describe('clone', () => {
         }),
     )
 
+    it.effect('Prepared workspace keeps ignored files', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, host, base } = seed(context)
+            runShell('/', 'mkdir -p work/node_modules/kleur && printf "baked" > work/node_modules/kleur/index.js')
+
+            yield* cloneWorkspace(vm, base)
+
+            expect(runShell('/work', 'git rev-parse HEAD')).toBe(base)
+            expect(runShell('/work', 'git remote')).toBe('')
+            expect(runShell('/work', 'git status --porcelain')).toBe('')
+            expect(readFileSync(join(host('/work'), 'node_modules/kleur/index.js'), 'utf8')).toBe('baked')
+        }),
+    )
+
+    it.effect('Prepared workspace with a tracked file: the commit wins', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, host, base } = seed(context)
+            runShell('/', String.raw`mkdir -p work && printf "stale\n" > work/a.txt`)
+            runShell('/', String.raw`mkdir -p work/.git && printf "[remote \"origin\"]\n" > work/.git/config`)
+
+            yield* cloneWorkspace(vm, base)
+
+            expect(readFileSync(join(host('/work'), 'a.txt'), 'utf8')).toBe('one\n')
+            expect(runShell('/work', 'git remote')).toBe('')
+        }),
+    )
+
     it.effect('rejects a short or non-hex commit id before running git', (context) =>
         Effect.gen(function* () {
             const { vm } = seed(context)

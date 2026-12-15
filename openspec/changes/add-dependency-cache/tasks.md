@@ -6,8 +6,8 @@
 
 ## 2. Prepared workspace
 
-- [ ] 2.1 In `packages/sandbox/src/workspace.ts`, fill a non-empty `/work` with `git init`, a fetch from `/source` and `checkout --force --detach`; no remote and hooks off
-- [ ] 2.2 Tests: ignored `node_modules` kept, a differing tracked file overwritten, a missing commit fails cleanly
+- [x] 2.1 In `packages/sandbox/src/workspace.ts`, fill a non-empty `/work` with `git init`, a fetch from `/source` and `checkout --force --detach`; no remote and hooks off
+- [x] 2.2 Tests: ignored `node_modules` kept, a differing tracked file overwritten, a missing commit fails cleanly
 
 ## 3. Dependencies package
 
