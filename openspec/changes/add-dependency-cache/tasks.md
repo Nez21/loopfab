@@ -1,0 +1,37 @@
+## 1. Config
+
+- [ ] 1.1 Add the `dependencies:` schema to `apps/cli/src/config.ts`, with required fields, absolute `cache` folders and `agentNetwork` false by default
+- [ ] 1.2 Tests for a full section, a missing fetch command, a relative cache folder and no section
+
+## 2. Prepared workspace
+
+- [ ] 2.1 In `packages/sandbox/src/workspace.ts`, fill a non-empty `/work` with `git init`, a fetch from `/source` and `checkout --force --detach`; no remote and hooks off
+- [ ] 2.2 Tests: ignored `node_modules` kept, a differing tracked file overwritten, a missing commit fails cleanly
+
+## 3. Dependencies package
+
+- [ ] 3.1 Create `packages/dependencies` (`@loopfab/dependencies`) with Nx project, tsconfig and knip settings
+- [ ] 3.2 Key a commit from git: sorted `path NUL blob-id LF` lines of files matching `key`; refuse no matches
+- [ ] 3.3 Fetch VM: image, `fetch.allow` egress, no credential, clone, marker, command with timeout, export the newer regular files under `cache` as a tar
+- [ ] 3.4 Host cache `~/.cache/loopfab/dependencies/<image-digest>/<key>.tar` with temp-file rename; reuse a cached bundle
+- [ ] 3.5 Check bundle entries on the host: regular files under `cache` only
+- [ ] 3.6 Apply a bundle in a VM before its command
+- [ ] 3.7 Tests with a fake sandbox: key stability, cache hit, fetch failure, refused paths
+
+## 4. Stations
+
+- [ ] 4.1 Build: get and apply the candidate's delta before the check; a fetch failure is a check failure with diagnostics for the repair turn
+- [ ] 4.2 Build: apply the base's delta to the agent VM; add `fetch.allow` to agent egress when `agentNetwork` is true
+- [ ] 4.3 Verify: apply each tree's delta to its acceptance VM; base fetch failure blocks, head fetch failure fails
+- [ ] 4.4 Station tests for each scenario
+
+## 5. This repository
+
+- [ ] 5.1 `images/loopfab-dev`: install the base workspace into `/work` in the fetch layer
+- [ ] 5.2 `.loopfab/config.yaml`: add `dependencies:` for pnpm and `--trust-lockfile` in the check command; update `examples/full/.loopfab/config.yaml`
+- [ ] 5.3 Update the CLI `AGENTS.md` and CHANGELOG
+
+## 6. Smoke
+
+- [ ] 6.1 Run the build station on a candidate that adds a library, with a fresh image, and record the timings
+- [ ] 6.2 `pnpm check`
