@@ -37,7 +37,13 @@ const Progress = Schema.Struct({
     checks: Schema.Array(CheckSummary),
     pending: Schema.NullOr(Schema.String),
     candidates: Schema.optionalKey(
-        Schema.Array(Schema.Struct({ commit: Schema.String, changedTests: Schema.Array(Schema.String) })),
+        Schema.Array(
+            Schema.Struct({
+                commit: Schema.String,
+                changedTests: Schema.Array(Schema.String),
+                dependencyFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+            }),
+        ),
     ),
     testRepairs: Schema.optionalKey(Schema.Int),
     outcome: Schema.NullOr(Ended),
@@ -105,10 +111,11 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
     const progress = yield* reader.json(PROGRESS, Progress)
     const checks = yield* reader.checks(progress.checks)
     const last = checks.at(-1)
-    const candidates = (progress.candidates ?? []).map(({ commit, changedTests }) => ({
+    const candidates = (progress.candidates ?? []).map(({ commit, changedTests, dependencyFiles }) => ({
         commit,
         ref: candidateReference(id, commit),
         changedTests,
+        dependencyFiles: dependencyFiles ?? [],
     }))
     let outcome = Option.none<BuildOutcome>()
 
@@ -122,6 +129,9 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
         outcome = Option.some({
             ...progress.outcome,
             ...(requiresCheck && { check: last }),
+            ...(progress.outcome._tag === 'published' && {
+                dependencyFiles: candidates.at(-1)?.dependencyFiles ?? [],
+            }),
             id,
             base: progress.base,
             checks,
@@ -155,7 +165,11 @@ export const makeJournal = (id: string, revision: Option.Option<string>) => {
             issue: progress.issue,
             checks: progress.checks.map((check) => summarizeCheck(check)),
             pending: Option.getOrNull(progress.pending),
-            candidates: progress.candidates.map(({ commit, changedTests }) => ({ commit, changedTests })),
+            candidates: progress.candidates.map(({ commit, changedTests, dependencyFiles }) => ({
+                commit,
+                changedTests,
+                dependencyFiles,
+            })),
             outcome: Option.getOrNull(Option.map(outcome, ending)),
         })
         writer.checks(progress.checks)

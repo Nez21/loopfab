@@ -21,9 +21,9 @@
 
 ## 4. Protected paths and dependency changes
 
-- [ ] 4.1 Replace the `PROTECTED` regex in `packages/stations/build/src/intake.ts` with the configured globs, plus the key globs when `changes` is `deny`; keep `.loopfab/` and the fixed folder
-- [ ] 4.2 List changed key files in the build outcome and run record
-- [ ] 4.3 Build the protected-file sentence in the build prompt and `repair.ts` from config instead of the fixed manifests-and-lockfiles text
+- [x] 4.1 Replace the `PROTECTED` regex in `packages/stations/build/src/intake.ts` with the configured globs, plus the key globs when `changes` is `deny`; keep `.loopfab/` and the fixed folder
+- [x] 4.2 List changed key files in the build outcome and run record
+- [x] 4.3 Build the protected-file sentence in the build prompt and `repair.ts` from config instead of the fixed manifests-and-lockfiles text
 - [ ] 4.4 Workflow: after a build step publishes with changed key files under `approve`, wait as a gate (exit 6, `--answers`), route `yes` onward and revise the build with any other reply
 - [ ] 4.5 `loopfab build` and `loopfab status <id>` show changed dependency files
 - [ ] 4.6 Tests for each scenario, including a `Cargo.lock` key with `deny` and an unconfigured `package.json`

@@ -23,6 +23,11 @@ const writeCommit = (repository: GitFixture, path: string, contents: string) => 
     repository.git('commit', '-m', 'guest change')
 }
 
+const protecting = (input: BuildInput, globs: readonly string[], dependencyKey: readonly string[] = []) => ({
+    ...input,
+    paths: { protected: globs, dependencyKey },
+})
+
 describe('build capture', () => {
     it.effect.each([
         { failure: new Quota(), expected: { _tag: 'quota' } },
@@ -162,7 +167,9 @@ describe('candidate intake', () => {
                 }
 
                 const vm = sandboxFixture(repository.base, repository.bundle())
-                const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+                const outcome = yield* runBuild(protecting(repository.input, ['**/package.json'])).pipe(
+                    Effect.provide(vm.layer),
+                )
 
                 expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
                 expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
@@ -176,14 +183,39 @@ describe('candidate intake', () => {
         ['modify', '.npmrc'],
         ['add', 'nx.json'],
         ['modify', 'nx.json'],
-    ])('rejects a workspace configuration %s of %s before checking', ([change, path], context) =>
+    ])('rejects a configured protected path %s of %s before checking', ([change, path], context) =>
         Effect.gen(function* () {
             const repository = fixture(context, change === 'add' ? {} : { [path]: 'base\n' })
             writeCommit(repository, path, 'candidate\n')
             const vm = sandboxFixture(repository.base, repository.bundle())
-            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+            const globs = ['pnpm-workspace.yaml', '.npmrc', 'nx.json']
+            const outcome = yield* runBuild(protecting(repository.input, globs)).pipe(Effect.provide(vm.layer))
 
             expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+        }),
+    )
+
+    it.effect('checks a manifest change when no path is protected', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'package.json': '{}\n' })
+            writeCommit(repository, 'package.json', '{"scripts": {}}\n')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'published', dependencyFiles: [] })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(2)
+        }),
+    )
+
+    it.effect('rejects a denied dependency key change before checking', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'Cargo.lock': 'version = 3\n' })
+            writeCommit(repository, 'Cargo.lock', 'version = 4\n')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(protecting(repository.input, ['Cargo.lock'])).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path: 'Cargo.lock' })
             expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
         }),
     )
@@ -549,6 +581,47 @@ const agentRuns = (repository: GitFixture, quotaOn?: number) => {
     return { prompts, input }
 }
 
+describe('changed dependency files', () => {
+    const key = ['pnpm-lock.yaml', '**/package.json']
+
+    it.effect('lists changed key files on a published outcome and in the run record', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'pnpm-lock.yaml': 'base\n', 'apps/cli/package.json': '{}\n' })
+            writeFileSync(join(repository.repository, 'pnpm-lock.yaml'), 'candidate\n')
+            writeFileSync(join(repository.repository, 'apps/cli/package.json'), '{"dependencies": {}}\n')
+            writeFileSync(join(repository.repository, 'code.ts'), 'export {}\n')
+            repository.git('add', '.')
+            repository.git('commit', '-m', 'add a library')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(protecting(repository.input, [], key)).pipe(Effect.provide(vm.sandbox))
+
+            expect(outcome).toMatchObject({
+                _tag: 'published',
+                dependencyFiles: ['apps/cli/package.json', 'pnpm-lock.yaml'],
+            })
+            const recorded = Option.getOrThrow(yield* loadRun('fixture'))
+            expect(Option.getOrThrow(recorded.outcome)).toMatchObject({
+                _tag: 'published',
+                dependencyFiles: ['apps/cli/package.json', 'pnpm-lock.yaml'],
+            })
+            expect(recorded.candidates.map((candidate) => candidate.dependencyFiles)).toEqual([
+                ['apps/cli/package.json', 'pnpm-lock.yaml'],
+            ])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('lists no files when no key file changed', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'pnpm-lock.yaml': 'base\n' })
+            writeCommit(repository, 'code.ts', 'export {}\n')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(protecting(repository.input, [], key)).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'published', dependencyFiles: [] })
+        }),
+    )
+})
+
 describe('build repair', () => {
     const failing = {
         ...passed,
@@ -586,6 +659,19 @@ describe('build repair', () => {
             expect(agents).toHaveLength(1)
             expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(3)
             expect(vm.events.at(-1)?._tag).toBe('Released')
+        }),
+    )
+
+    it.effect('names the protected globs in the build and repair prompts', (context) =>
+        Effect.gen(function* () {
+            const { repository, vm } = repairFixture(context, [failing, passed])
+            const { prompts, input } = agentRuns(repository)
+            yield* runBuild({ ...protecting(input, ['nx.json']), maxRepairs: 1 }).pipe(Effect.provide(vm.layer))
+
+            expect(prompts).toHaveLength(2)
+            expect(prompts[0]).toBe('Build the fixture\n\nDo not add, delete or change files matching: nx.json.')
+            expect(prompts[1]).toContain('Do not add, delete or change files matching: nx.json.')
+            expect(prompts[1]).not.toMatch(/lockfile|manifest/u)
         }),
     )
 
@@ -644,7 +730,9 @@ describe('build repair', () => {
             const repository = fixture(context)
             writeCommit(repository, 'package.json', '{}\n')
             const vm = sandboxFixture(repository.base, repository.bundle())
-            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+            const outcome = yield* runBuild(protecting(repository.input, ['package.json'])).pipe(
+                Effect.provide(vm.layer),
+            )
 
             expect(outcome).toMatchObject({ _tag: 'gate-changed', path: 'package.json' })
             const [candidate] = outcome.candidates
@@ -867,6 +955,7 @@ describe('run record', () => {
                     commit: run.checkpoint.pipe(Option.getOrThrow),
                     ref: `refs/loopfab/candidates/build/fixture/${Option.getOrThrow(run.checkpoint)}`,
                     changedTests: [],
+                    dependencyFiles: [],
                 },
             ])
         }).pipe(Effect.provide(makeRunStateFake())),

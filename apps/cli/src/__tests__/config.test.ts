@@ -20,6 +20,7 @@ import {
 } from '../config.ts'
 import type { Build } from '../run.ts'
 import { runIssue } from '../run.ts'
+import { pathRulesOf } from '../settings.ts'
 import { specIssue } from '../spec.ts'
 import type { SpecStation } from '../spec.ts'
 
@@ -223,6 +224,23 @@ describe('loadConfig', () => {
             expect(refused.reason).toBe(`${CONFIG_PATH}: is larger than ${MAX_CONFIG_BYTES} bytes`)
         }),
     )
+})
+
+const withChanges = (changes: string) =>
+    Effect.runSync(decodeConfig(`${DEPENDENCIES(`  changes: ${changes}\n${FETCH}`)}build:\n  protected: [nx.json]\n`))
+
+describe('pathRulesOf', () => {
+    it('protects the key globs under deny', () => {
+        expect(pathRulesOf(withChanges('deny'))).toEqual({ protected: ['nx.json', 'Cargo.lock'], dependencyKey: [] })
+    })
+
+    it.each(['approve', 'allow'])('reports the key globs under %s', (changes) => {
+        expect(pathRulesOf(withChanges(changes))).toEqual({ protected: ['nx.json'], dependencyKey: ['Cargo.lock'] })
+    })
+
+    it('protects nothing by default', () => {
+        expect(pathRulesOf(EMPTY_CONFIG)).toEqual({ protected: [], dependencyKey: [] })
+    })
 })
 
 describe('settings', () => {

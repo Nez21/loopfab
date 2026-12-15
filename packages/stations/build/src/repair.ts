@@ -8,13 +8,17 @@ const tail = (text: string) => {
     return bytes.length <= TAIL_BYTES ? text : bytes.subarray(-TAIL_BYTES).toString('utf8').replace(/^�+/u, '')
 }
 
-export const repairPrompt = (command: string, check: CheckResult) => {
+export const protectedNote = (globs: readonly string[]) =>
+    globs.length === 0 ? [] : [`Do not add, delete or change files matching: ${globs.join(', ')}.`]
+
+export const repairPrompt = (command: string, check: CheckResult, globs: readonly string[]) => {
     const result =
         check._tag === 'exited' ? `exited with code ${check.exitCode}` : `timed out after ${check.timeoutMs} ms`
 
     return [
         `The check \`${command}\` ${result} on your changes.`,
-        'Fix the code so the check passes. Do not change manifests, lockfiles or build configuration, and change existing tests only where the intended behaviour changed.',
+        'Fix the code so the check passes. Change existing tests only where the intended behaviour changed.',
+        ...protectedNote(globs),
         '',
         'Last 8 KiB of stdout:',
         tail(check.stdout),

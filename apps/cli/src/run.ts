@@ -32,6 +32,7 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
             ...attempt,
             check: settings.check,
             maxRepairs: settings.maxRepairs,
+            paths: settings.paths,
             fixed: prepared.fixed,
             revision: Option.isSome(prepared.round),
         }),

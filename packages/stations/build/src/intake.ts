@@ -3,16 +3,17 @@ import { join, posix } from 'node:path'
 import { git, ignoredAdditions, inspectTree } from '@loopfab/attempt'
 import { Effect, Option } from 'effect'
 
-import type { FixedDirectory } from './model.ts'
+import type { FixedDirectory, PathRules } from './model.ts'
 
-const PROTECTED =
-    /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pnpm-workspace\.yaml|\.npmrc|nx\.json|tsconfig.*\.json|\.oxlintrc\.json|.*\.config\..*)$/s
 const TEST_DIRECTORY = /(?:^|\/)(?:__tests__|tests?)\//s
 const TEST_FILE = /^(?:test[_-].+|.+(?:[._-]test|\.spec|_spec)\..+)$/s
 
 const LOOPFAB_CONFIG = /^\.loopfab(?:\/|$)/s
 
-const isProtected = (path: string) => PROTECTED.test(posix.basename(path)) || LOOPFAB_CONFIG.test(path)
+const utf8 = (path: string) => Buffer.from(path, 'latin1').toString('utf8')
+
+const matcher = (globs: readonly string[]) => (path: string) =>
+    globs.some((glob) => posix.matchesGlob(utf8(path), glob))
 const isTest = (path: string) => TEST_DIRECTORY.test(path) || TEST_FILE.test(posix.basename(path))
 
 const latin1 = (text: string) => Buffer.from(text, 'utf8').toString('latin1')
@@ -36,14 +37,20 @@ export const isValidFixed = ({ directory, editable }: FixedDirectory) =>
     !directory.endsWith('/') &&
     editable.every((name) => name !== '' && name !== '.' && name !== '..' && !name.includes('/'))
 
+const byCodePoint = (left: string, right: string) => (left < right ? -1 : Number(left > right))
+
 export const validateCandidate = Effect.fnUntraced(function* (
     directory: string,
     source: string,
     base: string,
     commit: string,
     fixed: Option.Option<FixedDirectory>,
+    rules: PathRules,
 ) {
     const isFixed = isFixedIn(fixed)
+    const isConfigured = matcher(rules.protected)
+    const isDependency = matcher(rules.dependencyKey)
+    const isProtected = (path: string) => LOOPFAB_CONFIG.test(path) || isFixed(path) || isConfigured(path)
     const invalid = { _tag: 'invalid-candidate' } as const
 
     const original = yield* inspectTree(source, base)
@@ -55,6 +62,7 @@ export const validateCandidate = Effect.fnUntraced(function* (
 
     const additions: string[] = []
     const tests: string[] = []
+    const dependencyFiles: string[] = []
     let changed = 0
 
     for (const [path, entry] of original) {
@@ -64,12 +72,16 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (isProtected(path) || isFixed(path)) {
-            return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
+        if (isProtected(path)) {
+            return { _tag: 'gate-changed', path: utf8(path) } as const
         }
 
         if (isTest(path)) {
-            tests.push(Buffer.from(path, 'latin1').toString('utf8'))
+            tests.push(utf8(path))
+        }
+
+        if (isDependency(path)) {
+            dependencyFiles.push(utf8(path))
         }
 
         changed++
@@ -80,8 +92,12 @@ export const validateCandidate = Effect.fnUntraced(function* (
             continue
         }
 
-        if (isProtected(path) || isFixed(path)) {
-            return { _tag: 'gate-changed', path: Buffer.from(path, 'latin1').toString('utf8') } as const
+        if (isProtected(path)) {
+            return { _tag: 'gate-changed', path: utf8(path) } as const
+        }
+
+        if (isDependency(path)) {
+            dependencyFiles.push(utf8(path))
         }
 
         additions.push(path)
@@ -113,5 +129,10 @@ export const validateCandidate = Effect.fnUntraced(function* (
 
     return tree.equals(originalTree)
         ? ({ _tag: 'no-changes' } as const)
-        : ({ _tag: 'validated', tree: tree.toString('utf8').trim(), changedTests: tests } as const)
+        : ({
+              _tag: 'validated',
+              tree: tree.toString('utf8').trim(),
+              changedTests: tests,
+              dependencyFiles: dependencyFiles.toSorted(byCodePoint),
+          } as const)
 })

@@ -329,7 +329,14 @@ const runBuildStep = Effect.fnUntraced(function* (
     )
 
     return yield* stations
-        .build({ ...attempt, check: settings.check, maxRepairs: settings.maxRepairs, fixed, revision: isRevision })
+        .build({
+            ...attempt,
+            check: settings.check,
+            maxRepairs: settings.maxRepairs,
+            paths: settings.paths,
+            fixed,
+            revision: isRevision,
+        })
         .pipe(Effect.provide(makeGitRunState(prepared.repository, namespace)))
 })
 

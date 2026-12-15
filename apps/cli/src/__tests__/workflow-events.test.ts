@@ -46,6 +46,7 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
             build: (input) =>
                 Effect.succeed({
                     _tag: 'published',
+                    dependencyFiles: [],
                     id: input.workItem.id,
                     base: input.base,
                     checks: [],

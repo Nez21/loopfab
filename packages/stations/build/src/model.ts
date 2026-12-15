@@ -9,12 +9,21 @@ export interface BuildInput extends AttemptInput {
     readonly maxRepairs: number
     readonly fixed: Option.Option<FixedDirectory>
     readonly revision: boolean
+    readonly paths: PathRules
+}
+
+// Globs over repository paths. A candidate that changes a `protected` path ends `gate-changed`;
+// changed `dependencyKey` paths are listed on the candidate and on a published outcome.
+export interface PathRules {
+    readonly protected: readonly string[]
+    readonly dependencyKey: readonly string[]
 }
 
 export interface BuildCandidate {
     readonly commit: string
     readonly ref: string
     readonly changedTests: readonly string[]
+    readonly dependencyFiles: readonly string[]
 }
 
 export interface FixedDirectory {
@@ -28,7 +37,13 @@ type BuildDisposition =
     | { readonly _tag: 'invalid-candidate' }
     | { readonly _tag: 'gate-changed'; readonly path: string }
     | { readonly _tag: 'check-failed' | 'branch-conflict'; readonly check: CheckResult }
-    | { readonly _tag: 'published'; readonly branch: string; readonly commit: string; readonly check: CheckResult }
+    | {
+          readonly _tag: 'published'
+          readonly branch: string
+          readonly commit: string
+          readonly check: CheckResult
+          readonly dependencyFiles: readonly string[]
+      }
 
 export type BuildOutcome = BuildDisposition & {
     readonly id: string

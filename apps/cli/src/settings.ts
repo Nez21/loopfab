@@ -1,7 +1,7 @@
 import type { EffortMode, EffortSettings } from '@loopfab/review'
 import { Effect, Option } from 'effect'
 
-import { CONFIG_PATH, required } from './config.ts'
+import { CONFIG_PATH, dependencyChangesOf, protectedOf, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
 
@@ -39,10 +39,27 @@ export interface AgentSettings {
     readonly checkImage: string
 }
 
+interface PathRules {
+    readonly protected: readonly string[]
+    readonly dependencyKey: readonly string[]
+}
+
 interface BuildSettings {
     readonly agent: AgentSettings
     readonly check: { readonly command: string; readonly timeoutMs: number; readonly resources: VmResources }
     readonly maxRepairs: number
+    readonly paths: PathRules
+}
+
+// Under `deny` the key files are protected; otherwise their changes are reported.
+export const pathRulesOf = (config: RepositoryConfig): PathRules => {
+    const key = config.dependencies?.key ?? []
+    const isDenied = dependencyChangesOf(config) === 'deny'
+
+    return {
+        protected: [...protectedOf(config), ...(isDenied ? key : [])],
+        dependencyKey: isDenied ? [] : key,
+    }
 }
 
 interface SpecSettings {
@@ -126,6 +143,7 @@ export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, c
             resources: resourcesOf(check),
         },
         maxRepairs: resolve(request.maxRepairs, config.build?.maxRepairs, DEFAULTS.maxRepairs),
+        paths: pathRulesOf(config),
     } satisfies BuildSettings
 })
 

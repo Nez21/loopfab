@@ -25,6 +25,7 @@ const exited = {
 const published = (id: string, base: string) =>
     ({
         _tag: 'published',
+        dependencyFiles: [],
         id,
         base,
         branch: `loopfab/build/${id}`,

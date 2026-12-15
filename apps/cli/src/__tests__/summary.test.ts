@@ -21,6 +21,7 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
             outcome: {
                 ...context,
                 _tag: 'published',
+                dependencyFiles: [],
                 branch: 'loopfab/build/fix-widget',
                 commit: 'c1',
                 check: { ...exited, exitCode: 0 },
@@ -96,11 +97,17 @@ describe('run result', () => {
 })
 
 describe('candidate lines', () => {
-    const first = { commit: 'c1', ref: 'refs/loopfab/candidates/build/fix-widget/c1', changedTests: [] }
+    const first = {
+        commit: 'c1',
+        ref: 'refs/loopfab/candidates/build/fix-widget/c1',
+        changedTests: [],
+        dependencyFiles: [],
+    }
     const last = {
         commit: 'c2',
         ref: 'refs/loopfab/candidates/build/fix-widget/c2',
         changedTests: ['src/__tests__/widget.test.ts', 'test/old.js'],
+        dependencyFiles: [],
     }
 
     it('lists the changed tests and the kept candidate of an unpublished build', () => {
