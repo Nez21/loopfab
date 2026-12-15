@@ -244,6 +244,43 @@ describe('pathRulesOf', () => {
 })
 
 describe('settings', () => {
+    it.effect.each([
+        [
+            '  agentNetwork: true\n',
+            [
+                { host: 'api.example', port: 443 },
+                { host: 'index.crates.io', port: 443 },
+            ],
+        ],
+        ['', [{ host: 'api.example', port: 443 }]],
+    ] as const)('passes the dependency settings and agent egress (%j)', ([agentNetwork, allow], context) =>
+        Effect.gen(function* () {
+            const { request } = configured(
+                context,
+                DEPENDENCIES(
+                    `${agentNetwork}  fetch:\n    command: cargo fetch\n    allow: [index.crates.io:443]\n    timeoutSeconds: 30\n    cpus: 2\n`,
+                ),
+            )
+            const fake = buildFake(published)
+
+            yield* runIssue(request, fake.build)
+
+            expect(fake.inputs[0]?.agentVm.allow).toEqual(allow)
+            expect(Option.getOrUndefined(fake.inputs[0]?.dependencies ?? Option.none())).toMatchObject({
+                settings: {
+                    key: ['Cargo.lock'],
+                    cache: ['/root/.cargo'],
+                    fetch: {
+                        command: 'cargo fetch',
+                        allow: [{ host: 'index.crates.io', port: 443 }],
+                        timeoutMs: 30_000,
+                        resources: { cpus: 2 },
+                    },
+                },
+            })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('fills unset flags from the config', (context) =>
         Effect.gen(function* () {
             const { request } = configured(context, FULL)

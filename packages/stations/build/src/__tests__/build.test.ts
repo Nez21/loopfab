@@ -1,17 +1,21 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
 import { AgentError, Quota, RunState } from '@loopfab/contracts'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { CommandTimeout } from '@loopfab/sandbox'
+import type { Command } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import type { FakeEvent } from '@loopfab/sandbox/testing'
 import { Cause, Deferred, Effect, Fiber, Layer, Option, Redacted } from 'effect'
+import type { TestContext } from 'vitest'
 
 import { loadRun, runBuild } from '../index.ts'
 import type { BuildInput, RecordedRun } from '../index.ts'
 
-import { fixture, sandboxFixture } from './fixture.ts'
+import { FETCH_COMMAND, fixture, sandboxFixture, withDependencies } from './fixture.ts'
 import type { GitFixture } from './fixture.ts'
 
 const passed = { exitCode: 0, stdout: 'checked\n', stderr: '', stdoutTruncated: false, stderrTruncated: false }
@@ -1016,5 +1020,115 @@ describe('run record', () => {
 
             expect(error).toMatchObject({ phase: 'state', operation: 'save-run' })
         }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const cacheRoot = (context: TestContext) => {
+    const root = mkdtempSync(join(tmpdir(), 'loopfab-build-deps-'))
+    context.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+
+    return root
+}
+
+const fetchReplies =
+    (...replies: readonly ('ok' | 'fail' | 'timeout')[]) =>
+    () => {
+        let calls = 0
+
+        return (command: Command) =>
+            Effect.suspend(() => {
+                const reply = replies[Math.min(calls, replies.length - 1)]
+                calls += 1
+
+                if (reply === 'timeout') {
+                    return Effect.fail(
+                        new CommandTimeout({
+                            vm: 'dependencies',
+                            command: 'fetch',
+                            timeoutMs: command.timeoutMs ?? 0,
+                            stdout: '',
+                            stderr: 'partial',
+                        }),
+                    )
+                }
+
+                return Effect.succeed(
+                    reply === 'ok' ? {} : { exitCode: 1, stderr: 'ERR_PNPM_NO_MATURE_MATCHING_VERSION' },
+                )
+            })
+    }
+
+const labels = (events: readonly FakeEvent[]) =>
+    events.flatMap((event) => (event._tag === 'Created' ? [event.spec.label] : []))
+
+const lockfileChange = (context: TestContext) => {
+    const repository = fixture(context, { 'pnpm-lock.yaml': 'base\n' })
+    writeCommit(repository, 'pnpm-lock.yaml', 'candidate\n')
+
+    return repository
+}
+
+describe('dependency deltas', () => {
+    it.effect('fetches the base delta for the agent and the candidate delta for the check', (context) =>
+        Effect.gen(function* () {
+            const repository = lockfileChange(context)
+            const vm = sandboxFixture(repository.base, repository.bundle(), undefined, fetchReplies('ok')())
+            const outcome = yield* runBuild(withDependencies(repository.input, cacheRoot(context))).pipe(
+                Effect.provide(vm.layer),
+            )
+
+            expect(outcome._tag).toBe('published')
+            expect(labels(vm.events)).toEqual(['dependencies', 'build-agent', 'dependencies', 'build-check'])
+
+            for (const event of vm.events) {
+                if (event._tag === 'Created' && event.spec.label !== 'dependencies') {
+                    expect(event.spec.mounts.map((mount) => mount.guest)).toContain('/loopfab-dependencies')
+                }
+            }
+        }),
+    )
+
+    it.effect.each([
+        ['fail', { _tag: 'exited', exitCode: 1, stderr: 'ERR_PNPM_NO_MATURE_MATCHING_VERSION' }],
+        ['timeout', { _tag: 'timed-out', timeoutMs: 60_000 }],
+    ] as const)('a candidate fetch that ends with %s is a failed check without a check VM', ([reply, check], context) =>
+        Effect.gen(function* () {
+            const repository = lockfileChange(context)
+            const vm = sandboxFixture(repository.base, repository.bundle(), undefined, fetchReplies('ok', reply)())
+            const outcome = yield* runBuild(withDependencies(repository.input, cacheRoot(context))).pipe(
+                Effect.provide(vm.layer),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'check-failed', check })
+            expect(labels(vm.events)).not.toContain('build-check')
+        }),
+    )
+
+    it.effect('gives the fetch output to the repair turn', (context) =>
+        Effect.gen(function* () {
+            const repository = lockfileChange(context)
+            const vm = sandboxFixture(repository.base, repository.bundle(), undefined, fetchReplies('ok', 'fail')())
+            const { prompts, input } = agentRuns(repository)
+            yield* runBuild({ ...withDependencies(input, cacheRoot(context)), maxRepairs: 1 }).pipe(
+                Effect.provide(vm.layer),
+            )
+
+            expect(prompts[1]).toContain(`\`${FETCH_COMMAND}\` exited with code 1`)
+            expect(prompts[1]).toContain('ERR_PNPM_NO_MATURE_MATCHING_VERSION')
+        }),
+    )
+
+    it.effect('stops before the agent runs when the base does not fetch', (context) =>
+        Effect.gen(function* () {
+            const repository = lockfileChange(context)
+            const vm = sandboxFixture(repository.base, repository.bundle(), undefined, fetchReplies('fail')())
+            const failure = yield* runBuild(withDependencies(repository.input, cacheRoot(context))).pipe(
+                Effect.provide(vm.layer),
+                Effect.flip,
+            )
+
+            expect(failure).toMatchObject({ phase: 'capture', operation: 'fetch-dependencies' })
+            expect(labels(vm.events)).toEqual(['dependencies'])
+        }),
     )
 })

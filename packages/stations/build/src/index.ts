@@ -20,6 +20,7 @@ import type { Session } from '@loopfab/attempt'
 import { WorkItem } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
+import { agentDependencies, checkDependencies } from './dependencies.ts'
 import { isValidFixed, validateCandidate } from './intake.ts'
 import { candidateReference, loadRun, makeJournal } from './journal.ts'
 import type { RunProgress } from './journal.ts'
@@ -160,19 +161,27 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     ],
                 }
 
-                const check = yield* runCheck(
-                    input,
-                    {
-                        label: 'build-check',
-                        image: input.checkImage,
-                        command: input.check.command,
-                        timeoutMs: input.check.timeoutMs,
-                        resources: input.check.resources,
-                    },
-                    directory,
-                    source,
-                    candidate.tree,
-                )
+                const dependencies = Option.isSome(input.dependencies)
+                    ? yield* checkDependencies(input.dependencies.value, 'check', input.checkImage, source, commit)
+                    : undefined
+                const failedCommand = dependencies?._tag === 'failed' ? dependencies.command : input.check.command
+                const check =
+                    dependencies?._tag === 'failed'
+                        ? dependencies.check
+                        : yield* runCheck(
+                              input,
+                              {
+                                  label: 'build-check',
+                                  image: input.checkImage,
+                                  command: input.check.command,
+                                  timeoutMs: input.check.timeoutMs,
+                                  resources: input.check.resources,
+                                  ...(dependencies !== undefined && { preparation: dependencies.preparation }),
+                              },
+                              directory,
+                              source,
+                              candidate.tree,
+                          )
                 progress = { ...progress, checks: [...progress.checks, check] }
 
                 if (check._tag === 'exited' && check.exitCode === 0) {
@@ -196,7 +205,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                 progress = {
                     ...progress,
                     ...checkpoint,
-                    pending: Option.some(repairPrompt(input.check.command, check, input.paths.protected)),
+                    pending: Option.some(repairPrompt(failedCommand, check, input.paths.protected)),
                 }
                 yield* save('running', progress)
 
@@ -207,7 +216,15 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
     const run = Effect.gen(function* () {
         const directory = yield* scratchDirectory
         const source = yield* seedSource(directory, repository, input.base, progress.checkpoint)
-        const session = yield* openSession(input, source, progress.checkpoint, progress.session)
+        const agentPreparation = Option.isSome(input.dependencies)
+            ? yield* agentDependencies(input.dependencies.value, input.agentVm.image, source, input.base)
+            : undefined
+        const session = yield* openSession(
+            agentPreparation === undefined ? input : { ...input, agentPreparation },
+            source,
+            progress.checkpoint,
+            progress.session,
+        )
         let outcome = yield* attempt(
             session,
             Option.getOrElse(progress.pending, () => prompt),

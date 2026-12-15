@@ -50,9 +50,16 @@ export const openSession = Effect.fnUntraced(function* (
 ) {
     const sandbox = yield* Sandbox
     const vm = yield* sandbox
-        .create({ ...input.agentVm, mounts: [{ host: source, guest: SOURCE }] })
+        .create({
+            ...input.agentVm,
+            mounts: [{ host: source, guest: SOURCE }, ...(input.agentPreparation?.mounts ?? [])],
+        })
         .pipe(Effect.mapError(fromSandbox('capture', 'create-vm')))
     yield* cloneWorkspace(vm, input.base).pipe(Effect.mapError(fromSandbox('capture', 'clone-workspace')))
+
+    if (input.agentPreparation !== undefined) {
+        yield* input.agentPreparation.prepare(vm)
+    }
 
     if (Option.isSome(checkpoint)) {
         yield* restoreGit(vm, ['read-tree', '-u', '--reset', checkpoint.value])

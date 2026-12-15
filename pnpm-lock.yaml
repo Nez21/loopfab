@@ -284,6 +284,9 @@ importers:
       '@loopfab/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@loopfab/dependencies':
+        specifier: workspace:*
+        version: link:../../packages/dependencies
       '@loopfab/review':
         specifier: workspace:*
         version: link:../../packages/stations/review
@@ -518,6 +521,9 @@ importers:
       '@loopfab/contracts':
         specifier: workspace:*
         version: link:../../contracts
+      '@loopfab/dependencies':
+        specifier: workspace:*
+        version: link:../../dependencies
       '@loopfab/sandbox':
         specifier: workspace:*
         version: link:../../sandbox

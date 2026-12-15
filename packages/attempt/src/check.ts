@@ -67,11 +67,15 @@ export const runInterpretedCheck = Effect.fnUntraced(function* <A extends CheckR
                     .create({
                         label: check.label,
                         image: check.image,
-                        mounts: [{ host: checkSource, guest: SOURCE }],
+                        mounts: [{ host: checkSource, guest: SOURCE }, ...(check.preparation?.mounts ?? [])],
                         ...check.resources,
                     })
                     .pipe(Effect.mapError(fromSandbox('check', 'create-vm')))
                 yield* cloneWorkspace(vm, snapshot).pipe(Effect.mapError(fromSandbox('check', 'clone-workspace')))
+
+                if (check.preparation !== undefined) {
+                    yield* check.preparation.prepare(vm)
+                }
 
                 return yield* vm
                     .exec({

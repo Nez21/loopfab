@@ -1,5 +1,6 @@
 import type { AttemptInput, CheckResult, VmResources } from '@loopfab/attempt'
 import type { AgentErrorReason, WorkItem } from '@loopfab/contracts'
+import type { DependencyInput } from '@loopfab/dependencies'
 import type { Option } from 'effect'
 
 export interface BuildInput extends AttemptInput {
@@ -10,6 +11,8 @@ export interface BuildInput extends AttemptInput {
     readonly fixed: Option.Option<FixedDirectory>
     readonly revision: boolean
     readonly paths: PathRules
+    // The repository's `dependencies:` section and the host cache folder, when configured.
+    readonly dependencies: Option.Option<DependencyInput>
 }
 
 // Globs over repository paths. A candidate that changes a `protected` path ends `gate-changed`;

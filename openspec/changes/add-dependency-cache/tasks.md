@@ -30,8 +30,8 @@
 
 ## 5. Stations
 
-- [ ] 5.1 Build: get and apply the candidate's delta before the check; a fetch failure is a check failure with diagnostics for the repair turn
-- [ ] 5.2 Build: apply the base's delta to the agent VM; add `fetch.allow` to agent egress when `agentNetwork` is true
+- [x] 5.1 Build: get and apply the candidate's delta before the check; a fetch failure is a check failure with diagnostics for the repair turn
+- [x] 5.2 Build: apply the base's delta to the agent VM; add `fetch.allow` to agent egress when `agentNetwork` is true
 - [ ] 5.3 Verify: apply each tree's delta to its acceptance VM; base fetch failure blocks, head fetch failure fails
 - [ ] 5.4 Station tests for each scenario
 

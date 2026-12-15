@@ -335,6 +335,7 @@ const runBuildStep = Effect.fnUntraced(function* (
             check: settings.check,
             maxRepairs: settings.maxRepairs,
             paths: settings.paths,
+            dependencies: settings.dependencies,
             fixed,
             revision: isRevision,
         })

@@ -16,7 +16,7 @@ export interface Endpoint {
     readonly key: Redacted.Redacted<string>
 }
 
-type Agent = Pick<AgentSettings, 'model' | 'agentImage' | 'agentTimeoutMs' | 'agentResources'>
+type Agent = Pick<AgentSettings, 'model' | 'agentImage' | 'agentTimeoutMs' | 'agentResources' | 'agentAllow'>
 
 const agentVm = (network: GuestNetwork, settings: Agent, access: Endpoint): Omit<SandboxSpec, 'mounts'> => {
     const host = access.endpoint.hostname
@@ -26,7 +26,7 @@ const agentVm = (network: GuestNetwork, settings: Agent, access: Endpoint): Omit
         label: 'agent',
         image: settings.agentImage,
         ...settings.agentResources,
-        allow: [{ host, port }],
+        allow: [{ host, port }, ...settings.agentAllow],
         secret: { env: API_KEY_ENV, value: access.key, host },
         ...Option.match(network.dns, {
             onNone: () => ({}),

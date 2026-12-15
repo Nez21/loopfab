@@ -15,6 +15,7 @@
   "dependencies": {
     "@loopfab/attempt": "workspace:*",
     "@loopfab/contracts": "workspace:*",
+    "@loopfab/dependencies": "workspace:*",
     "@loopfab/sandbox": "workspace:*",
     "effect": "catalog:"
   },

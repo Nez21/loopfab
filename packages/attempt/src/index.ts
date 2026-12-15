@@ -30,7 +30,15 @@ export {
 export type { Answering, Collected, Interview, InterviewPolicy } from './interview.ts'
 export { fetchCandidate, ignoredAdditions, inspectTree } from './intake.ts'
 export type { Tree } from './intake.ts'
-export type { AttemptInput, CheckResult, CheckSpec, CommitInput, InterviewInput, VmResources } from './model.ts'
+export type {
+    AttemptInput,
+    CheckResult,
+    CheckSpec,
+    CommitInput,
+    InterviewInput,
+    VmPreparation,
+    VmResources,
+} from './model.ts'
 export {
     CheckSummary,
     corruptRecord,

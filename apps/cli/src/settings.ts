@@ -1,7 +1,10 @@
+import { DEFAULT_FETCH_TIMEOUT_SECONDS, defaultCacheRoot } from '@loopfab/dependencies'
+import type { DependencyInput } from '@loopfab/dependencies'
 import type { EffortMode, EffortSettings } from '@loopfab/review'
+import type { AllowedHost } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
-import { CONFIG_PATH, dependencyChangesOf, protectedOf, required } from './config.ts'
+import { CONFIG_PATH, dependencyChangesOf, hasAgentNetwork, protectedOf, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
 
@@ -36,6 +39,8 @@ export interface AgentSettings {
     readonly agentImage: string
     readonly agentTimeoutMs: number
     readonly agentResources: VmResources
+    // Hosts agent VMs reach besides the model host: `dependencies.fetch.allow` when `agentNetwork` is on.
+    readonly agentAllow: readonly AllowedHost[]
     readonly checkImage: string
 }
 
@@ -49,6 +54,7 @@ interface BuildSettings {
     readonly check: { readonly command: string; readonly timeoutMs: number; readonly resources: VmResources }
     readonly maxRepairs: number
     readonly paths: PathRules
+    readonly dependencies: Option.Option<DependencyInput>
 }
 
 // Under `deny` the key files are protected; otherwise their changes are reported.
@@ -91,6 +97,29 @@ const resourcesOf = (size: VmResources | undefined): VmResources => ({
     ...(size?.memoryMib !== undefined && { memoryMib: size.memoryMib }),
 })
 
+// `host:port` entries, already checked by the config schema.
+const allowOf = (entries: readonly string[]): AllowedHost[] =>
+    entries.map((entry) => {
+        const colon = entry.lastIndexOf(':')
+
+        return { host: entry.slice(0, colon), port: Number(entry.slice(colon + 1)) }
+    })
+
+const dependencyInputOf = (config: RepositoryConfig): Option.Option<DependencyInput> =>
+    Option.map(Option.fromUndefinedOr(config.dependencies), (dependencies) => ({
+        root: defaultCacheRoot(),
+        settings: {
+            key: dependencies.key,
+            cache: dependencies.cache,
+            fetch: {
+                command: dependencies.fetch.command,
+                allow: allowOf(dependencies.fetch.allow),
+                timeoutMs: (dependencies.fetch.timeoutSeconds ?? DEFAULT_FETCH_TIMEOUT_SECONDS) * 1000,
+                resources: resourcesOf(dependencies.fetch),
+            },
+        },
+    }))
+
 const agentSettings = Effect.fnUntraced(function* (
     request: Pick<AgentRequest, 'model' | 'agentImage' | 'agentTimeoutSeconds'> &
         Partial<Pick<AgentRequest, 'checkImage'>>,
@@ -112,6 +141,7 @@ const agentSettings = Effect.fnUntraced(function* (
         agentTimeoutMs:
             resolve(request.agentTimeoutSeconds, config.agent?.timeoutSeconds, DEFAULTS.agentTimeoutSeconds) * 1000,
         agentResources: resourcesOf(config.agent),
+        agentAllow: hasAgentNetwork(config) ? allowOf(config.dependencies?.fetch.allow ?? []) : [],
         checkImage: resolve(request.checkImage ?? Option.none(), checkImage, agentImage),
     } satisfies AgentSettings
 })
@@ -144,6 +174,7 @@ export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, c
         },
         maxRepairs: resolve(request.maxRepairs, config.build?.maxRepairs, DEFAULTS.maxRepairs),
         paths: pathRulesOf(config),
+        dependencies: dependencyInputOf(config),
     } satisfies BuildSettings
 })
 
