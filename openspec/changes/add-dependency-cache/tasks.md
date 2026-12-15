@@ -43,5 +43,6 @@
 
 ## 7. Smoke
 
-- [ ] 7.1 Run the build station on a candidate that adds a library, with a fresh image, and record the timings
-- [ ] 7.2 `pnpm check`
+- [x] 7.1 Run the build station on a candidate that adds a library, with a fresh image, and record the timings
+  - 2026-12-15, `loopfab-dev@sha256:d3dde370…`, candidate adds `kleur@4.1.5` to `@loopfab/cli` (`packages/dependencies` smoke test, `LOOPFAB_DEPENDENCIES_SMOKE=1`): fetch VM 217 s (mostly pnpm's registry verification), cached second call 0.0 s, clone into the baked `/work` 1.3 s, unpack 0.0 s, offline `pnpm install --trust-lockfile` plus `require('kleur')` 0.9 s (`+1 (100% reused)`). Run without an agent turn; a full `loopfab build` needs a model key.
+- [x] 7.2 `pnpm check`

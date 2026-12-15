@@ -1,7 +1,7 @@
 version: 1
 
 agent:
-  image: loopfab-dev@sha256:dfd5e7797fc9674273ff3c4580a9b7d44a9acc69592948185024911849847c41
+  image: loopfab-dev@sha256:d3dde370472247ca7b318406e82c1c438fa7fd35fda3438747b1f585f7c9aafa
   cpus: 4
   memoryMib: 8192
 
