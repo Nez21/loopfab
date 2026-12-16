@@ -283,3 +283,35 @@ Each verify step SHALL record its failing count: the scenarios with verdict `fai
 - **GIVEN** a verify step that ended `passed` and a later build from review findings
 - **WHEN** the next verify step ends `failed`
 - **THEN** the workflow takes the step its routes name
+
+### Requirement: Tell the build how to dispute
+
+The feedback of a verify step that ends `failed` SHALL list each dispute ruling of that step with its reason, then explain that the build may dispute a failed scenario in `.loopfab-build/disputes.md` with a quote from the scenario, and give the line format.
+
+#### Scenario: Dispute instructions
+
+- **WHEN** a verify step ends `failed` and routes to a feedback build step
+- **THEN** that build's prompt explains `.loopfab-build/disputes.md` and its line format
+
+#### Scenario: Ruled code-wrong
+
+- **WHEN** a verify step ends `failed` after ruling a dispute on `sc:aaaaaaaa` `code-wrong`
+- **THEN** that build's prompt names the ruling and its reason
+
+### Requirement: Pass build disputes to verify
+
+A build step record SHALL keep the disputes text of its published outcome. A verify step SHALL receive the disputes text of the latest build step, if any.
+
+#### Scenario: Repair disputes a scenario
+
+- **WHEN** a repair build publishes with a disputes file and routes to verify
+- **THEN** the verify step receives that file's text
+
+### Requirement: Clarify a disputed plan
+
+The built-in `feature` workflow SHALL route the verify outcome `plan-disputed` to a `clarify` spec step with `feedback: true` and `maxRuns: 1`, which routes `published` to `build`. A verify step that ends `plan-disputed` SHALL set the feedback to each `spec-ambiguous` dispute: the scenario's capability, requirement and name, its text, the builder's quote and reason, and the ruling reason.
+
+#### Scenario: Ambiguous scenario
+
+- **WHEN** verify ends `plan-disputed` in `feature`
+- **THEN** the `clarify` step revises the spec with the dispute as feedback, and the build runs again on the new spec

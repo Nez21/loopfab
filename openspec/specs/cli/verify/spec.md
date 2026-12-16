@@ -68,3 +68,12 @@
 - **GIVEN** a verify outcome with a regression for `sc:aaaaaaaa`
 - **WHEN** the result is printed
 - **THEN** the output has `[regression] sc:aaaaaaaa` with the failure message below it, and the summary ends with `, 1 regression(s)`
+
+### Requirement: Print disputes
+
+`loopfab verify` and `loopfab status` SHALL print each dispute as `[dispute] <token> <ruling>` with its reason or detail indented below. The summary SHALL add `, N disputed` when there are disputes. `plan-disputed` SHALL exit 4.
+
+#### Scenario: Ruled dispute
+
+- **WHEN** the outcome lists a dispute on `sc:aaaaaaaa` ruled `code-wrong`
+- **THEN** the output has `[dispute] sc:aaaaaaaa code-wrong` followed by the indented reason
