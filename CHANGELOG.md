@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `loopfab status <id>` on a workflow run also prints the record of each verify and review step, with a history command that names the step's run namespace.
 - `LOOPFAB_DNS` and `LOOPFAB_DNS_ALLOW_PRIVATE=true` supply `--dns` and `--dns-allow-private` from the environment, so an endpoint behind a private resolver no longer needs both flags on every run.
 - Verify summaries include the count of scenarios declared not testable.
 - The verify agent may declare a scenario not testable, with a reason, in `.loopfab-verify/not-testable.md` instead of writing a test for it. Such a scenario is `not-testable` and is not repaired; `loopfab verify` and `loopfab status` print the reason. A candidate with only declarations runs no test VM.

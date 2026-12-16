@@ -33,6 +33,30 @@ const stages = Object.values(STAGES)
 const REVIEW_STAGE = 'review'
 const VERIFY_STAGE = 'verify'
 
+const stepLines = (id: string, stage: string, namespace: string) => {
+    switch (stage) {
+        case 'spec': {
+            return STAGES.spec.show(id, namespace)
+        }
+
+        case 'build': {
+            return STAGES.build.show(id, namespace)
+        }
+
+        case REVIEW_STAGE: {
+            return loadReviewRun(id).pipe(Effect.map(Option.map((run) => reviewStatusLines(id, run, namespace))))
+        }
+
+        case VERIFY_STAGE: {
+            return loadVerify(id).pipe(Effect.map(Option.map((run) => verifyStatusLines(id, run, namespace))))
+        }
+
+        default: {
+            return Effect.succeed(Option.none<string[]>())
+        }
+    }
+}
+
 const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
     const sections: string[][] = []
 
@@ -85,13 +109,14 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         sections.push(workflow.value.lines)
 
         for (const step of workflow.value.steps) {
-            if ((step.stage !== 'spec' && step.stage !== 'build') || step.namespace === undefined) {
+            if (step.namespace === undefined) {
                 continue
             }
 
-            const shown = yield* STAGES[step.stage]
-                .show(id, step.namespace)
-                .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, step.namespace)))
+            const shown = yield* stepLines(id, step.stage, step.namespace).pipe(
+                Effect.mapError(unreadable),
+                Effect.provide(makeGitRunState(repository, step.namespace)),
+            )
 
             if (Option.isSome(shown)) {
                 sections.push([`step ${step.step} (${step.namespace}):`, ...shown.value])

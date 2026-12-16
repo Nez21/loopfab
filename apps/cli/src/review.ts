@@ -340,7 +340,7 @@ export const reviewExitCode = (outcome: ReviewOutcome) => {
 
 export const reviewOutcomeOf = (run: ReviewRun) => (run.status === 'running' ? 'in progress' : run.outcome._tag)
 
-export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
+export const reviewStatusLines = (id: string, run: ReviewRun, namespace = 'review'): string[] => {
     const { outcome } = run
 
     return [
@@ -366,6 +366,6 @@ export const reviewStatusLines = (id: string, run: ReviewRun): string[] => {
         ...filterSummaryLines(outcome),
         ...droppedFindingLines(outcome.dropped),
         ...judgeLines(outcome, identity),
-        `history: git log ${runReferenceOf('review', id)}`,
+        `history: git log ${runReferenceOf(namespace, id)}`,
     ]
 }

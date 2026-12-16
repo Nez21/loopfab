@@ -186,7 +186,7 @@ export const verifyExitCode = (outcome: VerifyOutcome) => {
 export const verifyOutcomeOf = (run: RecordedVerify) =>
     run.status === 'running' || run.progress.outcome === undefined ? 'in progress' : run.progress.outcome._tag
 
-export const verifyStatusLines = (id: string, run: RecordedVerify): string[] => {
+export const verifyStatusLines = (id: string, run: RecordedVerify, namespace = 'verify'): string[] => {
     const { progress } = run
     const last = progress.rounds.at(-1)
 
@@ -201,6 +201,6 @@ export const verifyStatusLines = (id: string, run: RecordedVerify): string[] => 
         `outcome: ${verifyOutcomeOf(run)}`,
         ...(last === undefined ? [] : itemLines(progress.plan, last.items, identity)),
         ...(progress.published === undefined ? [] : [`tests: loopfab/verify/${id} ${progress.published}`]),
-        `history: git log ${runReferenceOf('verify', id)}`,
+        `history: git log ${runReferenceOf(namespace, id)}`,
     ]
 }

@@ -1102,6 +1102,59 @@ describe('review steps', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
+    it.effect('shows the recorded verify step of a workflow run', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, base } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished, { shouldMark: false })
+            const verify: WorkflowStations['verify'] = (input) =>
+                Effect.gen(function* () {
+                    const state = yield* RunState
+                    const progress = {
+                        version: 1,
+                        base: input.base,
+                        head: input.head,
+                        planDigest: 'd',
+                        plan: [],
+                        repairs: 0,
+                        rounds: [],
+                        outcome: { _tag: 'passed', items: [], orphans: [] },
+                    }
+
+                    yield* state
+                        .save(
+                            input.id,
+                            {
+                                status: 'finished',
+                                checkpoint: Option.none(),
+                                files: new Map([['progress.json', new TextEncoder().encode(JSON.stringify(progress))]]),
+                            },
+                            Option.none(),
+                        )
+                        .pipe(Effect.orDie)
+
+                    return yield* fake.stations.verify(input)
+                })
+
+            yield* runAll(request, { ...fake.stations, verify }, none)
+
+            const shown = yield* showStatus(repository, Option.some('fix-widget'))
+            const start = shown.indexOf('step verify (feature-verify):')
+
+            expect(shown.slice(start, start + 10)).toEqual([
+                'step verify (feature-verify):',
+                'run: fix-widget',
+                'stage: verify',
+                'status: finished',
+                `base: ${base}`,
+                `head: ${BUILD_COMMIT}`,
+                'plan: 0 scenario(s), digest d',
+                'rounds: 0',
+                'outcome: passed',
+                'history: git log refs/loopfab/runs/feature-verify/fix-widget',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('ends budget-exhausted when the repair step reaches its run limit', (context) =>
         Effect.gen(function* () {
             const { request } = workflowFixture(context)
