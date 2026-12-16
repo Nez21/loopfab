@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, matchesGlob } from 'node:path'
 
 import {
     BASE_REF,
@@ -41,6 +41,35 @@ export const overlayTree = Effect.fnUntraced(function* (
     })
 
     return (yield* git('scratch', source, 'write-overlay-tree', ['write-tree'], { env })).toString('utf8').trim()
+})
+
+const TREE_ENTRY = /^(\d+) blob ([\da-f]+)\t(.+)$/su
+
+export const earlierTests = Effect.fnUntraced(function* (
+    source: string,
+    head: string,
+    patterns: readonly string[],
+    added: readonly AcceptanceFile[],
+) {
+    const output = yield* git('check', source, 'list-earlier-tests', ['ls-tree', '-r', '-z', '--full-tree', head])
+    const fresh = new Set(added.map((file) => file.path))
+
+    return output
+        .toString('utf8')
+        .split('\0')
+        .flatMap((entry): AcceptanceFile[] => {
+            const match = TREE_ENTRY.exec(entry)
+
+            if (match === null) {
+                return []
+            }
+
+            const [, mode = '', blob = '', path = ''] = match
+
+            return fresh.has(path) || patterns.every((pattern) => !matchesGlob(path, pattern))
+                ? []
+                : [{ path, mode, blob }]
+        })
 })
 
 interface TestRun {
@@ -115,7 +144,7 @@ export const runTests = Effect.fnUntraced(function* (
         readonly acceptance: AcceptanceSettings
         readonly dependencies: Option.Option<DependencyInput>
     },
-    label: 'base' | 'head',
+    label: 'base' | 'head' | 'regression',
     directory: string,
     source: string,
     tree: string,

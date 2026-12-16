@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { TokenResult } from '../junit.ts'
 import type { AcceptanceItem } from '../plan.ts'
-import { judgeItem, orphansOf, outcomeOf, type ItemVerdict, type RunResults } from '../verdict.ts'
+import { judgeItem, orphansOf, outcomeOf, regressionsOf, type ItemVerdict, type RunResults } from '../verdict.ts'
 
 const NONE: ReadonlyMap<string, string> = new Map()
 const DECLARED: ReadonlyMap<string, string> = new Map([['sc:0000abcd', 'needs a real model']])
@@ -118,13 +118,44 @@ describe('outcomeOf', () => {
     ] as const)('%j is %s', (items, expected) => {
         expect(outcomeOf(items)).toBe(expected)
     })
+
+    it('fails a passing plan with a regression', () => {
+        expect(outcomeOf(verdicts('pass'), [{ id: 'sc:eeeeeeee' }])).toBe('failed')
+    })
+
+    it('blocks a passing plan when the earlier tests are unusable', () => {
+        expect(outcomeOf(verdicts('pass'), [], true)).toBe('blocked')
+    })
+})
+
+describe('regressionsOf', () => {
+    const earlier: RunResults = {
+        _tag: 'ran',
+        results: new Map<string, TokenResult>([
+            ['sc:0000abcd', failure],
+            ['sc:eeeeeeee', failure],
+            ['sc:ffffffff', pass],
+            ['sc:dddddddd', { state: 'error' }],
+        ]),
+    }
+
+    it('lists failed and errored tokens outside the plan', () => {
+        expect(regressionsOf([item()], earlier)).toStrictEqual([
+            { id: 'sc:eeeeeeee', message: 'expected 3 to be 4' },
+            { id: 'sc:dddddddd' },
+        ])
+    })
+
+    it('finds none in a blocked run', () => {
+        expect(regressionsOf([item()], blocked)).toStrictEqual([])
+    })
 })
 
 describe('orphansOf', () => {
     it('lists head tokens that match no item', () => {
         const head: RunResults = {
             _tag: 'ran',
-            results: new Map([
+            results: new Map<string, TokenResult>([
                 ['sc:0000abcd', pass],
                 ['sc:ffffffff', pass],
             ]),

@@ -29,8 +29,8 @@ import type { AcceptanceFile, VerifyInput, VerifyOutcome } from './model.ts'
 import { AcceptancePlanError, planAcceptance } from './plan.ts'
 import type { AcceptancePlan } from './plan.ts'
 import { rejectionPrompt, repairPrompt, writePrompt } from './prompt.ts'
-import { overlayTree, runTests } from './run.ts'
-import { judgeItem, requiresRepair, orphansOf, outcomeOf } from './verdict.ts'
+import { earlierTests, overlayTree, runTests } from './run.ts'
+import { judgeItem, requiresRepair, orphansOf, outcomeOf, regressionsOf } from './verdict.ts'
 import type { ItemVerdict, RunResults } from './verdict.ts'
 
 const PLAN_TIMEOUT_MS = 120_000
@@ -224,38 +224,58 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
 
         const round = progress.rounds.length + 1
 
-        const record = (label: 'base' | 'head', junit: string | undefined) => {
+        const record = (label: 'base' | 'head' | 'regression', junit: string | undefined) => {
             if (junit !== undefined) {
                 progress = { ...progress, junit: new Map([...progress.junit, [`${round}-${label}.xml`, junit]]) }
             }
         }
 
-        const conclude = (
+        const runEarlier = Effect.fnUntraced(function* () {
+            const files = yield* earlierTests(source, input.head, input.acceptance.paths, progress.tests?.files ?? [])
+
+            if (files.length === 0) {
+                return
+            }
+
+            const tree = yield* overlayTree(directory, source, input.head, [])
+            const run = yield* runTests(input, 'regression', directory, source, tree, files)
+            record('regression', run.junit)
+
+            return run.results
+        })
+
+        const conclude = Effect.fnUntraced(function* (
             base: RunResults,
             head: RunResults,
             verdicts: ReturnType<typeof judge>,
             tests: Option.Option<{ readonly branch: string; readonly commit: string }>,
-        ) => {
-            const outcome = outcomeOf(verdicts.items)
-            const detail = detailOf(base, head)
+        ) {
+            const earlier = head._tag === 'ran' ? yield* runEarlier() : undefined
+            const regressions = earlier === undefined ? [] : regressionsOf(progress.plan, earlier)
+            const isEarlierBlocked = earlier?._tag === 'blocked'
+            const outcome = outcomeOf(verdicts.items, regressions, isEarlierBlocked)
+            const detail =
+                detailOf(base, head) ?? (earlier?._tag === 'blocked' ? `regression run: ${earlier.detail}` : undefined)
+            const found = regressions.length > 0 ? { regressions } : {}
             const { pending: _pending, ...settled } = progress
             progress = {
                 ...settled,
                 rounds: [
                     ...progress.rounds,
-                    { head: input.head, outcome, ...verdicts, ...(detail !== undefined && { detail }) },
+                    { head: input.head, outcome, ...verdicts, ...found, ...(detail !== undefined && { detail }) },
                 ],
             }
 
-            return finish(
+            return yield* finish(
                 ended({
                     _tag: outcome,
                     ...verdicts,
+                    ...found,
                     ...Option.match(tests, { onNone: () => ({}), onSome: (published) => ({ tests: published }) }),
                     ...(detail !== undefined && { detail }),
                 }),
             )
-        }
+        })
 
         const frozen = Option.filter(
             previous,

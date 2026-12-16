@@ -3,7 +3,7 @@ import type { AgentErrorReason } from '@loopfab/contracts'
 import type { DependencyInput } from '@loopfab/dependencies'
 import type { Option } from 'effect'
 
-import type { ItemVerdict, VerifyVerdict } from './verdict.ts'
+import type { ItemVerdict, Regression, VerifyVerdict } from './verdict.ts'
 
 export interface AcceptanceSettings {
     readonly command: string
@@ -41,6 +41,7 @@ type VerifyDisposition =
           readonly _tag: VerifyVerdict
           readonly items: readonly ItemVerdict[]
           readonly orphans: readonly string[]
+          readonly regressions?: readonly Regression[]
           readonly tests?: PublishedTests
           readonly detail?: string
       }

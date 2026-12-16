@@ -314,9 +314,94 @@ const fetchReplies = (...replies: readonly number[]) => {
     }
 }
 
-const failsOnBase = (label: 'base' | 'head') => ({
+const failsOnBase = (label: 'base' | 'head' | 'regression') => ({
     exitCode: label === 'base' ? 1 : 0,
     junit: junitOf({ name: named, ...(label === 'base' && { failure: 'expected hello Ada' }) }),
+})
+
+const EARLIER_FILE = 'tests/earlier.test.js'
+const EARLIER_TOKEN = 'sc:eeeeeeee'
+const earlierCase = `keeps the old greeting [${EARLIER_TOKEN}]`
+
+const withEarlierTests = (context: TestContext) => {
+    const fixture = repositoryFixture(context)
+    const head = fixture.apply({ [EARLIER_FILE]: 'earlier\n' })
+    const candidate = fixture.candidate(head, { [TEST_FILE]: 'test\n' })
+
+    return { fixture, candidate, input: { ...fixture.input, head } }
+}
+
+const earlierReply = (
+    label: 'base' | 'head' | 'regression',
+    earlier: { readonly exitCode: number; readonly junit?: string },
+) => (label === 'regression' ? earlier : failsOnBase(label))
+
+describe('verify regressions', () => {
+    it.effect('reruns earlier acceptance tests on head and fails on a regression', (context) =>
+        Effect.gen(function* () {
+            const { candidate, input } = withEarlierTests(context)
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) =>
+                    earlierReply(label, { exitCode: 1, junit: junitOf({ name: earlierCase, failure: 'said hi' }) }),
+            })
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({
+                _tag: 'failed',
+                items: [{ id: TOKEN, verdict: 'pass' }],
+                regressions: [{ id: EARLIER_TOKEN, message: 'said hi' }],
+            })
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'regression'])
+            expect(vm.runs[2]?.command.env).toMatchObject({ LOOPFAB_TEST_FILES: EARLIER_FILE })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('ignores an earlier test of a scenario in the plan', (context) =>
+        Effect.gen(function* () {
+            const { candidate, input } = withEarlierTests(context)
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) => earlierReply(label, { exitCode: 1, junit: junitOf({ name: named, failure: 'old' }) }),
+            })
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({ _tag: 'passed' })
+            expect(outcome).not.toHaveProperty('regressions')
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('blocks a passing outcome when the earlier tests write no results', (context) =>
+        Effect.gen(function* () {
+            const { candidate, input } = withEarlierTests(context)
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) => earlierReply(label, { exitCode: 1 }),
+            })
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({
+                _tag: 'blocked',
+                detail: 'regression run: the tests wrote no JUnit file',
+            })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('reruns earlier tests when frozen tests rerun on a new head', (context) =>
+        Effect.gen(function* () {
+            const { fixture, candidate, input } = withEarlierTests(context)
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) => earlierReply(label, { exitCode: 0, junit: junitOf({ name: earlierCase }) }),
+            })
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+            const head = fixture.apply({ 'src/app.js': 'newer\n', [EARLIER_FILE]: 'earlier\n' })
+            const rerun = yield* runVerify({ ...input, head }).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(rerun).toMatchObject({ _tag: 'passed', head })
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'regression', 'head', 'regression'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
 })
 
 describe('verify dependencies', () => {

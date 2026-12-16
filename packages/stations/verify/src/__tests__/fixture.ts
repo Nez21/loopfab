@@ -39,7 +39,13 @@ export const junitOf = (...cases: readonly { readonly name: string; readonly fai
         )
         .join('')}</testsuite></testsuites>`
 
-const RUN_LABELS: Readonly<Record<string, 'base' | 'head'>> = { 'verify-base': 'base', 'verify-head': 'head' }
+type RunLabel = 'base' | 'head' | 'regression'
+
+const RUN_LABELS: Readonly<Record<string, RunLabel>> = {
+    'verify-base': 'base',
+    'verify-head': 'head',
+    'verify-regression': 'regression',
+}
 
 interface TestReply {
     readonly exitCode: number
@@ -112,7 +118,7 @@ export type Candidate = ReturnType<ReturnType<typeof repositoryFixture>['candida
 
 export interface SandboxOptions {
     readonly candidates?: () => Candidate | undefined
-    readonly tests?: (label: 'base' | 'head', command: Command) => TestReply
+    readonly tests?: (label: RunLabel, command: Command) => TestReply
     readonly fetch?: () => { readonly exitCode: number; readonly stderr?: string }
 }
 

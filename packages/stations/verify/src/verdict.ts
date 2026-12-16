@@ -16,6 +16,11 @@ export interface ItemVerdict {
     readonly message?: string
 }
 
+export interface Regression {
+    readonly id: string
+    readonly message?: string
+}
+
 export type RunResults =
     | { readonly _tag: 'blocked'; readonly detail: string }
     | { readonly _tag: 'ran'; readonly results: ReadonlyMap<string, TokenResult> }
@@ -81,14 +86,35 @@ export const judgeItem = (
     return passedOnHead(item, base)
 }
 
-export const outcomeOf = (verdicts: readonly ItemVerdict[]): VerifyVerdict => {
+export const regressionsOf = (items: readonly AcceptanceItem[], earlier: RunResults): readonly Regression[] => {
+    if (earlier._tag === 'blocked') {
+        return []
+    }
+
+    const planned = new Set(items.map((item) => item.id))
+
+    return earlier.results
+        .entries()
+        .filter(([token, result]) => !planned.has(token) && (result.state === 'failure' || result.state === 'error'))
+        .map(([id, result]) => ({
+            id,
+            ...(result.message !== undefined && { message: result.message.slice(0, MESSAGE_LIMIT) }),
+        }))
+        .toArray()
+}
+
+export const outcomeOf = (
+    verdicts: readonly ItemVerdict[],
+    regressions: readonly Regression[] = [],
+    isEarlierBlocked = false,
+): VerifyVerdict => {
     const hasVerdict = (verdict: Verdict) => verdicts.some((item) => item.verdict === verdict)
 
-    if (hasVerdict('fail')) {
+    if (hasVerdict('fail') || regressions.length > 0) {
         return 'failed'
     }
 
-    if (hasVerdict('blocked')) {
+    if (isEarlierBlocked || hasVerdict('blocked')) {
         return 'blocked'
     }
 

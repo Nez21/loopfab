@@ -30,6 +30,8 @@ const ItemVerdict = Schema.Struct({
     message: Schema.optionalKey(Schema.String),
 })
 
+const Regression = Schema.Struct({ id: Schema.String, message: Schema.optionalKey(Schema.String) })
+
 const StoredResults = Schema.Union([
     Schema.Struct({ _tag: Schema.Literal('blocked'), detail: Schema.String }),
     Schema.Struct({
@@ -51,6 +53,7 @@ const Round = Schema.Struct({
     outcome: Schema.Literals(VERIFY_OUTCOMES),
     items: Schema.Array(ItemVerdict),
     orphans: Schema.Array(Schema.String),
+    regressions: Schema.optionalKey(Schema.Array(Regression)),
     detail: Schema.optionalKey(Schema.String),
 })
 
@@ -67,6 +70,7 @@ const Ended = Schema.Union([
         _tag: Schema.Literals(VERIFY_OUTCOMES),
         items: Schema.Array(ItemVerdict),
         orphans: Schema.Array(Schema.String),
+        regressions: Schema.optionalKey(Schema.Array(Regression)),
         tests: Schema.optionalKey(Published),
         detail: Schema.optionalKey(Schema.String),
     }),

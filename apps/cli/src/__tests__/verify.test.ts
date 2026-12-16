@@ -17,6 +17,7 @@ import {
     verifyExitCode,
     verifyFeedback,
     verifyOutputLines,
+    verifyResultLines,
     verifyStatusLines,
     verifyWork,
 } from '../verify.ts'
@@ -357,6 +358,26 @@ describe('verify in a workflow', () => {
                 ],
             }),
         ).toBe('inconclusive, 0 of 2 scenario(s) passed, 2 not testable')
+    })
+
+    it('prints regressions, feeds them to the build and counts them in a step summary', () => {
+        const outcome: VerifyOutcome = {
+            ...FAILED,
+            items: [
+                { id: 'sc:aaaaaaaa', verdict: 'pass' },
+                { id: 'sc:bbbbbbbb', verdict: 'pass' },
+            ],
+            orphans: [],
+            regressions: [{ id: 'sc:eeeeeeee', message: 'expected "hi"' }, { id: 'sc:dddddddd' }],
+        }
+
+        expect(verifyResultLines(outcome, PLAN)).toEqual(
+            expect.arrayContaining(['[regression] sc:eeeeeeee', '    expected "hi"', '[regression] sc:dddddddd']),
+        )
+        expect(verifyFeedback(outcome, PLAN)).toContain(
+            '- earlier acceptance test sc:eeeeeeee now fails\n  Observed:\n    expected "hi"',
+        )
+        expect(describeVerify(outcome)).toBe('failed, 2 of 2 scenario(s) passed, 2 regression(s)')
     })
 
     it('describes a step by its outcome and passed scenarios', () => {

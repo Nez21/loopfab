@@ -111,6 +111,10 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
             return [
                 ...itemLines(plan, outcome.items, protect),
                 ...outcome.orphans.map((token) => `orphan: ${protect(token)}`),
+                ...(outcome.regressions ?? []).flatMap((regression) => [
+                    `[regression] ${protect(regression.id)}`,
+                    ...(regression.message === undefined ? [] : indented(protect(regression.message))),
+                ]),
                 ...(outcome.tests === undefined
                     ? []
                     : [`tests: ${protect(outcome.tests.branch)} ${protect(outcome.tests.commit)}`]),
@@ -146,6 +150,11 @@ export const verifyFeedback = (outcome: VerifyOutcome, plan: readonly Acceptance
         ...('items' in outcome ? outcome.items : [])
             .filter((item) => item.verdict === 'fail')
             .flatMap((item) => failedScenarioLines(plan, item)),
+        ...('regressions' in outcome ? (outcome.regressions ?? []) : []).flatMap((regression) => [
+            `- earlier acceptance test ${regression.id} now fails`,
+            ...(regression.message === undefined ? [] : ['  Observed:', ...indented(regression.message)]),
+            '',
+        ]),
     ]
         .join('\n')
         .trimEnd()
@@ -158,7 +167,13 @@ export const describeVerify = (outcome: VerifyOutcome) => {
     const notTestable = outcome.items.filter((item) => item.verdict === 'not-testable').length
     const summary = `${outcome._tag}, ${outcome.items.filter((item) => item.verdict === 'pass').length} of ${outcome.items.length} scenario(s) passed`
 
-    return notTestable > 0 ? `${summary}, ${notTestable} not testable` : summary
+    const regressions = 'regressions' in outcome ? (outcome.regressions?.length ?? 0) : 0
+
+    return [
+        summary,
+        ...(notTestable > 0 ? [`${notTestable} not testable`] : []),
+        ...(regressions > 0 ? [`${regressions} regression(s)`] : []),
+    ].join(', ')
 }
 
 export const verifyOutputLines = (result: VerifyResult, protect: Protect = identity): string[] => [
