@@ -42,7 +42,7 @@ import { buildSettings, reviewSettings, specSettings, verifySettings } from './s
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
-import { verifyFeedback } from './verify.ts'
+import { clarifyFeedback, verifyFeedback } from './verify.ts'
 import type { Verify } from './verify.ts'
 import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, kindOf, routeOf } from './workflow.ts'
 import type { StageStep, Workflow, WorkflowStep } from './workflow.ts'
@@ -82,6 +82,7 @@ const StepRecord = Schema.Struct({
     commit: Schema.optionalKey(Schema.String),
     dependencies: Schema.optionalKey(Schema.Array(Schema.String)),
     failing: Schema.optionalKey(Schema.Int),
+    disputes: Schema.optionalKey(Schema.String),
 })
 
 const WorkflowEnd = Schema.Literals(['done', 'stop', 'budget-exhausted', 'stalled'])
@@ -171,6 +172,12 @@ const latestBuildCommit = (steps: readonly StepRecord[]) =>
         steps.findLast((step) => (step.stage === 'build' || step.stage === 'archive') && step.commit !== undefined)
             ?.commit,
     )
+
+const latestDisputes = (steps: readonly StepRecord[]) => {
+    const disputes = steps.findLast((step) => step.stage === 'build')?.disputes
+
+    return disputes === undefined ? {} : { disputes }
+}
 
 const latestPublished = (id: string, steps: readonly StepRecord[]) =>
     Option.fromNullishOr(steps.findLast((step) => step.stage !== 'approval' && step.commit !== undefined)).pipe(
@@ -396,6 +403,7 @@ const runVerifyStep = Effect.fnUntraced(function* (
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,
             dependencies: settings.dependencies,
+            ...latestDisputes(steps),
             ...agentAccess(request, settings.agent, prepared),
         })
         .pipe(Effect.provide(state))
@@ -580,6 +588,10 @@ const feedbackOf = (run: StepRun, reply: string): Option.Option<string> => {
     }
 
     if (run.stage === 'verify') {
+        if (run.outcome._tag === 'plan-disputed') {
+            return Option.some(clarifyFeedback(run.outcome.disputes, run.plan))
+        }
+
         return run.outcome._tag === 'failed' ? Option.some(verifyFeedback(run.outcome, run.plan)) : Option.none()
     }
 
@@ -596,6 +608,9 @@ const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): Workflo
         ...((run.outcome._tag === 'published' || run.outcome._tag === 'archived') &&
             run.stage !== 'approval' && { commit: run.outcome.commit }),
         ...(run.stage === 'verify' && { failing: failingOf(run.outcome) }),
+        ...(run.stage === 'build' &&
+            run.outcome._tag === 'published' &&
+            run.outcome.disputes !== undefined && { disputes: run.outcome.disputes }),
     }
     const feedback = feedbackOf(run, reply)
 

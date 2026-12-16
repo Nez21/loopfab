@@ -2,7 +2,7 @@
 
 ### Requirement: Take disputes out of the candidate
 
-A candidate MAY add `.loopfab-build/disputes.md`. The build station SHALL remove that file from the tree it checks and publishes and keep its text with the candidate. The published outcome and the run record SHALL carry the text of the last candidate's file. A file larger than 16 KiB SHALL end the build `invalid-candidate` with that path.
+A candidate MAY add `.loopfab-build/disputes.md`. The build station SHALL remove that file from the tree it checks and publishes and keep its text with the candidate. The published outcome and the run record SHALL carry the text of the last candidate's file. A file larger than 16 KiB SHALL end the build `invalid-candidate`.
 
 #### Scenario: Disputes stay off the branch
 
@@ -17,4 +17,4 @@ A candidate MAY add `.loopfab-build/disputes.md`. The build station SHALL remove
 #### Scenario: Oversized disputes file
 
 - **WHEN** a candidate adds a 20 KiB `.loopfab-build/disputes.md`
-- **THEN** the build ends `invalid-candidate` naming that path
+- **THEN** the build ends `invalid-candidate`

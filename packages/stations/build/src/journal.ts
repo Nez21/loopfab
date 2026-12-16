@@ -42,6 +42,7 @@ const Progress = Schema.Struct({
                 commit: Schema.String,
                 changedTests: Schema.Array(Schema.String),
                 dependencyFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+                disputes: Schema.optionalKey(Schema.String),
             }),
         ),
     ),
@@ -99,6 +100,11 @@ const ending = (outcome: BuildOutcome): Ended => {
     }
 }
 
+const publishedFields = (candidate: BuildCandidate | undefined) => ({
+    dependencyFiles: candidate?.dependencyFiles ?? [],
+    ...(candidate?.disputes !== undefined && { disputes: candidate.disputes }),
+})
+
 export const loadRun = Effect.fnUntraced(function* (id: string) {
     const stored = yield* loadRecord(id)
 
@@ -111,11 +117,12 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
     const progress = yield* reader.json(PROGRESS, Progress)
     const checks = yield* reader.checks(progress.checks)
     const last = checks.at(-1)
-    const candidates = (progress.candidates ?? []).map(({ commit, changedTests, dependencyFiles }) => ({
+    const candidates = (progress.candidates ?? []).map(({ commit, changedTests, dependencyFiles, disputes }) => ({
         commit,
         ref: candidateReference(id, commit),
         changedTests,
         dependencyFiles: dependencyFiles ?? [],
+        ...(disputes !== undefined && { disputes }),
     }))
     let outcome = Option.none<BuildOutcome>()
 
@@ -129,9 +136,7 @@ export const loadRun = Effect.fnUntraced(function* (id: string) {
         outcome = Option.some({
             ...progress.outcome,
             ...(requiresCheck && { check: last }),
-            ...(progress.outcome._tag === 'published' && {
-                dependencyFiles: candidates.at(-1)?.dependencyFiles ?? [],
-            }),
+            ...(progress.outcome._tag === 'published' && publishedFields(candidates.at(-1))),
             id,
             base: progress.base,
             checks,
@@ -165,10 +170,11 @@ export const makeJournal = (id: string, revision: Option.Option<string>) => {
             issue: progress.issue,
             checks: progress.checks.map((check) => summarizeCheck(check)),
             pending: Option.getOrNull(progress.pending),
-            candidates: progress.candidates.map(({ commit, changedTests, dependencyFiles }) => ({
+            candidates: progress.candidates.map(({ commit, changedTests, dependencyFiles, disputes }) => ({
                 commit,
                 changedTests,
                 dependencyFiles,
+                ...(disputes !== undefined && { disputes }),
             })),
             outcome: Option.getOrNull(Option.map(outcome, ending)),
         })

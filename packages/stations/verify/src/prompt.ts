@@ -1,4 +1,6 @@
 import { DECLARATION } from './declaration.ts'
+import { RULINGS } from './dispute.ts'
+import type { Dispute, DisputeRecord } from './dispute.ts'
 import type { AcceptanceItem } from './plan.ts'
 import type { ItemVerdict } from './verdict.ts'
 
@@ -50,3 +52,57 @@ export const rejectionPrompt = (detail: string, paths: readonly string[]) =>
         `Your change was not accepted: ${detail}.`,
         `Only add new test files at paths matching: ${paths.join(', ')}. Restore any other file you changed.`,
     ].join('\n')
+
+interface DisputedTest {
+    readonly path: string
+    readonly source: string
+}
+
+export interface DisputeEvidence {
+    readonly dispute: Dispute
+    readonly item: AcceptanceItem
+    readonly tests: readonly DisputedTest[]
+    readonly failure: string
+}
+
+const evidenceBlock = ({ dispute, item, tests, failure }: DisputeEvidence) =>
+    [
+        itemBlock(item),
+        '',
+        `The builder quotes "${dispute.quote}" and says: ${dispute.reason}`,
+        '',
+        'Last failure:',
+        '',
+        '```',
+        failure.trim() === '' ? '(no message)' : failure.trim(),
+        '```',
+        ...tests.flatMap((test) => ['', `Test file \`${test.path}\`:`, '', '```', test.source.trimEnd(), '```']),
+    ].join('\n')
+
+export const rulingPrompt = (evidence: readonly DisputeEvidence[]) =>
+    [
+        'A builder disputes the acceptance tests of the scenarios below. Judge each dispute from the scenario text, the test and the failure only. Do not change any file except the one named below.',
+        '',
+        `For each scenario, add one line \`- [sc:0123abcd] <ruling>: <reason>\` to \`${RULINGS}\`, where the ruling is one of:`,
+        '- `test-wrong`: the test checks something the scenario does not say, or checks it wrongly.',
+        '- `code-wrong`: the test matches the scenario and the code fails it. Choose this when unsure.',
+        '- `spec-ambiguous`: the scenario can fairly be read in more than one way, and the test and the code each follow one reading.',
+        '',
+        '## Disputes',
+        '',
+        evidence.map((entry) => evidenceBlock(entry)).join('\n\n'),
+    ].join('\n')
+
+export const rewritePrompt = (base: string, items: readonly AcceptanceItem[], rulings: readonly DisputeRecord[]) => {
+    const byId = new Map(items.map((item) => [item.id, item]))
+
+    return [
+        base,
+        '',
+        '## Earlier tests',
+        '',
+        'The workspace already holds the earlier acceptance tests for these scenarios. A review ruled the tests of the scenarios below wrong. Rewrite those tests to match the scenario text and keep the other tests as they are.',
+        '',
+        ...rulings.map((ruling) => `- [${ruling.id}] ${byId.get(ruling.id)?.scenario ?? ''}: ${ruling.reason}`),
+    ].join('\n')
+}

@@ -10,6 +10,9 @@ const TEST_FILE = /^(?:test[_-].+|.+(?:[._-]test|\.spec|_spec)\..+)$/s
 
 const LOOPFAB_CONFIG = /^\.loopfab(?:\/|$)/s
 
+export const DISPUTES = '.loopfab-build/disputes.md'
+export const MAX_DISPUTES_BYTES = 16 * 1024
+
 const utf8 = (path: string) => Buffer.from(path, 'latin1').toString('utf8')
 
 const matcher = (globs: readonly string[]) => (path: string) =>
@@ -38,6 +41,23 @@ export const isValidFixed = ({ directory, editable }: FixedDirectory) =>
     editable.every((name) => name !== '' && name !== '.' && name !== '..' && !name.includes('/'))
 
 const byCodePoint = (left: string, right: string) => (left < right ? -1 : Number(left > right))
+
+const readDisputes = Effect.fnUntraced(function* (source: string, blob: string | undefined) {
+    if (blob === undefined) {
+        return { isTooLarge: false }
+    }
+
+    const size = Number((yield* git('intake', source, 'size-disputes', ['cat-file', '-s', blob])).toString('utf8'))
+
+    if (size > MAX_DISPUTES_BYTES) {
+        return { isTooLarge: true }
+    }
+
+    return {
+        isTooLarge: false,
+        text: (yield* git('intake', source, 'read-disputes', ['cat-file', 'blob', blob])).toString('utf8'),
+    }
+})
 
 export const validateCandidate = Effect.fnUntraced(function* (
     directory: string,
@@ -87,8 +107,10 @@ export const validateCandidate = Effect.fnUntraced(function* (
         changed++
     }
 
+    const disputesEntry = original.has(DISPUTES) ? undefined : candidate.get(DISPUTES)
+
     for (const path of candidate.keys()) {
-        if (original.has(path)) {
+        if (path === DISPUTES || original.has(path)) {
             continue
         }
 
@@ -107,6 +129,14 @@ export const validateCandidate = Effect.fnUntraced(function* (
         return { _tag: 'no-changes' } as const
     }
 
+    const read = yield* readDisputes(source, disputesEntry?.object)
+
+    if (read.isTooLarge) {
+        return invalid
+    }
+
+    const disputes = read.text
+
     const index = { env: { GIT_INDEX_FILE: join(directory, 'filtered.index') } }
     yield* git('intake', source, 'read-candidate-tree', ['read-tree', commit], index)
 
@@ -124,6 +154,13 @@ export const validateCandidate = Effect.fnUntraced(function* (
         }
     }
 
+    if (disputesEntry !== undefined) {
+        yield* git('intake', source, 'remove-disputes', ['update-index', '-z', '--index-info'], {
+            ...index,
+            input: Buffer.from(`0 ${'0'.repeat(base.length)}\t${DISPUTES}\0`, 'latin1'),
+        })
+    }
+
     const tree = yield* git('intake', source, 'write-filtered-tree', ['write-tree'], index)
     const originalTree = yield* git('intake', source, 'resolve-base-tree', ['rev-parse', base + '^{tree}'])
 
@@ -134,5 +171,6 @@ export const validateCandidate = Effect.fnUntraced(function* (
               tree: tree.toString('utf8').trim(),
               changedTests: tests,
               dependencyFiles: dependencyFiles.toSorted(byCodePoint),
+              ...(disputes !== undefined && { disputes }),
           } as const)
 })

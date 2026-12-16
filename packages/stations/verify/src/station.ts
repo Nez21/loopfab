@@ -9,6 +9,7 @@ import {
     fromSandbox,
     git,
     keepCheckpoint,
+    makeCommit,
     openSession,
     publishTree,
     reportCheck,
@@ -22,13 +23,16 @@ import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
 import { DECLARATION, parseDeclaration } from './declaration.ts'
+import { checkDisputes, readRulings, RULINGS } from './dispute.ts'
+import type { Dispute, DisputeRecord } from './dispute.ts'
 import { intakeCandidate } from './intake.ts'
 import { candidateReference, loadVerify, makeVerifyJournal, restoreOutcome } from './journal.ts'
 import type { VerifyProgress } from './journal.ts'
 import type { AcceptanceFile, VerifyInput, VerifyOutcome } from './model.ts'
 import { AcceptancePlanError, planAcceptance } from './plan.ts'
 import type { AcceptancePlan } from './plan.ts'
-import { rejectionPrompt, repairPrompt, writePrompt } from './prompt.ts'
+import { rejectionPrompt, repairPrompt, rewritePrompt, rulingPrompt, writePrompt } from './prompt.ts'
+import type { DisputeEvidence } from './prompt.ts'
 import { earlierTests, overlayTree, runTests } from './run.ts'
 import { judgeItem, requiresRepair, orphansOf, outcomeOf, regressionsOf } from './verdict.ts'
 import type { ItemVerdict, RunResults } from './verdict.ts'
@@ -244,6 +248,9 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             return run.results
         })
 
+        let disputes: readonly DisputeRecord[] = []
+        let rewrite: readonly DisputeRecord[] = []
+
         const conclude = Effect.fnUntraced(function* (
             base: RunResults,
             head: RunResults,
@@ -256,7 +263,10 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             const outcome = outcomeOf(verdicts.items, regressions, isEarlierBlocked)
             const detail =
                 detailOf(base, head) ?? (earlier?._tag === 'blocked' ? `regression run: ${earlier.detail}` : undefined)
-            const found = regressions.length > 0 ? { regressions } : {}
+            const found = {
+                ...(regressions.length > 0 && { regressions }),
+                ...(disputes.length > 0 && { disputes }),
+            }
             const { pending: _pending, ...settled } = progress
             progress = {
                 ...settled,
@@ -283,8 +293,70 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 stored.progress.planDigest === plan.digest &&
                 stored.progress.tests !== undefined &&
                 stored.progress.published !== undefined &&
-                stored.progress.baseResults !== undefined,
+                stored.progress.baseResults !== undefined &&
+                stored.progress.pending === undefined,
         )
+
+        const ruleDisputes = (
+            valid: readonly Dispute[],
+            files: readonly AcceptanceFile[],
+            previous: readonly ItemVerdict[],
+        ) =>
+            Effect.scoped(
+                Effect.gen(function* () {
+                    const tests = yield* Effect.forEach(files, (file) =>
+                        git('input', source, 'read-frozen-test', ['cat-file', 'blob', file.blob]).pipe(
+                            Effect.map((output) => ({ path: file.path, source: output.toString('utf8') })),
+                        ),
+                    )
+                    const evidence: DisputeEvidence[] = []
+
+                    for (const dispute of valid) {
+                        const item = plan.items.find((candidate) => candidate.id === dispute.id)
+
+                        if (item !== undefined) {
+                            evidence.push({
+                                dispute,
+                                item,
+                                tests: tests.filter((test) => test.source.includes(dispute.id)),
+                                failure: previous.find((verdict) => verdict.id === dispute.id)?.message ?? '',
+                            })
+                        }
+                    }
+
+                    const turnDirectory = yield* scratchDirectory
+                    const turnSource = yield* seedSource(turnDirectory, repository, input.head)
+                    const attemptInput = { ...input, base: input.head }
+                    const judging = yield* openSession(attemptInput, turnSource, Option.none(), Option.none())
+                    const capture = yield* captureCandidate(
+                        attemptInput,
+                        judging,
+                        rulingPrompt(evidence),
+                        turnDirectory,
+                    )
+
+                    if (capture._tag === 'quota' || capture._tag === 'agent-error') {
+                        return { _tag: 'ended', outcome: capture } as const
+                    }
+
+                    if (capture._tag === 'no-changes') {
+                        return { _tag: 'ruled', rulings: readRulings('', valid) } as const
+                    }
+
+                    const { commit } = capture.bundle
+                    const isFetched = yield* fetchCandidate(turnSource, input.head, capture.bundle.hostPath, commit)
+                    const text =
+                        isFetched && (yield* hasPath(turnSource, commit, RULINGS, false))
+                            ? (yield* git('input', turnSource, 'read-rulings', [
+                                  'cat-file',
+                                  'blob',
+                                  `${commit}:${RULINGS}`,
+                              ])).toString('utf8')
+                            : ''
+
+                    return { _tag: 'ruled', rulings: readRulings(text, valid) } as const
+                }),
+            )
 
         if (Option.isSome(frozen)) {
             const stored = frozen.value.progress
@@ -309,23 +381,70 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             }
 
             yield* git('scratch', source, 'seed-frozen-tests', fetchArgs(repository, published.commit))
-            const tree = yield* overlayTree(directory, source, input.head, files)
-            const headRun = yield* runTests(input, 'head', directory, source, tree, files)
-            record('head', headRun.junit)
+            const previousItems = stored.rounds.at(-1)?.items ?? []
+            const argued =
+                input.disputes === undefined
+                    ? { valid: [], rejected: [] }
+                    : checkDisputes(input.disputes, plan.items, previousItems)
+            disputes = argued.rejected
 
-            return yield* conclude(
-                baseResults,
-                headRun.results,
-                judge(plan, baseResults, headRun.results, declared),
-                Option.some(published),
+            if (argued.valid.length > 0) {
+                const ruled = yield* ruleDisputes(argued.valid, files, previousItems)
+
+                if (ruled._tag === 'ended') {
+                    return yield* finish(ended(ruled.outcome))
+                }
+
+                disputes = [...ruled.rulings, ...argued.rejected]
+
+                if (ruled.rulings.some((ruling) => ruling.ruling === 'spec-ambiguous')) {
+                    return yield* finish(ended({ _tag: 'plan-disputed', disputes }))
+                }
+
+                rewrite = ruled.rulings.filter((ruling) => ruling.ruling === 'test-wrong')
+            }
+
+            const tree = yield* overlayTree(directory, source, input.head, files)
+
+            if (rewrite.length === 0) {
+                const headRun = yield* runTests(input, 'head', directory, source, tree, files)
+                record('head', headRun.junit)
+
+                return yield* conclude(
+                    baseResults,
+                    headRun.results,
+                    judge(plan, baseResults, headRun.results, declared),
+                    Option.some(published),
+                )
+            }
+
+            const start = yield* makeCommit(
+                'check',
+                { ...input, base: input.head },
+                source,
+                tree,
+                'loopfab frozen acceptance tests',
             )
+            yield* git('scratch', source, 'select-frozen-tests', ['update-ref', 'refs/heads/checkpoint', start])
+            yield* git('state', repository, 'keep-frozen-tests', fetchArgs(source, start))
+            progress = {
+                ...progress,
+                repairs: 0,
+                checkpoint: Option.some(start),
+                session: Option.none(),
+                pending: rewritePrompt(
+                    writePrompt(plan.items, input.acceptance.paths, input.acceptance.command),
+                    plan.items,
+                    rewrite,
+                ),
+            }
         }
 
         progress = {
             ...progress,
             planDigest: plan.digest,
             plan: plan.items,
-            ...Option.match(resumable, {
+            ...Option.match(rewrite.length > 0 ? Option.none() : resumable, {
                 onNone: () => ({}),
                 onSome: (stored) =>
                     stored.progress.planDigest === plan.digest

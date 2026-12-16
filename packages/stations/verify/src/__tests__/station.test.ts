@@ -9,6 +9,7 @@ import { Effect } from 'effect'
 import type { TestContext } from 'vitest'
 
 import { DECLARATION } from '../declaration.ts'
+import { RULINGS } from '../dispute.ts'
 import { runVerify } from '../index.ts'
 
 import {
@@ -292,6 +293,146 @@ describe('verify record', () => {
             expect(rerun).toMatchObject({ _tag: 'passed', head, tests: first._tag === 'passed' ? first.tests : {} })
             expect(turns).toBe(1)
             expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const QUOTE = 'THEN it prints hello Ada'
+const disputeOf = (id: string, quote = QUOTE) =>
+    `- [${id}] "${quote}" the test reads stderr, the scenario says prints\n`
+
+const disputeFixture = (context: TestContext, rulings?: (head: string) => Candidate) => {
+    const fixture = repositoryFixture(context)
+    const first = writeTests(fixture)
+    const prompts: string[] = []
+    let current: Candidate | undefined = first
+    let isPassing = false
+    let head = fixture.head
+    const vm = sandboxFixture({
+        candidates: () => current,
+        tests: (label) =>
+            label === 'base' || !isPassing
+                ? { exitCode: 1, junit: junitOf({ name: named, failure: 'printed nothing' }) }
+                : { exitCode: 0, junit: junitOf({ name: named }) },
+    })
+    const input = {
+        ...fixture.input,
+        bindAgent: () =>
+            makeAgentFake((prompt) =>
+                Effect.sync(() => {
+                    prompts.push(prompt)
+
+                    if (prompts.length === 2) {
+                        current = rulings?.(head)
+                    } else if (prompts.length === 3) {
+                        isPassing = true
+                        current = fixture.candidate(head, { [TEST_FILE]: 'rewritten\n' })
+                    }
+                }),
+            ),
+    }
+
+    const moveHead = () => {
+        head = fixture.apply({ 'src/app.js': 'newer\n' })
+
+        return head
+    }
+
+    return { fixture, vm, input, prompts, moveHead }
+}
+
+const ruling = (fixture: ReturnType<typeof repositoryFixture>, text: string) => (head: string) =>
+    fixture.candidate(head, { [RULINGS]: text })
+
+describe('verify disputes', () => {
+    it.effect('ends plan-disputed without running tests when the ruling finds the scenario ambiguous', (context) =>
+        Effect.gen(function* () {
+            const setup = disputeFixture(context, (head) =>
+                ruling(setup.fixture, `- [${TOKEN}] spec-ambiguous: prints to which stream?\n`)(head),
+            )
+            const { vm, input, prompts, moveHead } = setup
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+            const head = moveHead()
+            const outcome = yield* runVerify({ ...input, head, disputes: disputeOf(TOKEN) }).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'plan-disputed',
+                disputes: [{ id: TOKEN, ruling: 'spec-ambiguous', reason: 'prints to which stream?' }],
+            })
+            expect(prompts).toHaveLength(2)
+            expect(prompts[1]).toContain(QUOTE)
+            expect(prompts[1]).toContain('printed nothing')
+            expect(prompts[1]).toContain(RULINGS)
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('reruns the frozen tests and records the ruling when the code is wrong', (context) =>
+        Effect.gen(function* () {
+            const { vm, input, prompts, moveHead } = disputeFixture(context)
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+            const head = moveHead()
+            const outcome = yield* runVerify({ ...input, head, disputes: disputeOf(TOKEN) }).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'failed',
+                items: [{ id: TOKEN, verdict: 'fail' }],
+                disputes: [{ id: TOKEN, ruling: 'code-wrong', reason: 'no ruling was given' }],
+            })
+            expect(prompts).toHaveLength(2)
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('rewrites a test ruled wrong and checks it on base and head again', (context) =>
+        Effect.gen(function* () {
+            const setup = disputeFixture(context, (head) =>
+                ruling(setup.fixture, `- [${TOKEN}] test-wrong: it reads stderr\n`)(head),
+            )
+            const { fixture, vm, input, prompts, moveHead } = setup
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+            const head = moveHead()
+            const outcome = yield* runVerify({ ...input, head, disputes: disputeOf(TOKEN) }).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'passed',
+                items: [{ id: TOKEN, verdict: 'pass' }],
+                disputes: [{ id: TOKEN, ruling: 'test-wrong', reason: 'it reads stderr' }],
+            })
+            expect(prompts).toHaveLength(3)
+            expect(prompts[2]).toContain('it reads stderr')
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'base', 'head'])
+            expect(fixture.git('show', `loopfab/verify/fixture:${TEST_FILE}`)).toBe('rewritten')
+            expect(fixture.git('rev-parse', 'loopfab/verify/fixture^')).toBe(head)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('rejects a dispute whose quote is not in the scenario without starting a turn', (context) =>
+        Effect.gen(function* () {
+            const { vm, input, prompts, moveHead } = disputeFixture(context)
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+            const head = moveHead()
+            const outcome = yield* runVerify({ ...input, head, disputes: disputeOf(TOKEN, 'THEN it sings') }).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'failed',
+                disputes: [
+                    { id: TOKEN, ruling: 'rejected', reason: 'the quote "THEN it sings" is not in the scenario' },
+                ],
+            })
+            expect(prompts).toHaveLength(1)
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 })

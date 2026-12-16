@@ -14,6 +14,7 @@ import type { TestContext } from 'vitest'
 
 import { loadRun, runBuild } from '../index.ts'
 import type { BuildInput, RecordedRun } from '../index.ts'
+import { DISPUTES, MAX_DISPUTES_BYTES } from '../intake.ts'
 
 import { FETCH_COMMAND, fixture, sandboxFixture, withDependencies } from './fixture.ts'
 import type { GitFixture } from './fixture.ts'
@@ -622,6 +623,52 @@ describe('changed dependency files', () => {
             const outcome = yield* runBuild(protecting(repository.input, [], key)).pipe(Effect.provide(vm.layer))
 
             expect(outcome).toMatchObject({ _tag: 'published', dependencyFiles: [] })
+        }),
+    )
+})
+
+describe('build disputes', () => {
+    const DISPUTES_TEXT = '- [sc:aaaaaaaa] "returns Hello" the test expects a comma\n'
+
+    it.effect('takes the disputes file out of the published tree and records its text', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'code.ts': 'base\n' })
+            writeFileSync(join(repository.repository, 'code.ts'), 'export {}\n')
+            mkdirSync(join(repository.repository, '.loopfab-build'))
+            writeFileSync(join(repository.repository, DISPUTES), DISPUTES_TEXT)
+            repository.git('add', '.')
+            repository.git('commit', '-m', 'dispute')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.sandbox))
+
+            expect(outcome).toMatchObject({ _tag: 'published', disputes: DISPUTES_TEXT })
+            const branch = outcome._tag === 'published' ? outcome.branch : ''
+            expect(repository.git('ls-tree', '-r', '--name-only', branch).split('\n')).not.toContain(DISPUTES)
+            const recorded = Option.getOrThrow(yield* loadRun('fixture'))
+            expect(Option.getOrThrow(recorded.outcome)).toMatchObject({ disputes: DISPUTES_TEXT })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('ends no-changes when only the disputes file is added', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'code.ts': 'base\n' })
+            writeCommit(repository, DISPUTES, DISPUTES_TEXT)
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('no-changes')
+        }),
+    )
+
+    it.effect('refuses an oversized disputes file', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { 'code.ts': 'base\n' })
+            writeCommit(repository, 'code.ts', 'export {}\n')
+            writeCommit(repository, DISPUTES, 'x'.repeat(MAX_DISPUTES_BYTES + 1))
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(repository.input).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('invalid-candidate')
         }),
     )
 })

@@ -24,6 +24,7 @@ export interface BuildCandidate {
     readonly ref: string
     readonly changedTests: readonly string[]
     readonly dependencyFiles: readonly string[]
+    readonly disputes?: string
 }
 
 export interface FixedDirectory {
@@ -43,6 +44,7 @@ type BuildDisposition =
           readonly commit: string
           readonly check: CheckResult
           readonly dependencyFiles: readonly string[]
+          readonly disputes?: string
       }
 
 export type BuildOutcome = BuildDisposition & {

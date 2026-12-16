@@ -1149,6 +1149,66 @@ describe('review steps', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
+    it.effect('passes the disputes of the latest build to verify', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const disputes = '- [sc:0badf00d] "it greets by name" the test reads stderr\n'
+            const fake = stations(
+                specPublished(1),
+                (call) => (call === 1 ? buildPublished : { ...buildPublished, commit: FIX_COMMIT, disputes }),
+                {
+                    verify: (call) => (call === 1 ? verifyFailed : verifyPassed),
+                },
+            )
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.verifyInputs[0]?.disputes).toBeUndefined()
+            expect(fake.verifyInputs[1]?.disputes).toBe(disputes)
+            expect(fake.buildInputs[1]?.workItem.body ?? '').toContain('.loopfab-build/disputes.md')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('clarifies the spec when verify finds a disputed scenario ambiguous', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = workflowFixture(context)
+            const disputed = {
+                _tag: 'plan-disputed',
+                disputes: [
+                    {
+                        id: 'sc:0badf00d',
+                        ruling: 'spec-ambiguous',
+                        reason: 'the scenario does not say where the greeting goes',
+                        quote: 'it greets by name',
+                        claim: 'the test reads stderr',
+                    },
+                ],
+            }
+            const fake = stations((call) => specPublished(call), buildThenFix, {
+                verify: (call) => (call === 1 ? disputed : verifyPassed),
+            })
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            const feedback = Option.getOrThrow(fake.specInputs[1]!.feedback)
+            expect(feedback).toContain('Builder quoted: "it greets by name"')
+            expect(feedback).toContain('Reviewer: the scenario does not say where the greeting goes')
+            expect(fake.buildInputs[1]?.base).toBe(SPEC_COMMIT(2))
+            expect(record().steps.map((step: StepRecord) => step.step)).toEqual([
+                'spec',
+                'build',
+                'verify',
+                'clarify',
+                'build',
+                'verify',
+                'review',
+                'archive',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('ends stalled when a repair leaves as many failing scenarios', (context) =>
         Effect.gen(function* () {
             const { request, repository, record } = workflowFixture(context)

@@ -3,6 +3,7 @@ import type { AgentErrorReason } from '@loopfab/contracts'
 import type { DependencyInput } from '@loopfab/dependencies'
 import type { Option } from 'effect'
 
+import type { DisputeRecord } from './dispute.ts'
 import type { ItemVerdict, Regression, VerifyVerdict } from './verdict.ts'
 
 export interface AcceptanceSettings {
@@ -17,6 +18,7 @@ export interface VerifyInput extends AttemptInput {
     readonly head: string
     readonly checkImage: string
     readonly acceptance: AcceptanceSettings
+    readonly disputes?: string
     readonly maxRepairs: number
     readonly dependencies: Option.Option<DependencyInput>
 }
@@ -37,11 +39,13 @@ type VerifyDisposition =
     | { readonly _tag: 'plan-failed'; readonly detail: string }
     | { readonly _tag: 'agent-error'; readonly reason: AgentErrorReason; readonly exitCode?: number }
     | { readonly _tag: 'invalid-candidate'; readonly path?: string }
+    | { readonly _tag: 'plan-disputed'; readonly disputes: readonly DisputeRecord[] }
     | {
           readonly _tag: VerifyVerdict
           readonly items: readonly ItemVerdict[]
           readonly orphans: readonly string[]
           readonly regressions?: readonly Regression[]
+          readonly disputes?: readonly DisputeRecord[]
           readonly tests?: PublishedTests
           readonly detail?: string
       }

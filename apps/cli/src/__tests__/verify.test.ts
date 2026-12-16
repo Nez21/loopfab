@@ -13,6 +13,7 @@ import { runIssue } from '../run.ts'
 import type { Build } from '../run.ts'
 import { showStatus } from '../status.ts'
 import {
+    clarifyFeedback,
     describeVerify,
     verifyExitCode,
     verifyFeedback,
@@ -315,15 +316,76 @@ describe('verify in a workflow', () => {
             [
                 `The acceptance tests of the build at ${'h'.repeat(40)} failed these scenarios:`,
                 '',
-                '- greet / Greet by name / Named greeting',
+                '- greet / Greet by name / Named greeting (sc:aaaaaaaa)',
                 '    WHEN a name is given THEN it greets by name',
                 '  Observed:',
                 '    expected "Hello, Ada"',
                 '    received "Hello"',
+                '',
+                `If a failed scenario's test checks something the scenario does not say, you may dispute it: add a line \`- [sc:0123abcd] "<words quoted from the scenario>" <reason>\` to \`.loopfab-build/disputes.md\`. Dispute only when the scenario text supports you; fix the code otherwise.`,
             ].join('\n'),
         )
         expect(feedback).not.toContain('Anonymous greeting')
-        expect(feedback).not.toContain('sc:')
+        expect(feedback).not.toContain('test(')
+    })
+
+    it('lists the rulings on earlier disputes in the feedback, prints them and counts them', () => {
+        const disputed: VerifyOutcome = {
+            ...FAILED,
+            disputes: [
+                { id: 'sc:aaaaaaaa', ruling: 'code-wrong', reason: 'the test matches the scenario' },
+                { id: 'line 2', ruling: 'rejected', reason: 'the line is not a dispute' },
+            ],
+        }
+
+        expect(verifyFeedback(disputed, PLAN)).toContain(
+            [
+                'Rulings on the disputes of the previous build:',
+                '',
+                '- sc:aaaaaaaa: code-wrong',
+                '    the test matches the scenario',
+                '',
+                '- line 2: rejected',
+                '    the line is not a dispute',
+            ].join('\n'),
+        )
+        expect(verifyResultLines(disputed, PLAN)).toContain('[dispute] sc:aaaaaaaa code-wrong')
+        expect(describeVerify(disputed)).toBe('failed, 1 of 2 scenario(s) passed, 2 disputed')
+    })
+
+    it('asks the spec to clarify an ambiguous scenario with both sides of the dispute', () => {
+        const outcome: VerifyOutcome = {
+            _tag: 'plan-disputed',
+            id: 'fix-widget',
+            base: 'b',
+            head: 'h',
+            disputes: [
+                {
+                    id: 'sc:aaaaaaaa',
+                    ruling: 'spec-ambiguous',
+                    reason: 'the scenario does not say where the greeting goes',
+                    quote: 'it greets by name',
+                    claim: 'the test reads stderr',
+                },
+            ],
+        }
+
+        expect(clarifyFeedback(outcome.disputes, PLAN)).toBe(
+            [
+                'The builder disputed these scenarios and a reviewer found them ambiguous. Make each one say exactly what is expected:',
+                '',
+                '- greet / Greet by name / Named greeting (sc:aaaaaaaa)',
+                '    WHEN a name is given THEN it greets by name',
+                '  Builder quoted: "it greets by name"',
+                "  Builder's reason: the test reads stderr",
+                '  Reviewer: the scenario does not say where the greeting goes',
+            ].join('\n'),
+        )
+        expect(verifyResultLines(outcome, PLAN)).toEqual([
+            '[dispute] sc:aaaaaaaa spec-ambiguous',
+            '    the scenario does not say where the greeting goes',
+        ])
+        expect(verifyExitCode(outcome)).toBe(4)
     })
 
     it('marks a scenario that passed before the change as a regression', () => {
@@ -333,7 +395,7 @@ describe('verify in a workflow', () => {
         }
 
         expect(verifyFeedback(regression, PLAN)).toContain(
-            '- greet / Greet by name / Anonymous greeting (passed before the change)',
+            '- greet / Greet by name / Anonymous greeting (sc:bbbbbbbb) (passed before the change)',
         )
     })
 

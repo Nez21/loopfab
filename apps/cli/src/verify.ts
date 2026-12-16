@@ -1,10 +1,18 @@
+import { DISPUTES } from '@loopfab/build'
 import type { StageFailure } from '@loopfab/build'
 import type { RunState, Spec } from '@loopfab/contracts'
 import type { Sandbox } from '@loopfab/sandbox'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { loadVerify } from '@loopfab/verify'
-import type { AcceptanceItem, ItemVerdict, RecordedVerify, VerifyInput, VerifyOutcome } from '@loopfab/verify'
+import type {
+    AcceptanceItem,
+    DisputeRecord,
+    ItemVerdict,
+    RecordedVerify,
+    VerifyInput,
+    VerifyOutcome,
+} from '@loopfab/verify'
 import { Cause, Clock, Effect, Option } from 'effect'
 
 import { agentAccess } from './agent.ts'
@@ -107,6 +115,10 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
             return outcome.path === undefined ? [] : [`path: ${protect(outcome.path)}`]
         }
 
+        case 'plan-disputed': {
+            return disputeLines(outcome.disputes, protect)
+        }
+
         default: {
             return [
                 ...itemLines(plan, outcome.items, protect),
@@ -115,6 +127,7 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
                     `[regression] ${protect(regression.id)}`,
                     ...(regression.message === undefined ? [] : indented(protect(regression.message))),
                 ]),
+                ...disputeLines(outcome.disputes ?? [], protect),
                 ...(outcome.tests === undefined
                     ? []
                     : [`tests: ${protect(outcome.tests.branch)} ${protect(outcome.tests.commit)}`]),
@@ -124,6 +137,12 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
     }
 }
 
+const disputeLines = (disputes: readonly DisputeRecord[], protect: Protect) =>
+    disputes.flatMap((dispute) => [
+        `[dispute] ${protect(dispute.id)} ${dispute.ruling}`,
+        ...indented(protect(dispute.reason)),
+    ])
+
 export const verifyResultLines = (
     outcome: VerifyOutcome,
     plan: readonly AcceptanceItem[],
@@ -132,11 +151,9 @@ export const verifyResultLines = (
 
 const failedScenarioLines = (plan: readonly AcceptanceItem[], item: ItemVerdict) => {
     const scenario = plan.find((candidate) => candidate.id === item.id)
-    const name =
-        scenario === undefined ? item.id : `${scenario.capability} / ${scenario.requirement} / ${scenario.scenario}`
 
     return [
-        `- ${name}${item.reason === 'regression' ? ' (passed before the change)' : ''}`,
+        `- ${scenarioName(plan, item.id)}${item.reason === 'regression' ? ' (passed before the change)' : ''}`,
         ...(scenario === undefined ? [] : indented(scenario.text)),
         ...(item.message === undefined ? [] : ['  Observed:', ...indented(item.message)]),
         '',
@@ -155,6 +172,37 @@ export const verifyFeedback = (outcome: VerifyOutcome, plan: readonly Acceptance
             ...(regression.message === undefined ? [] : ['  Observed:', ...indented(regression.message)]),
             '',
         ]),
+        ...rulingLines('disputes' in outcome ? (outcome.disputes ?? []) : []),
+        `If a failed scenario's test checks something the scenario does not say, you may dispute it: add a line \`- [sc:0123abcd] "<words quoted from the scenario>" <reason>\` to \`${DISPUTES}\`. Dispute only when the scenario text supports you; fix the code otherwise.`,
+    ]
+        .join('\n')
+        .trimEnd()
+
+const rulingLines = (disputes: readonly DisputeRecord[]) =>
+    disputes.length === 0
+        ? []
+        : [
+              'Rulings on the disputes of the previous build:',
+              '',
+              ...disputes.flatMap((dispute) => [`- ${dispute.id}: ${dispute.ruling}`, ...indented(dispute.reason), '']),
+          ]
+
+export const clarifyFeedback = (disputes: readonly DisputeRecord[], plan: readonly AcceptanceItem[]) =>
+    [
+        'The builder disputed these scenarios and a reviewer found them ambiguous. Make each one say exactly what is expected:',
+        '',
+        ...disputes.flatMap((dispute) =>
+            dispute.ruling === 'spec-ambiguous'
+                ? [
+                      `- ${scenarioName(plan, dispute.id)}`,
+                      ...indented(plan.find((candidate) => candidate.id === dispute.id)?.text ?? ''),
+                      ...(dispute.quote === undefined ? [] : [`  Builder quoted: "${dispute.quote}"`]),
+                      ...(dispute.claim === undefined ? [] : [`  Builder's reason: ${dispute.claim}`]),
+                      `  Reviewer: ${dispute.reason}`,
+                      '',
+                  ]
+                : [],
+        ),
     ]
         .join('\n')
         .trimEnd()
@@ -168,11 +216,13 @@ export const describeVerify = (outcome: VerifyOutcome) => {
     const summary = `${outcome._tag}, ${outcome.items.filter((item) => item.verdict === 'pass').length} of ${outcome.items.length} scenario(s) passed`
 
     const regressions = 'regressions' in outcome ? (outcome.regressions?.length ?? 0) : 0
+    const disputed = outcome.disputes?.length ?? 0
 
     return [
         summary,
         ...(notTestable > 0 ? [`${notTestable} not testable`] : []),
         ...(regressions > 0 ? [`${regressions} regression(s)`] : []),
+        ...(disputed > 0 ? [`${disputed} disputed`] : []),
     ].join(', ')
 }
 

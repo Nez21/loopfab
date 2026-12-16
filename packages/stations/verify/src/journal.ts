@@ -3,6 +3,7 @@ import { AgentErrorReason } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
+import { DISPUTE_RULINGS } from './dispute.ts'
 import { CASE_STATES } from './junit.ts'
 import type { VerifyOutcome } from './model.ts'
 import type { AcceptanceItem } from './plan.ts'
@@ -32,6 +33,14 @@ const ItemVerdict = Schema.Struct({
 
 const Regression = Schema.Struct({ id: Schema.String, message: Schema.optionalKey(Schema.String) })
 
+const Dispute = Schema.Struct({
+    id: Schema.String,
+    ruling: Schema.Literals(DISPUTE_RULINGS),
+    reason: Schema.String,
+    quote: Schema.optionalKey(Schema.String),
+    claim: Schema.optionalKey(Schema.String),
+})
+
 const StoredResults = Schema.Union([
     Schema.Struct({ _tag: Schema.Literal('blocked'), detail: Schema.String }),
     Schema.Struct({
@@ -54,6 +63,7 @@ const Round = Schema.Struct({
     items: Schema.Array(ItemVerdict),
     orphans: Schema.Array(Schema.String),
     regressions: Schema.optionalKey(Schema.Array(Regression)),
+    disputes: Schema.optionalKey(Schema.Array(Dispute)),
     detail: Schema.optionalKey(Schema.String),
 })
 
@@ -66,11 +76,13 @@ const Ended = Schema.Union([
         exitCode: Schema.optionalKey(Schema.Int),
     }),
     Schema.Struct({ _tag: Schema.Literal('invalid-candidate'), path: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({ _tag: Schema.Literal('plan-disputed'), disputes: Schema.Array(Dispute) }),
     Schema.Struct({
         _tag: Schema.Literals(VERIFY_OUTCOMES),
         items: Schema.Array(ItemVerdict),
         orphans: Schema.Array(Schema.String),
         regressions: Schema.optionalKey(Schema.Array(Regression)),
+        disputes: Schema.optionalKey(Schema.Array(Dispute)),
         tests: Schema.optionalKey(Published),
         detail: Schema.optionalKey(Schema.String),
     }),

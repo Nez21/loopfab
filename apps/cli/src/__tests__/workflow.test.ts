@@ -193,7 +193,19 @@ describe('workflow config', () => {
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'verify' })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['verify']).toEqual({
             stage: 'verify',
-            on: { passed: 'review', skipped: 'review', inconclusive: 'review', failed: 'repair' },
+            on: {
+                passed: 'review',
+                skipped: 'review',
+                inconclusive: 'review',
+                failed: 'repair',
+                'plan-disputed': 'clarify',
+            },
+        })
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['clarify']).toEqual({
+            stage: 'spec',
+            feedback: true,
+            maxRuns: 1,
+            on: { published: 'build' },
         })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['repair']).toEqual({
             stage: 'build',

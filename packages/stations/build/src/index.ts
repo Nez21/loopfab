@@ -30,6 +30,7 @@ import { protectedNote, repairPrompt } from './repair.ts'
 export { issueDigest, StageFailure } from '@loopfab/attempt'
 export type { CheckResult } from '@loopfab/attempt'
 export { loadRun } from './journal.ts'
+export { DISPUTES } from './intake.ts'
 export type { RecordedRun } from './journal.ts'
 export type { BuildCandidate, BuildInput, BuildOutcome, FixedDirectory, PathRules } from './model.ts'
 
@@ -157,7 +158,12 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                     ...progress,
                     candidates: [
                         ...progress.candidates.slice(0, -1),
-                        { ...kept, changedTests: candidate.changedTests, dependencyFiles: candidate.dependencyFiles },
+                        {
+                            ...kept,
+                            changedTests: candidate.changedTests,
+                            dependencyFiles: candidate.dependencyFiles,
+                            ...(candidate.disputes !== undefined && { disputes: candidate.disputes }),
+                        },
                     ],
                 }
 
@@ -194,7 +200,12 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                         input.revision ? Option.some(input.base) : Option.none(),
                     )
 
-                    return { ...published, check, dependencyFiles: candidate.dependencyFiles }
+                    return {
+                        ...published,
+                        check,
+                        dependencyFiles: candidate.dependencyFiles,
+                        ...(candidate.disputes !== undefined && { disputes: candidate.disputes }),
+                    }
                 }
 
                 if (progress.checks.length > input.maxRepairs) {
