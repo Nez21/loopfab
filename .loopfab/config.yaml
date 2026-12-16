@@ -35,3 +35,13 @@ dependencies:
     memoryMib: 4096
   changes: approve
   agentNetwork: true
+
+verify:
+  acceptance:
+    command: pnpm install --offline --frozen-lockfile --trust-lockfile && apps/cli/node_modules/.bin/vitest run --reporter=junit --outputFile="$LOOPFAB_JUNIT" $LOOPFAB_TEST_FILES
+    paths:
+      - "apps/*/src/__tests__/acceptance/**"
+      - "packages/**/src/__tests__/acceptance/**"
+    timeoutSeconds: 600
+    cpus: 4
+    memoryMib: 8192
