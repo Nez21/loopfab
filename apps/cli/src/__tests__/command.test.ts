@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { NodeServices } from '@effect/platform-node'
 import { describe, expect, it } from '@effect/vitest'
+import type { BuildInput } from '@loopfab/build'
 import { Quota } from '@loopfab/contracts'
 import { makeAgentFake } from '@loopfab/contracts/testing'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
@@ -17,7 +18,16 @@ import { makeCli } from '../command.ts'
 import { IMAGE, repositoryFixture, write } from './fixture.ts'
 
 const MAIN = join(import.meta.dirname, '..', 'main.ts')
-const { FORCE_COLOR: _forceColor, ...childEnv } = process.env
+const {
+    FORCE_COLOR: _forceColor,
+    OPENAI_API_KEY: _key,
+    OPENAI_BASE_URL: _baseUrl,
+    LOOPFAB_MODEL: _model,
+    LOOPFAB_AGENT_IMAGE: _image,
+    LOOPFAB_DNS: _dns,
+    LOOPFAB_DNS_ALLOW_PRIVATE: _dnsAllowPrivate,
+    ...childEnv
+} = process.env
 
 describe('loopfab status', () => {
     it('prints each line once without extra arguments', (context) => {
@@ -48,8 +58,11 @@ describe('invalid arguments', () => {
 describe('loopfab review', () => {
     it('refuses to review without an API key before any VM starts', (context) => {
         const { repository } = repositoryFixture(context)
-        const { OPENAI_API_KEY: _key, ...env } = childEnv
-        const result = spawnSync('node', [MAIN, 'review', 'fix-widget'], { cwd: repository, encoding: 'utf8', env })
+        const result = spawnSync('node', [MAIN, 'review', 'fix-widget'], {
+            cwd: repository,
+            encoding: 'utf8',
+            env: childEnv,
+        })
 
         expect(result.status).toBe(2)
         expect(result.stderr).toBe('refused: set OPENAI_API_KEY to the API key\n')
@@ -224,6 +237,108 @@ describe('loopfab spec', () => {
                     'answer: write the answers to a file and run `' + command + " '--review' '--answers' '<file>'`",
                 ]),
             )
+        }),
+    )
+})
+
+const NO_STATION = {
+    spec: () => Effect.die('not a spec'),
+    archive: () => Effect.die('not an archive'),
+    verify: () => Effect.die('not a verify'),
+    review: () => Effect.die('not a review'),
+    ask: Option.none(),
+}
+
+const SILENT: Console.Console = Object.assign(Object.create(console), {
+    log: () => {},
+    error: () => {},
+})
+
+const buildWith = (variables: Record<string, string>, flags: readonly string[]) =>
+    Effect.gen(function* () {
+        const inputs: BuildInput[] = []
+        const argv = [
+            'build',
+            'issues/fix-widget.md',
+            '--model',
+            'fixture',
+            '--agent-image',
+            IMAGE,
+            '--check',
+            'true',
+            ...flags,
+        ]
+        const errors: string[] = []
+        const cli = Command.runWith(
+            makeCli(
+                {
+                    ...NO_STATION,
+                    build: (input) => {
+                        inputs.push(input)
+
+                        return Effect.die('stop after capture')
+                    },
+                },
+                (_channel, text) =>
+                    Effect.sync(() => {
+                        errors.push(text)
+                    }),
+                argv,
+            ),
+            { version: '0.0.0', renderErrors: false },
+        )
+        const services = Layer.mergeAll(
+            NodeServices.layer,
+            makeSandboxFake({ scripts: [] }).layer,
+            ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: 'fixture', ...variables })),
+        )
+        const exit = yield* cli(argv).pipe(
+            Effect.provide(services),
+            Effect.provideService(Console.Console, SILENT),
+            Effect.exit,
+        )
+
+        return { exit, input: inputs[0], errors }
+    })
+
+describe('guest DNS from the environment', () => {
+    it.effect('uses LOOPFAB_DNS and LOOPFAB_DNS_ALLOW_PRIVATE when the flags are absent', (context) =>
+        Effect.gen(function* () {
+            const { repository } = repositoryFixture(context)
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+            context.onTestFinished(() => cwd.mockRestore())
+
+            const { input } = yield* buildWith(
+                { LOOPFAB_DNS: '100.100.100.100', LOOPFAB_DNS_ALLOW_PRIVATE: 'true' },
+                [],
+            )
+
+            expect(input?.agentVm.dns).toEqual({ nameservers: ['100.100.100.100'], rebindProtection: false })
+        }),
+    )
+
+    it.effect('prefers the flag over LOOPFAB_DNS', (context) =>
+        Effect.gen(function* () {
+            const { repository } = repositoryFixture(context)
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+            context.onTestFinished(() => cwd.mockRestore())
+
+            const { input } = yield* buildWith({ LOOPFAB_DNS: '100.100.100.100' }, ['--dns', '10.0.0.53'])
+
+            expect(input?.agentVm.dns).toEqual({ nameservers: ['10.0.0.53'], rebindProtection: true })
+        }),
+    )
+
+    it.effect('refuses a name in LOOPFAB_DNS before any VM starts', (context) =>
+        Effect.gen(function* () {
+            const { repository } = repositoryFixture(context)
+            const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repository)
+            context.onTestFinished(() => cwd.mockRestore())
+
+            const { input, errors } = yield* buildWith({ LOOPFAB_DNS: 'dns.example' }, [])
+
+            expect(input).toBeUndefined()
+            expect(errors.join('')).toContain('LOOPFAB_DNS) must be an IP address')
         }),
     )
 })

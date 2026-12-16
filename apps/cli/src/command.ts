@@ -86,9 +86,10 @@ const hostFlags = {
         Flag.withDescription('Check image digest reference, defaults to the agent image'),
         Flag.optional,
     ),
-    dns: Flag.String('dns').pipe(Flag.withDescription('Guest DNS resolver IP address'), Flag.optional),
+    dns: fromEnv('dns', 'LOOPFAB_DNS', 'Guest DNS resolver IP address').pipe(Flag.optional),
     dnsAllowPrivate: Flag.Boolean('dns-allow-private').pipe(
-        Flag.withDescription('Accept private addresses from the --dns resolver'),
+        Flag.withDescription('Accept private addresses from the --dns resolver (env LOOPFAB_DNS_ALLOW_PRIVATE)'),
+        Flag.withFallbackConfig(Config.Boolean('LOOPFAB_DNS_ALLOW_PRIVATE')),
         Flag.withDefault(false),
     ),
 }

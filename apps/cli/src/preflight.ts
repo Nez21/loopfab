@@ -164,11 +164,13 @@ export const checkHost = Effect.fnUntraced(function* (request: HostRequest) {
     }
 
     if (Option.isSome(request.dns) && isIP(request.dns.value) === 0) {
-        return yield* refuse('--dns must be an IP address')
+        return yield* refuse('the guest resolver (--dns or LOOPFAB_DNS) must be an IP address')
     }
 
     if (Option.isNone(request.dns) && request.dnsAllowPrivate) {
-        return yield* refuse('--dns-allow-private needs --dns')
+        return yield* refuse(
+            '--dns-allow-private (or LOOPFAB_DNS_ALLOW_PRIVATE) needs a resolver from --dns or LOOPFAB_DNS',
+        )
     }
 
     return { endpoint: endpoint.value, key: request.key.value }

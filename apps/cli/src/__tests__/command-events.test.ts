@@ -18,7 +18,16 @@ import { shellCommand } from '../rerun.ts'
 import { IMAGE, repositoryFixture, temporaryDirectory, write } from './fixture.ts'
 import { pipedBuildFixture } from './piped-build.ts'
 
-const { FORCE_COLOR: _forceColor, ...childEnv } = process.env
+const {
+    FORCE_COLOR: _forceColor,
+    OPENAI_API_KEY: _key,
+    OPENAI_BASE_URL: _baseUrl,
+    LOOPFAB_MODEL: _model,
+    LOOPFAB_AGENT_IMAGE: _image,
+    LOOPFAB_DNS: _dns,
+    LOOPFAB_DNS_ALLOW_PRIVATE: _dnsAllowPrivate,
+    ...childEnv
+} = process.env
 const keyInput = (name: string, input?: string): Terminal.UserInput => ({
     key: { name, ctrl: false, meta: false, shift: false },
     input: Option.fromNullishOr(input),
