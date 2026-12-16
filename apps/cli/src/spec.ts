@@ -8,6 +8,7 @@ import { Effect, Layer, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
+import { commitMessage } from './config.ts'
 import { Refused, RunEnded, withRefusalWorkItem } from './errors.ts'
 import { runStage, reportQuestions } from './lifecycle.ts'
 import { output } from './output.ts'
@@ -31,7 +32,12 @@ export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, 
         }
 
         const settings = yield* specSettings(request, prepared.config)
-        const attempt = yield* attemptInput(request, settings.agent, prepared, `loopfab spec: ${prepared.workItem.id}`)
+        const attempt = yield* attemptInput(
+            request,
+            settings.agent,
+            prepared,
+            commitMessage(prepared.config, 'spec', prepared.workItem.id),
+        )
 
         const result: SpecResult = yield* runStage(
             station({

@@ -260,6 +260,15 @@ verify:
   # Flag --max-repairs. Default 1.
   maxRepairs: 1
 
+# Commit messages for what loopfab commits. Each is one line; `{id}` becomes
+# the work item ID. Defaults: spec `loopfab spec: {id}`, build `loopfab: {id}`,
+# tests `loopfab acceptance tests for {id}`, archive `loopfab archive: {id}`.
+commits:
+  spec: "docs(openspec): propose {id}"
+  build: "feat: {id}"
+  tests: "test: acceptance tests for {id}"
+  archive: "docs(openspec): archive {id}"
+
 # `loopfab run <workflow> <issue.md>`.
 #
 # Two workflows are built in. Writing a workflow with the same name here

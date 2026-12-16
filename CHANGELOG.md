@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `commits:` in `.loopfab/config.yaml` sets the message of each spec, build, acceptance-test and archive commit, with `{id}` for the work item ID, so a repository with Conventional Commits rules gets messages that pass them.
 - `loopfab status <id>` on a workflow run also prints the record of each verify and review step, with a history command that names the step's run namespace.
 - `LOOPFAB_DNS` and `LOOPFAB_DNS_ALLOW_PRIVATE=true` supply `--dns` and `--dns-allow-private` from the environment, so an endpoint behind a private resolver no longer needs both flags on every run.
 - Verify summaries include the count of scenarios declared not testable.

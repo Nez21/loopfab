@@ -9,6 +9,7 @@ import { Cause, Clock, Effect, Option } from 'effect'
 
 import { agentAccess } from './agent.ts'
 import { builtScope } from './built.ts'
+import { commitMessage } from './config.ts'
 import { Refused } from './errors.ts'
 import { runStage } from './lifecycle.ts'
 import type { Protect } from './output.ts'
@@ -44,7 +45,7 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
             base: scope.base,
             head: scope.head,
             identity: { ...author, timestamp },
-            message: `loopfab acceptance tests for ${request.id}`,
+            message: commitMessage(scope.config, 'tests', request.id),
             checkImage: settings.agent.checkImage,
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,

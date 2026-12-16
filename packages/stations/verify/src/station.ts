@@ -425,7 +425,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                         baseResults: baseRun.results,
                     }
                     const published = yield* publishTree(
-                        { ...attemptInput, message: `loopfab acceptance tests for ${input.id}` },
+                        attemptInput,
                         repository,
                         turnSource,
                         headTree,

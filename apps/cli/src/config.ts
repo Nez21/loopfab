@@ -79,6 +79,13 @@ const GuestFolder = Schema.String.check(Schema.isPattern(/^\/(?!.*(?:^|\/)\.\.?(
 const HostPort = Schema.String.check(
     Schema.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*:([1-9]\d{0,4})$/),
 )
+const CommitTemplate = Schema.String.check(Schema.isPattern(/^[^\n]*\{id\}[^\n]*$/))
+const CommitsConfig = Schema.Struct({
+    spec: Schema.optionalKey(CommitTemplate),
+    build: Schema.optionalKey(CommitTemplate),
+    tests: Schema.optionalKey(CommitTemplate),
+    archive: Schema.optionalKey(CommitTemplate),
+})
 const DependenciesConfig = Schema.Struct({
     key: Schema.Array(Text).check(Schema.isMinLength(1)),
     cache: Schema.Array(GuestFolder).check(Schema.isMinLength(1)),
@@ -100,6 +107,7 @@ export const RepositoryConfig = Schema.Struct({
     review: Schema.optionalKey(ReviewConfig),
     verify: Schema.optionalKey(VerifyConfig),
     dependencies: Schema.optionalKey(DependenciesConfig),
+    commits: Schema.optionalKey(CommitsConfig),
     workflows: Schema.optionalKey(Workflows),
 })
 
@@ -163,6 +171,16 @@ export const dependencyChangesOf = (config: RepositoryConfig): DependencyChanges
     config.dependencies?.changes ?? 'approve'
 
 export const hasAgentNetwork = (config: RepositoryConfig): boolean => config.dependencies?.agentNetwork ?? false
+
+const DEFAULT_COMMITS = {
+    spec: 'loopfab spec: {id}',
+    build: 'loopfab: {id}',
+    tests: 'loopfab acceptance tests for {id}',
+    archive: 'loopfab archive: {id}',
+} as const
+
+export const commitMessage = (config: RepositoryConfig, kind: keyof typeof DEFAULT_COMMITS, id: string): string =>
+    (config.commits?.[kind] ?? DEFAULT_COMMITS[kind]).replaceAll('{id}', () => id)
 
 export const protectedOf = (config: RepositoryConfig): readonly string[] => config.build?.protected ?? []
 

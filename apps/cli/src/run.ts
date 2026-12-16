@@ -6,6 +6,7 @@ import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option } from 'effect'
 
 import { attemptInput } from './agent.ts'
+import { commitMessage } from './config.ts'
 import { withRefusalWorkItem } from './errors.ts'
 import { runStage } from './lifecycle.ts'
 import { preflight } from './preflight.ts'
@@ -20,8 +21,8 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
     const prepared = yield* preflight(request, STAGES.build, request.feedback).pipe(Effect.provide(makeOpenSpec()))
     const settings = yield* buildSettings(request, prepared.config).pipe(withRefusalWorkItem(prepared.workItem.id))
     const message = Option.match(prepared.round, {
-        onNone: () => `loopfab: ${prepared.workItem.id}`,
-        onSome: (round) => `loopfab: ${prepared.workItem.id} feedback ${round}`,
+        onNone: () => commitMessage(prepared.config, 'build', prepared.workItem.id),
+        onSome: (round) => `${commitMessage(prepared.config, 'build', prepared.workItem.id)} feedback ${round}`,
     })
     const attempt = yield* attemptInput(request, settings.agent, prepared, message).pipe(
         withRefusalWorkItem(prepared.workItem.id),

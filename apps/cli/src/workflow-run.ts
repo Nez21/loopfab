@@ -16,7 +16,7 @@ import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
-import { dependencyChangesOf, loadConfig, workflowsOf } from './config.ts'
+import { commitMessage, dependencyChangesOf, loadConfig, workflowsOf } from './config.ts'
 import { Refused, RunEnded, withRefusalWorkItem } from './errors.ts'
 import { withFeedback } from './feedback.ts'
 import { reportQuestions, runStage } from './lifecycle.ts'
@@ -326,7 +326,7 @@ const runBuildStep = Effect.fnUntraced(function* (
         request,
         settings.agent,
         { ...prepared, base: Option.getOrElse(base, () => prepared.base), workItem },
-        `loopfab: ${workItem.id}`,
+        commitMessage(prepared.config, 'build', workItem.id),
     )
 
     return yield* stations
@@ -390,7 +390,7 @@ const runVerifyStep = Effect.fnUntraced(function* (
             base: prepared.base,
             head: Option.getOrThrow(latestBuildCommit(steps)),
             identity: { ...prepared.author, timestamp: seconds },
-            message: `loopfab acceptance tests for ${id}`,
+            message: commitMessage(prepared.config, 'tests', id),
             checkImage: settings.agent.checkImage,
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,
@@ -419,7 +419,7 @@ const runArchiveStep = Effect.fnUntraced(function* (
         branch: branchOf('build', prepared.workItem.id),
         image: settings.agent.agentImage,
         timeoutMs: ARCHIVE_TIMEOUT_MS,
-        message: `loopfab archive: ${prepared.workItem.id}`,
+        message: commitMessage(prepared.config, 'archive', prepared.workItem.id),
         identity: { ...prepared.author, timestamp: seconds },
     })
 })
@@ -440,7 +440,7 @@ const runSpecStep = Effect.fnUntraced(function* (
         request,
         settings.agent,
         { ...prepared, base },
-        `loopfab spec: ${prepared.workItem.id}`,
+        commitMessage(prepared.config, 'spec', prepared.workItem.id),
     )
 
     return yield* stations

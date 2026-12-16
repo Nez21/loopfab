@@ -45,3 +45,8 @@ verify:
     timeoutSeconds: 600
     cpus: 4
     memoryMib: 8192
+commits:
+  spec: "docs(openspec): propose {id}"
+  build: "chore(loopfab): build {id}"
+  tests: "test(loopfab): add acceptance tests for {id}"
+  archive: "docs(openspec): archive {id}"

@@ -1155,6 +1155,35 @@ describe('review steps', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
+    it.effect('uses the configured commit message templates', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context)
+            write(
+                fixture.repository,
+                '.loopfab/config.yaml',
+                [
+                    'version: 1',
+                    'commits:',
+                    '  spec: "docs(openspec): propose {id}"',
+                    '  build: "chore(loopfab): build {id}"',
+                    '  tests: "test(loopfab): acceptance tests for {id}"',
+                    '  archive: "docs(openspec): archive {id}"',
+                    '',
+                ].join('\n'),
+            )
+            fixture.git('add', '.loopfab')
+            fixture.git('commit', '-m', 'config')
+            const fake = stations(specPublished(1), buildPublished)
+
+            yield* runAll(fixture.request, fake.stations, none)
+
+            expect(fake.specInputs[0]?.message).toBe('docs(openspec): propose fix-widget')
+            expect(fake.buildInputs[0]?.message).toBe('chore(loopfab): build fix-widget')
+            expect(fake.verifyInputs[0]?.message).toBe('test(loopfab): acceptance tests for fix-widget')
+            expect(fake.archiveInputs[0]?.message).toBe('docs(openspec): archive fix-widget')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('ends budget-exhausted when the repair step reaches its run limit', (context) =>
         Effect.gen(function* () {
             const { request } = workflowFixture(context)

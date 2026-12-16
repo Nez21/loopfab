@@ -11,6 +11,7 @@ import { Effect, Option } from 'effect'
 import {
     CONFIG_PATH,
     EMPTY_CONFIG,
+    commitMessage,
     MAX_CONFIG_BYTES,
     hasAgentNetwork,
     decodeConfig,
@@ -155,6 +156,8 @@ dependencies:
             'dependencies.fetch.cpus',
         ],
         ['version: 1\nbuild:\n  protected: nx.json\n', 'build.protected'],
+        ['version: 1\ncommits:\n  build: "feat(app): add it"\n', 'commits.build'],
+        ['version: 1\ncommits:\n  merge: "{id}"\n', 'commits.merge'],
         ['version: 1\nbuild:\n  check:\n    timeoutSecs: 3\n', 'build.check.timeoutSecs'],
         ['version: 2\n', 'version'],
         ['agent:\n  model: m\n', 'version'],
@@ -228,6 +231,24 @@ describe('loadConfig', () => {
 
 const withChanges = (changes: string) =>
     Effect.runSync(decodeConfig(`${DEPENDENCIES(`  changes: ${changes}\n${FETCH}`)}build:\n  protected: [nx.json]\n`))
+
+describe('commitMessage', () => {
+    it('keeps the default messages without a commits section', () => {
+        expect(commitMessage(EMPTY_CONFIG, 'spec', 'fix-widget')).toBe('loopfab spec: fix-widget')
+        expect(commitMessage(EMPTY_CONFIG, 'build', 'fix-widget')).toBe('loopfab: fix-widget')
+        expect(commitMessage(EMPTY_CONFIG, 'tests', 'fix-widget')).toBe('loopfab acceptance tests for fix-widget')
+        expect(commitMessage(EMPTY_CONFIG, 'archive', 'fix-widget')).toBe('loopfab archive: fix-widget')
+    })
+
+    it.effect('fills the configured template with the work item ID', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig('version: 1\ncommits:\n  build: "chore(loopfab): build {id}"\n')
+
+            expect(commitMessage(config, 'build', 'fix-widget')).toBe('chore(loopfab): build fix-widget')
+            expect(commitMessage(config, 'archive', 'fix-widget')).toBe('loopfab archive: fix-widget')
+        }),
+    )
+})
 
 describe('pathRulesOf', () => {
     it('protects the key globs under deny', () => {
