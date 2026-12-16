@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The archive step of a workflow merges the acceptance tests of a passed verify step into the build branch, as one more commit after the archive commit. A test file that already exists with other content stops the archive as `invalid-candidate`. This repository protects `**/__tests__/acceptance/**` from builds.
 - A Codex turn that cannot reach the model endpoint now fails in about 17 seconds as `agent-error: network`, with a hint about `--dns`/`LOOPFAB_DNS`, instead of waiting out the whole agent timeout.
 - `commits:` in `.loopfab/config.yaml` sets the message of each spec, build, acceptance-test and archive commit, with `{id}` for the work item ID, so a repository with Conventional Commits rules gets messages that pass them.
 - `loopfab status <id>` on a workflow run also prints the record of each verify and review step, with a history command that names the step's run namespace.

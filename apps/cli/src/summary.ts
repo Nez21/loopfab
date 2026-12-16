@@ -208,7 +208,9 @@ const ARCHIVE_OUTPUT_LINES = 20
 const describeArchiveOutcome = (outcome: ArchiveOutcome, protect: Protect): string => {
     switch (outcome._tag) {
         case 'archived': {
-            return `archived ${protect(outcome.branch)} at ${protect(outcome.commit)}`
+            const merged = outcome.tests > 0 ? `; merged ${outcome.tests} acceptance test file(s)` : ''
+
+            return `archived ${protect(outcome.branch)} at ${protect(outcome.commit)}${merged}`
         }
 
         case 'skipped': {

@@ -18,6 +18,7 @@ build:
     - "**/.oxlintrc.json"
     - "**/*.config.*"
     - "**/.npmrc"
+    - "**/__tests__/acceptance/**"
 
 dependencies:
   key:

@@ -41,7 +41,7 @@ const mark = (id: string) =>
 
 type Reply = object | ((call: number) => object | StageFailure | ReviewRefused)
 
-const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT }
+const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT, tests: 0 }
 const reviewClean = { _tag: 'clean' }
 const verifyPassed = { _tag: 'passed', items: [], orphans: [] }
 const verifyFailed = {
@@ -58,6 +58,43 @@ interface FakeOptions {
     readonly archive?: Reply
     readonly review?: Reply
     readonly verify?: Reply
+}
+
+const TEST_FILE = { path: 'tests/acceptance/a.test.js', mode: '100644', blob: 'b'.repeat(40) }
+
+function recordingVerify(
+    verify: WorkflowStations['verify'],
+    extra: Record<string, unknown> = {},
+): WorkflowStations['verify'] {
+    return (input) =>
+        Effect.gen(function* () {
+            const state = yield* RunState
+            const progress = {
+                version: 1,
+                base: input.base,
+                head: input.head,
+                planDigest: 'd',
+                plan: [],
+                repairs: 0,
+                rounds: [],
+                outcome: { _tag: 'passed', items: [], orphans: [] },
+                ...extra,
+            }
+
+            yield* state
+                .save(
+                    input.id,
+                    {
+                        status: 'finished',
+                        checkpoint: Option.none(),
+                        files: new Map([['progress.json', new TextEncoder().encode(JSON.stringify(progress))]]),
+                    },
+                    Option.none(),
+                )
+                .pipe(Effect.orDie)
+
+            return yield* verify(input)
+        })
 }
 
 function stations(
@@ -294,6 +331,7 @@ describe('runWorkflow', () => {
                     image: request.agentImage.pipe(Option.getOrThrow),
                     timeoutMs: 300_000,
                     message: 'loopfab archive: fix-widget',
+                    tests: Option.none(),
                 }),
             ])
         }).pipe(Effect.provide(sandbox)),
@@ -1106,34 +1144,7 @@ describe('review steps', () => {
         Effect.gen(function* () {
             const { request, repository, base } = workflowFixture(context)
             const fake = stations(specPublished(1), buildPublished, { shouldMark: false })
-            const verify: WorkflowStations['verify'] = (input) =>
-                Effect.gen(function* () {
-                    const state = yield* RunState
-                    const progress = {
-                        version: 1,
-                        base: input.base,
-                        head: input.head,
-                        planDigest: 'd',
-                        plan: [],
-                        repairs: 0,
-                        rounds: [],
-                        outcome: { _tag: 'passed', items: [], orphans: [] },
-                    }
-
-                    yield* state
-                        .save(
-                            input.id,
-                            {
-                                status: 'finished',
-                                checkpoint: Option.none(),
-                                files: new Map([['progress.json', new TextEncoder().encode(JSON.stringify(progress))]]),
-                            },
-                            Option.none(),
-                        )
-                        .pipe(Effect.orDie)
-
-                    return yield* fake.stations.verify(input)
-                })
+            const verify = recordingVerify(fake.stations.verify)
 
             yield* runAll(request, { ...fake.stations, verify }, none)
 
@@ -1152,6 +1163,49 @@ describe('review steps', () => {
                 'outcome: passed',
                 'history: git log refs/loopfab/runs/feature-verify/fix-widget',
             ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('passes the tests of a passed verify step to the archive step', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished, { shouldMark: false })
+            const verify = recordingVerify(fake.stations.verify, {
+                published: 't'.repeat(40),
+                tests: { candidate: 'c'.repeat(40), files: [TEST_FILE] },
+            })
+
+            yield* runAll(request, { ...fake.stations, verify }, none)
+
+            expect(fake.archiveInputs.map((input) => input.tests)).toEqual([
+                Option.some({
+                    commit: 't'.repeat(40),
+                    files: [TEST_FILE],
+                    message: 'loopfab acceptance tests for fix-widget',
+                }),
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('passes no tests when the latest verify step did not pass', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished, { shouldMark: false })
+            const verify = recordingVerify(fake.stations.verify, {
+                published: 't'.repeat(40),
+                tests: { candidate: 'c'.repeat(40), files: [TEST_FILE] },
+            })
+            yield* runAll(
+                request,
+                {
+                    ...fake.stations,
+                    verify: (input) =>
+                        verify(input).pipe(Effect.as({ _tag: 'inconclusive', items: [], orphans: [] } as never)),
+                },
+                none,
+            )
+
+            expect(fake.archiveInputs.map((input) => input.tests)).toEqual([Option.none()])
         }).pipe(Effect.provide(sandbox)),
     )
 

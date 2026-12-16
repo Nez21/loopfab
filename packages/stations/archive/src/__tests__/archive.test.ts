@@ -11,7 +11,7 @@ import { makeSpecFake } from '@loopfab/contracts/testing'
 import { CommandTimeout, CreateFailed, Sandbox } from '@loopfab/sandbox'
 import type { Command, ExecResult } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Layer, Stream } from 'effect'
+import { Effect, Layer, Option, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
 import { runArchive } from '../index.ts'
@@ -74,6 +74,7 @@ function repositoryFixture(context: TestContext, files = FIXTURE_FILES) {
         branch: BRANCH,
         image: IMAGE,
         timeoutMs: 1000,
+        tests: Option.none(),
         message: 'loopfab archive: fixture',
         identity: { name: 'Loopfab', email: 'loopfab@example.test', timestamp: 1_800_000_000 },
     }
@@ -149,6 +150,30 @@ function sandboxFixture(
     return { layer: Layer.merge(sandbox, makeSpecFake()), events: fake.events, commands }
 }
 
+const TEST_FILES: Files = { 'tests/acceptance/a.test.js': 'a\n', 'tests/acceptance/b.test.js': 'b\n' }
+
+function testsFixture(fixture: ReturnType<typeof repositoryFixture>, files: Files = TEST_FILES) {
+    const { git, base } = fixture
+    git('checkout', '--quiet', '-b', 'tests', base)
+
+    for (const [path, contents] of Object.entries(files)) {
+        mkdirSync(dirname(join(fixture.repository, path)), { recursive: true })
+        writeFileSync(join(fixture.repository, path), contents ?? '')
+    }
+
+    git('add', '--all')
+    git('commit', '--quiet', '--allow-empty', '-m', 'tests')
+    const commit = git('rev-parse', 'HEAD')
+    git('checkout', '--quiet', 'main')
+    const listed = Object.keys(files).map((path) => {
+        const [mode = '', , blob = ''] = git('ls-tree', commit, '--', path).split(/\s/u, 3)
+
+        return { path, mode, blob }
+    })
+
+    return Option.some({ commit, files: listed, message: 'loopfab tests: fixture' })
+}
+
 describe('archive station', () => {
     it.effect('archives the change and moves the build branch onto the archive commit', (context) =>
         Effect.gen(function* () {
@@ -166,7 +191,7 @@ describe('archive station', () => {
                 { type: 'check.ended', data: { name: 'archive', outcome: 'succeeded', exitCode: 0 } },
             ])
             const head = git('rev-parse', BRANCH)
-            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head })
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 0 })
             expect(git('rev-parse', `${head}^`)).toBe(base)
             expect(git('log', '-1', '--format=%an <%ae>|%s', head)).toBe(
                 'Loopfab <loopfab@example.test>|loopfab archive: fixture',
@@ -334,6 +359,67 @@ describe('archive station', () => {
             )
 
             expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'input', operation })
+        }),
+    )
+})
+
+describe('acceptance tests at archive', () => {
+    it.effect('adds the tests in a commit on top of the archive commit', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = fixture.candidate(ARCHIVED)
+            const tests = testsFixture(fixture)
+            const sandbox = sandboxFixture(fixture.base, candidate)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+            const head = fixture.git('rev-parse', BRANCH)
+
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 2 })
+            expect(fixture.git('log', '-1', '--format=%s', head)).toBe('loopfab tests: fixture')
+            expect(fixture.git('log', '-1', '--format=%s', `${head}^`)).toBe('loopfab archive: fixture')
+            expect(fixture.git('show', `${head}:tests/acceptance/b.test.js`)).toBe('b')
+            expect(fixture.git('show', `${head}:specs/main/spec.md`)).toBe('spec')
+        }),
+    )
+
+    it.effect('adds the tests on the build commit when there is no change folder', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, {})
+            const tests = testsFixture(fixture, { 'tests/acceptance/a.test.js': 'a\n' })
+            const sandbox = sandboxFixture(fixture.base)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+            const head = fixture.git('rev-parse', BRANCH)
+
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 1 })
+            expect(fixture.git('rev-parse', `${head}^`)).toBe(fixture.base)
+            expect(sandbox.events).toEqual([])
+        }),
+    )
+
+    it.effect('skips a test file the build commit already holds', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, { 'tests/acceptance/a.test.js': 'a\n' })
+            const tests = testsFixture(fixture, { 'tests/acceptance/a.test.js': 'a\n' })
+            const sandbox = sandboxFixture(fixture.base)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+
+            expect(outcome).toEqual({ _tag: 'skipped' })
+            expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
+        }),
+    )
+
+    it.effect('refuses a test file the build commit holds with other content', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, {
+                ...FIXTURE_FILES,
+                'tests/acceptance/a.test.js': 'other\n',
+            })
+            const tests = testsFixture(fixture, { 'tests/acceptance/a.test.js': 'a\n' })
+            const sandbox = sandboxFixture(fixture.base)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+
+            expect(outcome).toEqual({ _tag: 'invalid-candidate', path: 'tests/acceptance/a.test.js' })
+            expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
+            expect(sandbox.events).toEqual([])
         }),
     )
 })

@@ -403,6 +403,30 @@ const runVerifyStep = Effect.fnUntraced(function* (
     return { outcome, plan: Option.match(recorded, { onNone: () => [], onSome: (run) => run.progress.plan }) }
 })
 
+const verifiedTests = Effect.fnUntraced(function* (context: WorkflowContext, steps: readonly StepRecord[]) {
+    const { prepared } = context
+    const verify = steps.findLast((step) => step.stage === 'verify')
+
+    if (verify?.outcome !== 'passed' || verify.namespace === undefined) {
+        return Option.none()
+    }
+
+    const recorded = yield* loadVerify(prepared.workItem.id).pipe(
+        Effect.mapError(stateFailure('load-verify')),
+        Effect.provide(makeGitRunState(prepared.repository, verify.namespace)),
+    )
+
+    return Option.flatMap(recorded, ({ progress }) =>
+        progress.published === undefined || progress.tests === undefined
+            ? Option.none()
+            : Option.some({
+                  commit: progress.published,
+                  files: progress.tests.files,
+                  message: commitMessage(prepared.config, 'tests', prepared.workItem.id),
+              }),
+    )
+})
+
 const runArchiveStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
     stations: WorkflowStations,
@@ -415,6 +439,7 @@ const runArchiveStep = Effect.fnUntraced(function* (
     return yield* stations.archive({
         repository: prepared.repository,
         id: prepared.workItem.id,
+        tests: yield* verifiedTests(context, steps),
         base: Option.getOrThrow(latestBuildCommit(steps)),
         branch: branchOf('build', prepared.workItem.id),
         image: settings.agent.agentImage,
