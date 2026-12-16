@@ -56,6 +56,11 @@ const cases: readonly (readonly [RunResult, number, string])[] = [
     [{ _tag: 'finished', outcome: { ...context, _tag: 'invalid-candidate' } }, 4, 'invalid-candidate'],
     [{ _tag: 'finished', outcome: { ...context, _tag: 'agent-error', reason: 'timeout' } }, 4, 'agent-error: timeout'],
     [
+        { _tag: 'finished', outcome: { ...context, _tag: 'agent-error', reason: 'network' } },
+        4,
+        'agent-error: network (the agent VM could not reach the model endpoint; a private endpoint needs --dns or LOOPFAB_DNS)',
+    ],
+    [
         { _tag: 'finished', outcome: { ...context, _tag: 'gate-changed', path: 'package.json' } },
         4,
         'gate-changed: package.json',

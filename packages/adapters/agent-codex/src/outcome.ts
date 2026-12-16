@@ -5,6 +5,8 @@ import { Effect, Option, Schema, Stream } from 'effect'
 
 const MAX_RECORD_BYTES = 1024 * 1024
 const QUOTA_MESSAGE = 'exceeded retry limit, last status: 429 Too Many Requests'
+const NETWORK_WAIT = 'Reconnecting... waiting for network'
+const NETWORK_WAIT_LIMIT = 3
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeEvent = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }))
@@ -21,6 +23,7 @@ const decodeCompletion = Schema.decodeUnknownOption(
 )
 const decodeThread = Schema.decodeUnknownOption(Schema.Struct({ thread_id: Schema.String.check(Schema.isUUID()) }))
 const decodeFailure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }))
+const decodeError = Schema.decodeUnknownOption(Schema.Struct({ message: Schema.String }))
 
 const decodeMessage = Schema.decodeUnknownOption(
     Schema.Struct({
@@ -93,6 +96,8 @@ class Outcome {
 
     private pending = 0
 
+    private networkWaits = 0
+
     private readonly expected: string | undefined
 
     private readonly transcript: TranscriptSink | undefined
@@ -139,7 +144,7 @@ class Outcome {
         this.transcript = transcript
     }
 
-    private record(bytes: Uint8Array): boolean | Effect.Effect<void> {
+    private record(bytes: Uint8Array): boolean | Effect.Effect<void, AgentError> {
         let text: string
 
         try {
@@ -158,6 +163,15 @@ class Outcome {
 
         if (Option.isNone(event)) {
             return false
+        }
+
+        const isNetworkWait =
+            event.value.type === 'error' &&
+            Option.getOrUndefined(decodeError(json.value))?.message.startsWith(NETWORK_WAIT) === true
+        this.networkWaits = isNetworkWait ? this.networkWaits + 1 : 0
+
+        if (this.networkWaits >= NETWORK_WAIT_LIMIT) {
+            return Effect.fail(new AgentError({ reason: 'network' }))
         }
 
         switch (event.value.type) {

@@ -7,6 +7,7 @@ export const AgentErrorReason = Schema.Literals([
     'configuration',
     'runtime',
     'timeout',
+    'network',
     'protocol',
     'turn-failed',
     'exit',

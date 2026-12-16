@@ -89,6 +89,11 @@ export const describeOutcome = (outcome: BuildOutcome, protect: Protect = identi
     return `${disposition(outcome, protect)}${repairSuffix(repairs)}`
 }
 
+const NETWORK_HINT = 'the agent VM could not reach the model endpoint; a private endpoint needs --dns or LOOPFAB_DNS'
+
+const agentFailure = (reason: string) =>
+    reason === 'network' ? `agent-error: network (${NETWORK_HINT})` : `agent-error: ${reason}`
+
 const disposition = (outcome: BuildOutcome, protect: Protect) => {
     switch (outcome._tag) {
         case 'published': {
@@ -96,7 +101,7 @@ const disposition = (outcome: BuildOutcome, protect: Protect) => {
         }
 
         case 'agent-error': {
-            return `agent-error: ${outcome.reason}`
+            return agentFailure(outcome.reason)
         }
 
         case 'gate-changed': {
@@ -130,7 +135,7 @@ const specDisposition = (outcome: SpecOutcome, protect: Protect) => {
         }
 
         case 'agent-error': {
-            return `agent-error: ${outcome.reason}`
+            return agentFailure(outcome.reason)
         }
 
         case 'questions': {

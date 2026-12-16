@@ -137,3 +137,14 @@ it.effect.each([
         expect(result.exit).toEqual(Exit.fail(new AgentError({ reason: 'protocol' })))
     }),
 )
+
+const waiting =
+    '{"type":"error","message":"Reconnecting... waiting for network (Connection failed: error sending request)"}\n'
+
+it.effect('fails with a network error when Codex keeps waiting for the network', () =>
+    Effect.gen(function* () {
+        expect(yield* Effect.flip(outcome(stdout(waiting.repeat(3))))).toEqual(new AgentError({ reason: 'network' }))
+        yield* outcome(stdout(`${waiting}${waiting}${completion}\n`), exit(0))
+        yield* outcome(stdout(`${waiting}${waiting}${started(THREAD)}${waiting}${completion}\n`), exit(0))
+    }),
+)
