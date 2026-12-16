@@ -81,9 +81,10 @@ const StepRecord = Schema.Struct({
     branch: Schema.optionalKey(Schema.String),
     commit: Schema.optionalKey(Schema.String),
     dependencies: Schema.optionalKey(Schema.Array(Schema.String)),
+    failing: Schema.optionalKey(Schema.Int),
 })
 
-const WorkflowEnd = Schema.Literals(['done', 'stop', 'budget-exhausted'])
+const WorkflowEnd = Schema.Literals(['done', 'stop', 'budget-exhausted', 'stalled'])
 
 const WorkflowRecord = Schema.Struct({
     version: Schema.Literal(1),
@@ -594,6 +595,7 @@ const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): Workflo
         outcome: run.outcome._tag,
         ...((run.outcome._tag === 'published' || run.outcome._tag === 'archived') &&
             run.stage !== 'approval' && { commit: run.outcome.commit }),
+        ...(run.stage === 'verify' && { failing: failingOf(run.outcome) }),
     }
     const feedback = feedbackOf(run, reply)
 
@@ -602,6 +604,27 @@ const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): Workflo
         ...(Option.isSome(feedback) && { feedback: feedback.value }),
         steps: [...record.steps.slice(0, -1), finished],
     }
+}
+
+const failingOf = (outcome: VerifyOutcome) =>
+    outcome._tag === 'failed'
+        ? outcome.items.filter((item) => item.verdict === 'fail').length + (outcome.regressions?.length ?? 0)
+        : 0
+
+const stalledNote = (steps: readonly StepRecord[]): string | undefined => {
+    const latest = steps.at(-1)
+
+    if (latest?.stage !== 'verify' || latest.outcome !== 'failed' || latest.failing === undefined) {
+        return undefined
+    }
+
+    const previous = steps.slice(0, -1).findLast((step) => step.stage === 'verify')
+
+    if (previous?.outcome !== 'failed' || previous.failing === undefined || latest.failing < previous.failing) {
+        return undefined
+    }
+
+    return `verify step ${latest.step} still fails ${latest.failing} scenario(s) after ${previous.failing} before the repair`
 }
 
 const APPROVE = 'yes'
@@ -928,6 +951,12 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
 
         yield* save('running', completed)
 
+        const stall = stalledNote(completed.steps)
+
+        if (stall !== undefined) {
+            return yield* end('stalled', Option.some(run), stall)
+        }
+
         const target = routeOf(workflow, current.step, tag)
 
         if (target === DONE || target === STOP) {
@@ -947,7 +976,9 @@ const describeStepRecord = (step: StepRecord) => {
         return 'in progress'
     }
 
-    return step.commit === undefined ? step.outcome : `${step.outcome} at ${step.commit}`
+    const failing = step.failing === undefined ? '' : `; failing: ${step.failing}`
+
+    return `${step.commit === undefined ? step.outcome : `${step.outcome} at ${step.commit}`}${failing}`
 }
 
 export const showWorkflowRun = Effect.fnUntraced(function* (id: string) {

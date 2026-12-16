@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A workflow ends `stalled` (exit 4) when a failed verify step follows a failed one without fewer failing scenarios and regressions, instead of repairing until the step budget runs out. `loopfab status` shows each verify step's failing count.
 - Verify reruns the earlier acceptance tests already on the build branch, in a `verify-regression` VM on head. A failing earlier test whose scenario is not in the plan is a regression: the outcome is `failed`, `loopfab verify` prints `[regression] <token>`, and the workflow sends it to the build.
 - The archive step of a workflow merges the acceptance tests of a passed verify step into the build branch, as one more commit after the archive commit. A test file that already exists with other content stops the archive as `invalid-candidate`. This repository protects `**/__tests__/acceptance/**` from builds.
 - A Codex turn that cannot reach the model endpoint now fails in about 17 seconds as `agent-error: network`, with a hint about `--dns`/`LOOPFAB_DNS`, instead of waiting out the whole agent timeout.

@@ -19,7 +19,7 @@ import type { SpecStation } from '../spec.ts'
 import { showStatus } from '../status.ts'
 import { archiveOutputLines, describeStepRun, workflowExitCode } from '../summary.ts'
 import { runWorkflow } from '../workflow-run.ts'
-import type { WorkflowRequest, WorkflowStations } from '../workflow-run.ts'
+import type { StepRecord, WorkflowRequest, WorkflowStations } from '../workflow-run.ts'
 
 import { repositoryFixture, write } from './fixture.ts'
 
@@ -52,6 +52,15 @@ const verifyFailed = {
     ],
     orphans: [],
 }
+
+const verifyFailing = (count: number) => ({
+    _tag: 'failed',
+    items: Array.from({ length: count }, (_, index) => ({
+        id: `sc:${String(index).padStart(8, '0')}`,
+        verdict: 'fail',
+    })),
+    orphans: [],
+})
 
 interface FakeOptions {
     readonly shouldMark?: boolean
@@ -1140,6 +1149,73 @@ describe('review steps', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
+    it.effect('ends stalled when a repair leaves as many failing scenarios', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, { verify: verifyFailed, shouldMark: false })
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({
+                _tag: 'ended',
+                end: 'stalled',
+                note: 'verify step verify still fails 1 scenario(s) after 1 before the repair',
+            })
+            expect(record().steps.map((step: StepRecord) => [step.step, step.failing])).toEqual([
+                ['spec', undefined],
+                ['build', undefined],
+                ['verify', 1],
+                ['repair', undefined],
+                ['verify', 1],
+            ])
+            expect(record().end).toBe('stalled')
+            const shown = yield* showStatus(repository, Option.some('fix-widget'))
+            expect(shown.filter((line) => line.includes('(verify)'))).toEqual([
+                expect.stringContaining('failed; failing: 1'),
+                expect.stringContaining('failed; failing: 1'),
+            ])
+            expect(shown).toContain('end: stalled')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('keeps repairing while the failing count falls', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, {
+                verify: (call) => (call === 3 ? verifyPassed : verifyFailing(3 - call)),
+            })
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.verifyInputs).toHaveLength(3)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('starts a new verify loop after a passed verify step', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, {
+                verify: (call) => (call === 1 ? verifyPassed : verifyFailed),
+                review: (call) => (call === 1 ? reviewFindings : reviewClean),
+            })
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'stalled' })
+            expect(record().steps.map((step: StepRecord) => step.step)).toEqual([
+                'spec',
+                'build',
+                'verify',
+                'review',
+                'fix',
+                'verify',
+                'repair',
+                'verify',
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('shows the recorded verify step of a workflow run', (context) =>
         Effect.gen(function* () {
             const { request, repository, base } = workflowFixture(context)
@@ -1241,7 +1317,7 @@ describe('review steps', () => {
     it.effect('ends budget-exhausted when the repair step reaches its run limit', (context) =>
         Effect.gen(function* () {
             const { request } = workflowFixture(context)
-            const fake = stations(specPublished(1), buildThenFix, { verify: verifyFailed })
+            const fake = stations(specPublished(1), buildThenFix, { verify: (call) => verifyFailing(4 - call) })
 
             expect(yield* runAll(request, fake.stations, none)).toMatchObject({
                 _tag: 'ended',
