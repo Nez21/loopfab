@@ -336,6 +336,29 @@ describe('verify in a workflow', () => {
         )
     })
 
+    it('counts scenarios declared not testable in a step summary', () => {
+        const outcome: VerifyOutcome = {
+            ...FAILED,
+            _tag: 'passed',
+            items: [
+                { id: 'sc:aaaaaaaa', verdict: 'pass' },
+                { id: 'sc:bbbbbbbb', verdict: 'not-testable', message: 'needs a real model' },
+            ],
+        }
+
+        expect(describeVerify(outcome)).toBe('passed, 1 of 2 scenario(s) passed, 1 not testable')
+        expect(
+            describeVerify({
+                ...outcome,
+                _tag: 'inconclusive',
+                items: [
+                    { id: 'sc:aaaaaaaa', verdict: 'not-testable', message: 'one' },
+                    { id: 'sc:bbbbbbbb', verdict: 'not-testable', message: 'two' },
+                ],
+            }),
+        ).toBe('inconclusive, 0 of 2 scenario(s) passed, 2 not testable')
+    })
+
     it('describes a step by its outcome and passed scenarios', () => {
         expect(describeVerify(FAILED)).toBe('failed, 1 of 2 scenario(s) passed')
         expect(describeVerify({ _tag: 'skipped', id: 'fix-widget', base: 'b', head: 'h' })).toBe('skipped')

@@ -149,10 +149,16 @@ export const verifyFeedback = (outcome: VerifyOutcome, plan: readonly Acceptance
         .join('\n')
         .trimEnd()
 
-export const describeVerify = (outcome: VerifyOutcome) =>
-    'items' in outcome
-        ? `${outcome._tag}, ${outcome.items.filter((item) => item.verdict === 'pass').length} of ${outcome.items.length} scenario(s) passed`
-        : outcome._tag
+export const describeVerify = (outcome: VerifyOutcome) => {
+    if (!('items' in outcome)) {
+        return outcome._tag
+    }
+
+    const notTestable = outcome.items.filter((item) => item.verdict === 'not-testable').length
+    const summary = `${outcome._tag}, ${outcome.items.filter((item) => item.verdict === 'pass').length} of ${outcome.items.length} scenario(s) passed`
+
+    return notTestable > 0 ? `${summary}, ${notTestable} not testable` : summary
+}
 
 export const verifyOutputLines = (result: VerifyResult, protect: Protect = identity): string[] => [
     `verify ${protect(result.id)}: ${result.outcome._tag}`,

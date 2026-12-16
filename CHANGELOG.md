@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Verify summaries include the count of scenarios declared not testable.
 - The verify agent may declare a scenario not testable, with a reason, in `.loopfab-verify/not-testable.md` instead of writing a test for it. Such a scenario is `not-testable` and is not repaired; `loopfab verify` and `loopfab status` print the reason. A candidate with only declarations runs no test VM.
 - **Breaking:** builds no longer protect a fixed list of JavaScript manifests, lockfiles and tool configs. List the paths a build may not change under `build.protected` in `.loopfab/config.yaml` (`.loopfab/` stays protected); without it, a build may change `package.json` and lockfiles.
 - `dependencies:` in `.loopfab/config.yaml` keeps offline VMs fast when a build adds a library, for any package manager. A fetch VM that may only reach `fetch.allow` runs `fetch.command` once per lockfile key and keeps the files it added as a delta under `~/.cache/loopfab/dependencies/`; build check and acceptance VMs unpack their tree's delta and stay offline. A failed fetch counts as a failed check. `dependencies.changes` decides what a build that changes dependency files gets: `deny` (`gate-changed`), `approve` (the default: published and listed, and workflows wait for your `yes`) or `allow`. `dependencies.agentNetwork: true` lets the agent reach the registry to add libraries itself. `loopfab build` and `loopfab status` list the changed dependency files.

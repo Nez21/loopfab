@@ -228,3 +228,17 @@ A reply of `yes` SHALL record `approved` and follow the build's route. A blank r
 
 - **WHEN** the reply is `use the built-in util.styleText instead of kleur`
 - **THEN** the build is revised with that reason as feedback, and the workflow waits again if the revision still changes key files
+
+### Requirement: Summarize verify scenarios
+
+A verify step summary SHALL include the number of scenarios declared not testable when that number is nonzero. Otherwise its summary SHALL remain unchanged.
+
+#### Scenario: A scenario is not testable
+
+- **WHEN** a verify step has one passing scenario and one not-testable scenario
+- **THEN** its summary says `passed, 1 of 2 scenario(s) passed, 1 not testable`
+
+#### Scenario: No scenario is not testable
+
+- **WHEN** a verify step has one passing scenario and one failing scenario
+- **THEN** its summary says `failed, 1 of 2 scenario(s) passed`
