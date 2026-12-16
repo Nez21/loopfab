@@ -1,7 +1,7 @@
 import type { TokenResult } from './junit.ts'
 import type { AcceptanceItem } from './plan.ts'
 
-export const VERDICTS = ['pass', 'fail', 'inconclusive', 'missing', 'blocked'] as const
+export const VERDICTS = ['pass', 'fail', 'inconclusive', 'missing', 'not-testable', 'blocked'] as const
 
 export type Verdict = (typeof VERDICTS)[number]
 
@@ -51,15 +51,23 @@ const passedOnHead = (item: AcceptanceItem, base: RunResults): ItemVerdict => {
     return { id: item.id, verdict: item.operation === 'added' ? 'inconclusive' : 'pass', reason: 'passes-on-base' }
 }
 
-export const judgeItem = (item: AcceptanceItem, base: RunResults, head: RunResults): ItemVerdict => {
+export const judgeItem = (
+    item: AcceptanceItem,
+    base: RunResults,
+    head: RunResults,
+    declared: ReadonlyMap<string, string>,
+): ItemVerdict => {
     if (head._tag === 'blocked') {
         return { id: item.id, verdict: 'blocked' }
     }
 
     const result = head.results.get(item.id)
+    const reason = declared.get(item.id)
 
     if (result === undefined) {
-        return { id: item.id, verdict: 'missing' }
+        return reason === undefined
+            ? { id: item.id, verdict: 'missing' }
+            : { id: item.id, verdict: 'not-testable', message: reason }
     }
 
     if (result.state === 'skipped') {

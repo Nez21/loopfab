@@ -73,6 +73,11 @@ const resultsOf = (check: CheckResult, junit: string | undefined): RunResults =>
 
 const FETCH_DETAIL_BYTES = 2000
 
+const NO_FILES: TestRun = {
+    check: { _tag: 'exited', exitCode: 0, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false },
+    results: { _tag: 'ran', results: new Map() },
+}
+
 const fetchFailure = (prepared: Extract<PreparedDependencies, { _tag: 'failed' }>, timeoutMs: number): TestRun => {
     const ended = prepared.timedOut ? `timed out after ${timeoutMs} ms` : `exited ${prepared.exitCode}`
     const output = prepared.stderr.trim() === '' ? prepared.stdout : prepared.stderr
@@ -116,6 +121,10 @@ export const runTests = Effect.fnUntraced(function* (
     tree: string,
     files: readonly AcceptanceFile[],
 ) {
+    if (files.length === 0) {
+        return NO_FILES
+    }
+
     const commit = yield* makeCommit('check', input, source, tree, 'loopfab acceptance run')
     const runId = randomUUID()
     const hostPath = join(directory, `junit-${label}-${runId}.xml`)

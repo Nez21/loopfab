@@ -21,6 +21,7 @@ import { Spec } from '@loopfab/contracts'
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
+import { DECLARATION, parseDeclaration } from './declaration.ts'
 import { intakeCandidate } from './intake.ts'
 import { candidateReference, loadVerify, makeVerifyJournal, restoreOutcome } from './journal.ts'
 import type { VerifyProgress } from './journal.ts'
@@ -120,8 +121,13 @@ const readPlan = Effect.fnUntraced(function* (input: VerifyInput, source: string
     )
 })
 
-const judge = (plan: AcceptancePlan, base: RunResults, head: RunResults) => ({
-    items: plan.items.map((item) => judgeItem(item, base, head)),
+const NOTHING_DECLARED: ReadonlyMap<string, string> = new Map()
+
+const declaredOf = (declared: readonly { readonly id: string; readonly reason: string }[] | undefined) =>
+    new Map((declared ?? []).map(({ id, reason }) => [id, reason]))
+
+const judge = (plan: AcceptancePlan, base: RunResults, head: RunResults, declared: ReadonlyMap<string, string>) => ({
+    items: plan.items.map((item) => judgeItem(item, base, head, declared)),
     orphans: orphansOf(plan.items, head),
 })
 
@@ -264,6 +270,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             const stored = frozen.value.progress
             const files = stored.tests?.files ?? []
             const baseResults = stored.baseResults ?? { _tag: 'blocked', detail: 'no base run was recorded' }
+            const declared = declaredOf(stored.tests?.declared)
             const branch = `loopfab/verify/${input.id}`
             const published = { branch, commit: stored.published ?? '' }
             progress = { ...progress, ...stored, head: input.head, junit: progress.junit, checkpoint: Option.none() }
@@ -272,7 +279,12 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 if (yield* hasPath(source, input.head, file.path, false)) {
                     const head: RunResults = { _tag: 'blocked', detail: `${file.path} already exists at the new head` }
 
-                    return yield* conclude(baseResults, head, judge(plan, baseResults, head), Option.some(published))
+                    return yield* conclude(
+                        baseResults,
+                        head,
+                        judge(plan, baseResults, head, declared),
+                        Option.some(published),
+                    )
                 }
             }
 
@@ -284,7 +296,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             return yield* conclude(
                 baseResults,
                 headRun.results,
-                judge(plan, baseResults, headRun.results),
+                judge(plan, baseResults, headRun.results, declared),
                 Option.some(published),
             )
         }
@@ -358,7 +370,15 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                         'keep-candidate',
                         fetchArgs(turnSource, `+${commit}:${candidateReference(input.id, commit)}`),
                     )
-                    const intake = yield* intakeCandidate(turnSource, input.head, commit, input.acceptance.paths)
+                    const received = yield* intakeCandidate(turnSource, input.head, commit, input.acceptance.paths)
+                    const declaration =
+                        received._tag === 'accepted' && received.declaration !== undefined
+                            ? parseDeclaration(received.declaration, plan.items)
+                            : ({ _tag: 'declared', reasons: NOTHING_DECLARED } as const)
+                    const intake =
+                        declaration._tag === 'invalid'
+                            ? ({ _tag: 'rejected', path: DECLARATION, detail: declaration.detail } as const)
+                            : received
 
                     if (intake._tag === 'rejected') {
                         return canRepair
@@ -381,7 +401,8 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                     const headTree = yield* overlayTree(turnDirectory, turnSource, input.head, files)
                     const baseRun = yield* runTests(input, 'base', turnDirectory, turnSource, baseTree, files)
                     const headRun = yield* runTests(input, 'head', turnDirectory, turnSource, headTree, files)
-                    const verdicts = judge(plan, baseRun.results, headRun.results)
+                    const declared = declaration._tag === 'declared' ? declaration.reasons : NOTHING_DECLARED
+                    const verdicts = judge(plan, baseRun.results, headRun.results, declared)
                     const weak: readonly ItemVerdict[] = verdicts.items.filter(
                         (verdict) => requiresRepair(verdict) && verdict.reason !== 'base-unusable',
                     )
@@ -394,7 +415,13 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                     record('head', headRun.junit)
                     progress = {
                         ...progress,
-                        tests: { candidate: commit, files },
+                        tests: {
+                            candidate: commit,
+                            files,
+                            ...(declared.size > 0 && {
+                                declared: [...declared].map(([id, reason]) => ({ id, reason })),
+                            }),
+                        },
                         baseResults: baseRun.results,
                     }
                     const published = yield* publishTree(

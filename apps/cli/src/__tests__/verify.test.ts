@@ -248,6 +248,29 @@ describe('verify output', () => {
         ])
     })
 
+    it('prints the reason under a scenario declared not testable', () => {
+        const outcome: VerifyOutcome = {
+            _tag: 'passed',
+            id: 'fix-widget',
+            base: 'b',
+            head: 'h',
+            items: [
+                { id: 'sc:aaaaaaaa', verdict: 'pass' },
+                { id: 'sc:bbbbbbbb', verdict: 'not-testable', message: 'needs a real model' },
+            ],
+            orphans: [],
+            tests: { branch: 'loopfab/verify/fix-widget', commit: 't' },
+        }
+
+        expect(verifyOutputLines({ id: 'fix-widget', outcome, plan: PLAN })).toEqual([
+            'verify fix-widget: passed',
+            '[pass] greet / Greet by name / Named greeting (sc:aaaaaaaa)',
+            '[not-testable] greet / Greet by name / Anonymous greeting (sc:bbbbbbbb)',
+            '    needs a real model',
+            'tests: loopfab/verify/fix-widget t',
+        ])
+    })
+
     it('names the reason of an inconclusive scenario', () => {
         const outcome: VerifyOutcome = {
             _tag: 'inconclusive',

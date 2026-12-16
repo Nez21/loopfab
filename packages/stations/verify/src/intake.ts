@@ -3,6 +3,7 @@ import { basename, matchesGlob } from 'node:path'
 import { git } from '@loopfab/attempt'
 import { Effect } from 'effect'
 
+import { DECLARATION } from './declaration.ts'
 import type { AcceptanceFile } from './model.ts'
 
 const REGULAR = new Set(['100644', '100755'])
@@ -14,9 +15,11 @@ const isRunnerConfig = (path: string) => {
     return name.startsWith('.') || CONFIG_NAMES.has(name) || name.includes('.config.')
 }
 
-export type Intake =
-    | { readonly _tag: 'accepted'; readonly files: readonly AcceptanceFile[] }
-    | { readonly _tag: 'rejected'; readonly path: string; readonly detail: string }
+type Rejected = { readonly _tag: 'rejected'; readonly path: string; readonly detail: string }
+
+export type Additions =
+    | Rejected
+    | { readonly _tag: 'accepted'; readonly files: readonly AcceptanceFile[]; readonly declarationBlob?: string }
 
 const RAW_ENTRY = /^:(\d{6}) (\d{6}) [\da-f]+ ([\da-f]+) ([A-Z])\d*$/
 
@@ -48,7 +51,7 @@ const UNSAFE_PATH = /[\s"#$&'()*;<>?[\\\]`{|}~]/
 export const checkAdditions = (
     entries: NonNullable<ReturnType<typeof parseRaw>>,
     patterns: readonly string[],
-): Intake => {
+): Additions => {
     for (const entry of entries) {
         if (entry.status !== 'A') {
             return { _tag: 'rejected', path: entry.path, detail: `${entry.path} is not a new file` }
@@ -56,6 +59,10 @@ export const checkAdditions = (
 
         if (!REGULAR.has(entry.mode)) {
             return { _tag: 'rejected', path: entry.path, detail: `${entry.path} is not a regular file` }
+        }
+
+        if (entry.path === DECLARATION) {
+            continue
         }
 
         if (patterns.every((pattern) => !matchesGlob(entry.path, pattern))) {
@@ -71,11 +78,16 @@ export const checkAdditions = (
         }
     }
 
+    const declaration = entries.find((entry) => entry.path === DECLARATION)
+
     return entries.length === 0
         ? { _tag: 'rejected', path: '', detail: 'no test files were added' }
         : {
               _tag: 'accepted',
-              files: entries.map(({ path, mode, blob }) => ({ path, mode, blob })),
+              files: entries
+                  .filter((entry) => entry.path !== DECLARATION)
+                  .map(({ path, mode, blob }) => ({ path, mode, blob })),
+              ...(declaration !== undefined && { declarationBlob: declaration.blob }),
           }
 }
 
@@ -96,7 +108,21 @@ export const intakeCandidate = Effect.fnUntraced(function* (
     ])
     const entries = parseRaw(output.toString('utf8'))
 
-    return entries === undefined
-        ? ({ _tag: 'rejected', path: '', detail: 'the change could not be read' } satisfies Intake as Intake)
-        : checkAdditions(entries, patterns)
+    if (entries === undefined) {
+        return { _tag: 'rejected', path: '', detail: 'the change could not be read' } satisfies Rejected
+    }
+
+    const additions = checkAdditions(entries, patterns)
+
+    if (additions._tag === 'rejected') {
+        return additions
+    }
+
+    const blob = additions.declarationBlob
+    const declaration =
+        blob === undefined
+            ? undefined
+            : (yield* git('intake', source, 'read-declaration', ['cat-file', 'blob', blob])).toString('utf8')
+
+    return { _tag: 'accepted' as const, files: additions.files, declaration }
 })

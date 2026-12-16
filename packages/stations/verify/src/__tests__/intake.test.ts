@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 
+import { DECLARATION } from '../declaration.ts'
 import { checkAdditions } from '../intake.ts'
 
 const added = (path: string) => ({ status: 'A', mode: '100644', blob: 'b'.repeat(40), path })
@@ -29,5 +30,28 @@ describe('acceptance intake', () => {
 
     it('rejects a candidate that adds nothing', () => {
         expect(checkAdditions([], ['tests/**'])).toMatchObject({ _tag: 'rejected', detail: 'no test files were added' })
+    })
+
+    it('accepts a declaration next to the test files', () => {
+        expect(checkAdditions([added('tests/greet.test.js'), added(DECLARATION)], ['tests/**'])).toEqual({
+            _tag: 'accepted',
+            files: [{ path: 'tests/greet.test.js', mode: '100644', blob: 'b'.repeat(40) }],
+            declarationBlob: 'b'.repeat(40),
+        })
+    })
+
+    it('accepts a candidate that adds only a declaration', () => {
+        expect(checkAdditions([added(DECLARATION)], ['tests/**'])).toEqual({
+            _tag: 'accepted',
+            files: [],
+            declarationBlob: 'b'.repeat(40),
+        })
+    })
+
+    it('rejects a changed declaration', () => {
+        expect(checkAdditions([{ ...added(DECLARATION), status: 'M' }], ['tests/**'])).toMatchObject({
+            _tag: 'rejected',
+            path: DECLARATION,
+        })
     })
 })

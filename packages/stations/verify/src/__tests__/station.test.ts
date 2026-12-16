@@ -8,6 +8,7 @@ import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect } from 'effect'
 import type { TestContext } from 'vitest'
 
+import { DECLARATION } from '../declaration.ts'
 import { runVerify } from '../index.ts'
 
 import {
@@ -107,6 +108,7 @@ describe('verify run', () => {
             expect(prompts).toHaveLength(1)
             expect(prompts[0]).toContain(`[${TOKEN}]`)
             expect(prompts[0]).toContain('THEN it prints hello Ada')
+            expect(prompts[0]).toContain(`- [sc:0123abcd] reason\` to \`${DECLARATION}`)
             expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head'])
             expect(vm.runs[0]?.command.env).toMatchObject({
                 LOOPFAB_TEST_FILES: TEST_FILE,
@@ -195,6 +197,68 @@ describe('verify run', () => {
             expect(outcome).toMatchObject({ _tag: 'passed', orphans: [] })
             expect(prompts).toHaveLength(2)
             expect(prompts[1]).toContain(`[${TOKEN}] Named greeting: no test case carries this token`)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const DECLARED = { [DECLARATION]: `- [${TOKEN}] needs a real model\n` }
+
+describe('verify declarations', () => {
+    it.effect('marks a declared scenario not testable without starting a test VM', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture, DECLARED)
+            const vm = sandboxFixture({ candidates: () => candidate })
+            const outcome = yield* runVerify({ ...fixture.input, maxRepairs: 1 }).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'inconclusive',
+                items: [{ id: TOKEN, verdict: 'not-testable', message: 'needs a real model' }],
+            })
+            expect(vm.runs).toHaveLength(0)
+            expect(vm.events.flatMap((event) => (event._tag === 'Created' ? [event.spec.label] : []))).toStrictEqual([
+                'verify-plan',
+                'verify-agent',
+            ])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('rejects a declaration naming an unknown scenario', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture, { [DECLARATION]: '- [sc:ffffffff] needs a person\n' })
+            const vm = sandboxFixture({ candidates: () => candidate })
+            const outcome = yield* runVerify(fixture.input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({ _tag: 'invalid-candidate', path: DECLARATION })
+            expect(vm.runs).toHaveLength(0)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('keeps the declaration and publishes no declaration file when frozen tests rerun', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture, DECLARED)
+            let turns = 0
+            const vm = sandboxFixture({ candidates: () => candidate })
+            const input = {
+                ...fixture.input,
+                bindAgent: () => makeAgentFake(() => Effect.sync(() => (turns += 1))),
+            }
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            const head = fixture.apply({ 'src/app.js': 'newer\n' })
+            const rerun = yield* runVerify({ ...input, head }).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(rerun).toMatchObject({
+                _tag: 'inconclusive',
+                items: [{ id: TOKEN, verdict: 'not-testable', message: 'needs a real model' }],
+            })
+            expect(turns).toBe(1)
+            expect(vm.runs).toHaveLength(0)
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 })

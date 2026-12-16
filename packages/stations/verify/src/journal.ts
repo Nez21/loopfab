@@ -78,7 +78,13 @@ const Progress = Schema.Struct({
     head: Schema.String,
     planDigest: Schema.String,
     plan: Schema.Array(Item),
-    tests: Schema.optionalKey(Schema.Struct({ candidate: Schema.String, files: Schema.Array(File) })),
+    tests: Schema.optionalKey(
+        Schema.Struct({
+            candidate: Schema.String,
+            files: Schema.Array(File),
+            declared: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, reason: Schema.String }))),
+        }),
+    ),
     published: Schema.optionalKey(Schema.String),
     baseResults: Schema.optionalKey(StoredResults),
     repairs: Schema.Int,

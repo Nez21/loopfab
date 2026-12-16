@@ -4,6 +4,9 @@ import type { TokenResult } from '../junit.ts'
 import type { AcceptanceItem } from '../plan.ts'
 import { judgeItem, orphansOf, outcomeOf, type ItemVerdict, type RunResults } from '../verdict.ts'
 
+const NONE: ReadonlyMap<string, string> = new Map()
+const DECLARED: ReadonlyMap<string, string> = new Map([['sc:0000abcd', 'needs a real model']])
+
 const item = (operation: AcceptanceItem['operation'] = 'added'): AcceptanceItem => ({
     id: 'sc:0000abcd',
     capability: 'cart',
@@ -66,11 +69,11 @@ describe('judgeItem', () => {
             expected: { verdict: 'inconclusive', reason: 'base-unusable' },
         },
     ])('$name', ({ base, head, expected }) => {
-        expect(judgeItem(item(), base, head)).toStrictEqual({ id: 'sc:0000abcd', ...expected })
+        expect(judgeItem(item(), base, head, NONE)).toStrictEqual({ id: 'sc:0000abcd', ...expected })
     })
 
     it('passes a modified scenario that already passed on base', () => {
-        expect(judgeItem(item('modified'), ran(pass), ran(pass))).toStrictEqual({
+        expect(judgeItem(item('modified'), ran(pass), ran(pass), NONE)).toStrictEqual({
             id: 'sc:0000abcd',
             verdict: 'pass',
             reason: 'passes-on-base',
@@ -78,9 +81,24 @@ describe('judgeItem', () => {
     })
 
     it('cuts a failure message to 500 characters', () => {
-        const verdict = judgeItem(item(), ran(), ran({ state: 'failure', message: 'x'.repeat(600) }))
+        const verdict = judgeItem(item(), ran(), ran({ state: 'failure', message: 'x'.repeat(600) }), NONE)
 
         expect(verdict.message).toHaveLength(500)
+    })
+
+    it('marks a declared scenario without a test as not testable', () => {
+        expect(judgeItem(item(), ran(), ran(), DECLARED)).toStrictEqual({
+            id: 'sc:0000abcd',
+            verdict: 'not-testable',
+            message: 'needs a real model',
+        })
+    })
+
+    it('judges the test case of a declared scenario', () => {
+        expect(judgeItem(item(), ran({ state: 'failure' }), ran(pass), DECLARED)).toStrictEqual({
+            id: 'sc:0000abcd',
+            verdict: 'pass',
+        })
     })
 })
 
@@ -92,6 +110,8 @@ describe('outcomeOf', () => {
         [verdicts('pass', 'blocked', 'fail'), 'failed'],
         [verdicts('pass', 'blocked', 'missing'), 'blocked'],
         [verdicts('pass', 'missing'), 'inconclusive'],
+        [verdicts('pass', 'not-testable'), 'passed'],
+        [verdicts('not-testable'), 'inconclusive'],
         [verdicts('pass', 'inconclusive'), 'inconclusive'],
         [verdicts(), 'inconclusive'],
         [verdicts('pass', 'pass'), 'passed'],
