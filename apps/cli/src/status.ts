@@ -16,7 +16,7 @@ export class UnknownRun extends Schema.TaggedError<UnknownRun>()('UnknownRun', {
     id: Schema.String,
 }) {}
 
-const repositoryOf = (cwd: string) =>
+export const repositoryOf = (cwd: string) =>
     git(cwd, ['rev-parse', '--show-toplevel']).pipe(
         Effect.flatMap((result) =>
             result.code === 0
@@ -25,7 +25,7 @@ const repositoryOf = (cwd: string) =>
         ),
     )
 
-const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
+export const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
     new Refused({ reason: `cannot read runs: ${failure.detail ?? failure.operation}` })
 
 const stages = Object.values(STAGES)

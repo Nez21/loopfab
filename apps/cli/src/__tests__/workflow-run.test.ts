@@ -12,6 +12,7 @@ import type { VerifyInput, VerifyOutcome } from '@loopfab/verify'
 import { Effect, Option, Terminal } from 'effect'
 
 import type { Ask } from '../ask.ts'
+import { showEvidence } from '../evidence.ts'
 import { runWithOutput } from '../output.ts'
 import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
@@ -1300,6 +1301,74 @@ describe('review steps', () => {
                 'history: git log refs/loopfab/runs/feature-verify/fix-widget',
             ])
         }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('prints the evidence packet of a workflow run', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, base } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildPublished, { shouldMark: false })
+            const verify = recordingVerify(fake.stations.verify, {
+                plan: [
+                    {
+                        id: 'sc:aaaaaaaa',
+                        capability: 'greet',
+                        requirement: 'Greet by name',
+                        scenario: 'Named greeting',
+                        operation: 'added',
+                        text: 'WHEN a name is given THEN it greets by name',
+                    },
+                ],
+                rounds: [
+                    {
+                        head: BUILD_COMMIT,
+                        outcome: 'passed',
+                        items: [{ id: 'sc:aaaaaaaa', verdict: 'pass' }],
+                        orphans: [],
+                    },
+                ],
+            })
+
+            yield* runAll(request, { ...fake.stations, verify }, none)
+
+            const packet = yield* showEvidence(repository, 'fix-widget')
+
+            expect(packet.slice(0, 7)).toEqual([
+                '# Evidence for fix-widget',
+                '',
+                'workflow: feature',
+                'status: finished',
+                'end: done',
+                `base: ${base}`,
+                `build: loopfab/build/fix-widget ${ARCHIVE_COMMIT}`,
+            ])
+            const scenarios = packet.indexOf('## Scenarios')
+            expect(packet.slice(scenarios, scenarios + 4)).toEqual([
+                '## Scenarios',
+                '',
+                'outcome: passed',
+                '[pass] greet / Greet by name / Named greeting (sc:aaaaaaaa)',
+            ])
+            expect(packet).toContain('## Review')
+            expect(packet.slice(packet.indexOf('## Loop'))).toEqual(
+                expect.arrayContaining([
+                    expect.stringMatching(/^1\. spec \(spec\) published/u),
+                    'builds: 1 (0 after feedback)',
+                    'verify runs: 1 (0 failed)',
+                    'review runs: 1 (0 with findings)',
+                    'approvals: 0 approved, 0 rejected',
+                ]),
+            )
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses an evidence packet for an unknown run', (context) =>
+        Effect.gen(function* () {
+            const { repository } = workflowFixture(context)
+
+            const failure = yield* showEvidence(repository, 'missing').pipe(Effect.flip)
+
+            expect(failure).toMatchObject({ _tag: 'UnknownRun', id: 'missing' })
+        }),
     )
 
     it.effect('passes the tests of a passed verify step to the archive step', (context) =>

@@ -146,7 +146,7 @@ class WorkflowSaveFailure extends Schema.TaggedError<WorkflowSaveFailure>()('Wor
 
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkflowRecord), { onExcessProperty: 'error' })
 
-const loadWorkflowRun = Effect.fnUntraced(function* (id: string) {
+export const loadWorkflowRun = Effect.fnUntraced(function* (id: string) {
     const state = yield* RunState
     const stored = yield* state.load(id)
 
@@ -980,7 +980,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     }
 })
 
-const describeStepRecord = (step: StepRecord) => {
+export const describeStepRecord = (step: StepRecord) => {
     if (step.stage === 'approval') {
         const files = step.dependencies === undefined ? '' : `; dependency files: ${step.dependencies.join(', ')}`
 

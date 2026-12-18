@@ -9,6 +9,7 @@ import { redirectAsk } from './ask.ts'
 import type { Ask } from './ask.ts'
 import { Count, Seconds } from './config.ts'
 import { Refused, RunEnded } from './errors.ts'
+import { showEvidence } from './evidence.ts'
 import { MAX_FEEDBACK_BYTES } from './feedback.ts'
 import { defaultWriter, output, runWithOutput, writeDiagnostic } from './output.ts'
 import type { Protect } from './output.ts'
@@ -577,6 +578,27 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
         }),
     ).pipe(Command.withDescription('Show recorded runs of every stage'))
 
+    const evidence = Command.make(
+        'evidence',
+        { id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a workflow run')) },
+        Effect.fn(function* ({ id }) {
+            const lines = yield* showEvidence(process.cwd(), id).pipe(
+                Effect.catchTags({
+                    Refused: (refused) =>
+                        writeDiagnostic(write, `refused: ${refused.reason}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                        ),
+                    UnknownRun: (unknown) =>
+                        writeDiagnostic(write, `no workflow run recorded for ${unknown.id}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                        ),
+                }),
+            )
+
+            yield* printAll((line: string) => write('stdout', line + '\n'), lines)
+        }),
+    ).pipe(Command.withDescription('Print the evidence packet of a workflow run'))
+
     const review = Command.make(
         'review',
         {
@@ -731,5 +753,5 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
     ).pipe(Command.withDescription('Verify a published build with acceptance tests written from its spec scenarios'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, verify, status]))
+    return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, verify, status, evidence]))
 }

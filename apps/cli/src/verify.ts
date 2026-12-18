@@ -252,6 +252,31 @@ export const verifyExitCode = (outcome: VerifyOutcome) => {
 export const verifyOutcomeOf = (run: RecordedVerify) =>
     run.status === 'running' || run.progress.outcome === undefined ? 'in progress' : run.progress.outcome._tag
 
+const disputesOf = (run: RecordedVerify) => {
+    const { outcome } = run.progress
+
+    if (outcome !== undefined && 'disputes' in outcome && outcome.disputes !== undefined) {
+        return outcome.disputes
+    }
+
+    return run.progress.rounds.at(-1)?.disputes ?? []
+}
+
+export const verifyEvidenceLines = (run: RecordedVerify): string[] => {
+    const { progress } = run
+    const last = progress.rounds.at(-1)
+
+    return [
+        `outcome: ${verifyOutcomeOf(run)}`,
+        ...(last === undefined ? [] : itemLines(progress.plan, last.items, identity)),
+        ...(last?.regressions ?? []).flatMap((regression) => [
+            `[regression] ${regression.id}`,
+            ...(regression.message === undefined ? [] : indented(regression.message)),
+        ]),
+        ...disputeLines(disputesOf(run), identity),
+    ]
+}
+
 export const verifyStatusLines = (id: string, run: RecordedVerify, namespace = 'verify'): string[] => {
     const { progress } = run
     const last = progress.rounds.at(-1)
