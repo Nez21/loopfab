@@ -12,7 +12,7 @@ import type { VerifyInput, VerifyOutcome } from '@loopfab/verify'
 import { Effect, Option, Terminal } from 'effect'
 
 import type { Ask } from '../ask.ts'
-import { showEvidence } from '../evidence.ts'
+import { outsideCommits, showEvidence } from '../evidence.ts'
 import { runWithOutput } from '../output.ts'
 import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
@@ -1357,6 +1357,7 @@ describe('review steps', () => {
                 `base: ${base}`,
                 `build: loopfab/build/fix-widget ${ARCHIVE_COMMIT}`,
             ])
+            expect(packet).toContain('outside commits: branch missing')
             const scenarios = packet.indexOf('## Scenarios')
             expect(packet.slice(scenarios, scenarios + 4)).toEqual([
                 '## Scenarios',
@@ -1372,9 +1373,48 @@ describe('review steps', () => {
                     'verify runs: 1 (0 failed)',
                     'review runs: 1 (0 with findings)',
                     'approvals: 0 approved, 0 rejected',
+                    'branch conflicts: 0',
                 ]),
             )
         }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('counts a build step that ended in a branch conflict', (context) =>
+        Effect.gen(function* () {
+            const { request, repository } = workflowFixture(context)
+            const fake = stations(specPublished(1), { ...checkFailed, _tag: 'branch-conflict' }, { shouldMark: false })
+
+            yield* runAll(request, fake.stations, none)
+
+            const packet = yield* showEvidence(repository, 'fix-widget')
+
+            expect(packet).toContain('branch conflicts: 1')
+            expect(packet.some((line) => line.startsWith('outside commits:'))).toBe(false)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('counts commits made on the build branch outside loopfab', (context) =>
+        Effect.gen(function* () {
+            const { repository, base, git } = workflowFixture(context)
+            const commitOn = (parent: string, message: string) =>
+                git('commit-tree', `${parent}:`, '-p', parent, '-m', message).trim()
+            const branch = 'loopfab/build/fix-widget'
+
+            expect(yield* outsideCommits(repository, branch, base)).toBe('outside commits: branch missing')
+
+            git('branch', branch, base)
+
+            expect(yield* outsideCommits(repository, branch, base)).toBe('outside commits: 0')
+
+            const recorded = commitOn(base, 'recorded')
+            git('update-ref', `refs/heads/${branch}`, commitOn(recorded, 'by hand'))
+
+            expect(yield* outsideCommits(repository, branch, recorded)).toBe('outside commits: 1')
+
+            git('update-ref', `refs/heads/${branch}`, commitOn(base, 'rewritten'))
+
+            expect(yield* outsideCommits(repository, branch, recorded)).toBe('outside commits: branch rewritten')
+        }),
     )
 
     it.effect('refuses an evidence packet for an unknown run', (context) =>

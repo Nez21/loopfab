@@ -35,6 +35,24 @@ const changeSize = Effect.fnUntraced(function* (repository: string, base: string
     return `change: ${size === '' ? 'no changes' : size}`
 })
 
+export const outsideCommits = Effect.fnUntraced(function* (repository: string, branch: string, commit: string) {
+    const tip = yield* git(repository, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^0`])
+
+    if (tip.code !== 0) {
+        return 'outside commits: branch missing'
+    }
+
+    const ancestor = yield* git(repository, ['merge-base', '--is-ancestor', commit, tip.stdout.trim()])
+
+    if (ancestor.code !== 0) {
+        return 'outside commits: branch rewritten'
+    }
+
+    const count = yield* git(repository, ['rev-list', '--count', `${commit}..${tip.stdout.trim()}`])
+
+    return `outside commits: ${count.code === 0 ? count.stdout.trim() : 'unknown'}`
+})
+
 const loopLines = (steps: readonly StepRecord[]) => {
     const builds = countOf(steps, (step) => step.stage === 'build')
     const verifies = steps.filter((step) => step.stage === 'verify')
@@ -47,6 +65,7 @@ const loopLines = (steps: readonly StepRecord[]) => {
         `verify runs: ${verifies.length} (${countOf(verifies, (step) => step.outcome === 'failed')} failed)`,
         `review runs: ${reviews.length} (${countOf(reviews, (step) => step.outcome === 'findings')} with findings)`,
         `approvals: ${countOf(steps, (step) => step.stage === 'approval' && step.outcome === 'approved')} approved, ${countOf(steps, (step) => step.stage === 'approval' && step.outcome === 'rejected')} rejected`,
+        `branch conflicts: ${countOf(steps, (step) => step.outcome === 'branch-conflict')}`,
     ]
 }
 
@@ -105,6 +124,9 @@ export const showEvidence = Effect.fn('cli.evidence')(function* (cwd: string, id
         `base: ${record.base}`,
         ...(built === undefined ? [] : [`build: ${built.branch ?? `loopfab/build/${id}`} ${built.commit}`]),
         yield* changeSize(repository, record.base, built?.commit),
+        ...(built?.commit === undefined
+            ? []
+            : [yield* outsideCommits(repository, built.branch ?? `loopfab/build/${id}`, built.commit)]),
         '',
         '## Scenarios',
         '',

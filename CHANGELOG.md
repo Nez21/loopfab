@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `loopfab evidence` counts interventions: `outside commits: N` in the header for commits on the build branch after the run's latest commit (or `branch missing`/`branch rewritten`), and `branch conflicts: N` in `## Loop`.
 - **Breaking:** the spec conformance check moved from review to verify. A `verify-conformance` turn runs after the acceptance tests and sees each scenario's verdict; a critical or high finding makes verify `failed` and goes to the repair build with the failed scenarios, and counts toward a stalled loop. `loopfab review` no longer checks conformance or prints conformance findings; `loopfab verify` and `loopfab status` print them.
 - The OpenSpec draft and revision prompts ask that every scenario name an outcome an automated acceptance test can observe, with concrete values, so verify has fewer scenarios to declare not testable or dispute as ambiguous.
 - `loopfab evidence <id>` prints the evidence packet of a workflow run as Markdown: the build branch and change size, the scenario results of the latest verify step, the latest review result, and a loop log of every step with counts of builds after feedback, failed verify runs, reviews with findings and gate decisions. It is read from the run records, not stored; an unknown run exits 1.
