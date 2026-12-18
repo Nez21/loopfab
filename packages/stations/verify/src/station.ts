@@ -23,7 +23,7 @@ import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
 import { checkConformance, seriousCount } from './conformance.ts'
-import { DECLARATION, parseDeclaration } from './declaration.ts'
+import { DECLARATION, parseDeclaration, PRESERVED } from './declaration.ts'
 import { checkDisputes, readRulings, RULINGS } from './dispute.ts'
 import type { Dispute, DisputeRecord } from './dispute.ts'
 import { intakeCandidate } from './intake.ts'
@@ -35,8 +35,8 @@ import type { AcceptancePlan } from './plan.ts'
 import { rejectionPrompt, repairPrompt, rewritePrompt, rulingPrompt, writePrompt } from './prompt.ts'
 import type { DisputeEvidence } from './prompt.ts'
 import { earlierTests, overlayTree, runTests } from './run.ts'
-import { judgeItem, requiresRepair, orphansOf, outcomeOf, regressionsOf } from './verdict.ts'
-import type { ItemVerdict, RunResults } from './verdict.ts'
+import { judgeItem, NO_DECLARATIONS, requiresRepair, orphansOf, outcomeOf, regressionsOf } from './verdict.ts'
+import type { Declarations, ItemVerdict, RunResults } from './verdict.ts'
 
 const PLAN_TIMEOUT_MS = 120_000
 const MAX_PLAN_OUTPUT_BYTES = 1024 * 1024
@@ -126,12 +126,45 @@ const readPlan = Effect.fnUntraced(function* (input: VerifyInput, source: string
     )
 })
 
-const NOTHING_DECLARED: ReadonlyMap<string, string> = new Map()
+type DeclaredList = readonly { readonly id: string; readonly reason: string }[] | undefined
 
-const declaredOf = (declared: readonly { readonly id: string; readonly reason: string }[] | undefined) =>
-    new Map((declared ?? []).map(({ id, reason }) => [id, reason]))
+const mapOf = (declared: DeclaredList) => new Map((declared ?? []).map(({ id, reason }) => [id, reason]))
 
-const judge = (plan: AcceptancePlan, base: RunResults, head: RunResults, declared: ReadonlyMap<string, string>) => ({
+const declaredOf = (tests: { readonly declared?: DeclaredList; readonly preserved?: DeclaredList } | undefined) => ({
+    notTestable: mapOf(tests?.declared),
+    preserved: mapOf(tests?.preserved),
+})
+
+const listOf = (declared: ReadonlyMap<string, string>) => [...declared].map(([id, reason]) => ({ id, reason }))
+
+const readDeclarations = (
+    received: { readonly declaration: string | void; readonly preserved: string | void },
+    items: AcceptancePlan['items'],
+):
+    | { readonly _tag: 'declared'; readonly value: Declarations }
+    | { readonly _tag: 'invalid'; readonly path: string; readonly detail: string } => {
+    const notTestable =
+        typeof received.declaration === 'string' ? parseDeclaration(received.declaration, items) : NOTHING_PARSED
+
+    if (notTestable._tag === 'invalid') {
+        return { _tag: 'invalid', path: DECLARATION, detail: notTestable.detail }
+    }
+
+    const preserved =
+        typeof received.preserved === 'string'
+            ? parseDeclaration(received.preserved, items, PRESERVED, notTestable.reasons)
+            : NOTHING_PARSED
+
+    if (preserved._tag === 'invalid') {
+        return { _tag: 'invalid', path: PRESERVED, detail: preserved.detail }
+    }
+
+    return { _tag: 'declared', value: { notTestable: notTestable.reasons, preserved: preserved.reasons } }
+}
+
+const NOTHING_PARSED = { _tag: 'declared', reasons: new Map<string, string>() } as const
+
+const judge = (plan: AcceptancePlan, base: RunResults, head: RunResults, declared: Declarations) => ({
     items: plan.items.map((item) => judgeItem(item, base, head, declared)),
     orphans: orphansOf(plan.items, head),
 })
@@ -401,7 +434,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             const stored = frozen.value.progress
             const files = stored.tests?.files ?? []
             const baseResults = stored.baseResults ?? { _tag: 'blocked', detail: 'no base run was recorded' }
-            const declared = declaredOf(stored.tests?.declared)
+            const declared = declaredOf(stored.tests)
             const branch = `loopfab/verify/${input.id}`
             const published = { branch, commit: stored.published ?? '' }
             progress = { ...progress, ...stored, head: input.head, junit: progress.junit, checkpoint: Option.none() }
@@ -550,12 +583,12 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                     )
                     const received = yield* intakeCandidate(turnSource, input.head, commit, input.acceptance.paths)
                     const declaration =
-                        received._tag === 'accepted' && received.declaration !== undefined
-                            ? parseDeclaration(received.declaration, plan.items)
-                            : ({ _tag: 'declared', reasons: NOTHING_DECLARED } as const)
+                        received._tag === 'accepted'
+                            ? readDeclarations(received, plan.items)
+                            : ({ _tag: 'declared', value: NO_DECLARATIONS } as const)
                     const intake =
                         declaration._tag === 'invalid'
-                            ? ({ _tag: 'rejected', path: DECLARATION, detail: declaration.detail } as const)
+                            ? ({ _tag: 'rejected', path: declaration.path, detail: declaration.detail } as const)
                             : received
 
                     if (intake._tag === 'rejected') {
@@ -579,7 +612,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                     const headTree = yield* overlayTree(turnDirectory, turnSource, input.head, files)
                     const baseRun = yield* runTests(input, 'base', turnDirectory, turnSource, baseTree, files)
                     const headRun = yield* runTests(input, 'head', turnDirectory, turnSource, headTree, files)
-                    const declared = declaration._tag === 'declared' ? declaration.reasons : NOTHING_DECLARED
+                    const declared = declaration._tag === 'declared' ? declaration.value : NO_DECLARATIONS
                     const verdicts = judge(plan, baseRun.results, headRun.results, declared)
                     const weak: readonly ItemVerdict[] = verdicts.items.filter(
                         (verdict) => requiresRepair(verdict) && verdict.reason !== 'base-unusable',
@@ -596,9 +629,8 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                         tests: {
                             candidate: commit,
                             files,
-                            ...(declared.size > 0 && {
-                                declared: [...declared].map(([id, reason]) => ({ id, reason })),
-                            }),
+                            ...(declared.notTestable.size > 0 && { declared: listOf(declared.notTestable) }),
+                            ...(declared.preserved.size > 0 && { preserved: listOf(declared.preserved) }),
                         },
                         baseResults: baseRun.results,
                     }

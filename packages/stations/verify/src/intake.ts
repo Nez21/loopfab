@@ -3,7 +3,7 @@ import { basename, matchesGlob } from 'node:path'
 import { git } from '@loopfab/attempt'
 import { Effect } from 'effect'
 
-import { DECLARATION } from './declaration.ts'
+import { DECLARATION, DECLARATION_FILES, PRESERVED } from './declaration.ts'
 import type { AcceptanceFile } from './model.ts'
 
 const REGULAR = new Set(['100644', '100755'])
@@ -19,7 +19,12 @@ type Rejected = { readonly _tag: 'rejected'; readonly path: string; readonly det
 
 export type Additions =
     | Rejected
-    | { readonly _tag: 'accepted'; readonly files: readonly AcceptanceFile[]; readonly declarationBlob?: string }
+    | {
+          readonly _tag: 'accepted'
+          readonly files: readonly AcceptanceFile[]
+          readonly declarationBlob?: string
+          readonly preservedBlob?: string
+      }
 
 const RAW_ENTRY = /^:(\d{6}) (\d{6}) [\da-f]+ ([\da-f]+) ([A-Z])\d*$/
 
@@ -61,7 +66,7 @@ export const checkAdditions = (
             return { _tag: 'rejected', path: entry.path, detail: `${entry.path} is not a regular file` }
         }
 
-        if (entry.path === DECLARATION) {
+        if (DECLARATION_FILES.has(entry.path)) {
             continue
         }
 
@@ -79,17 +84,26 @@ export const checkAdditions = (
     }
 
     const declaration = entries.find((entry) => entry.path === DECLARATION)
+    const preserved = entries.find((entry) => entry.path === PRESERVED)
 
     return entries.length === 0
         ? { _tag: 'rejected', path: '', detail: 'no test files were added' }
         : {
               _tag: 'accepted',
               files: entries
-                  .filter((entry) => entry.path !== DECLARATION)
+                  .filter((entry) => !DECLARATION_FILES.has(entry.path))
                   .map(({ path, mode, blob }) => ({ path, mode, blob })),
               ...(declaration !== undefined && { declarationBlob: declaration.blob }),
+              ...(preserved !== undefined && { preservedBlob: preserved.blob }),
           }
 }
+
+const readBlob = (source: string, blob: string | undefined) =>
+    blob === undefined
+        ? Effect.void
+        : git('intake', source, 'read-declaration', ['cat-file', 'blob', blob]).pipe(
+              Effect.map((output) => output.toString('utf8')),
+          )
 
 export const intakeCandidate = Effect.fnUntraced(function* (
     source: string,
@@ -118,11 +132,8 @@ export const intakeCandidate = Effect.fnUntraced(function* (
         return additions
     }
 
-    const blob = additions.declarationBlob
-    const declaration =
-        blob === undefined
-            ? undefined
-            : (yield* git('intake', source, 'read-declaration', ['cat-file', 'blob', blob])).toString('utf8')
+    const declaration = yield* readBlob(source, additions.declarationBlob)
+    const preserved = yield* readBlob(source, additions.preservedBlob)
 
-    return { _tag: 'accepted' as const, files: additions.files, declaration }
+    return { _tag: 'accepted' as const, files: additions.files, declaration, preserved }
 })

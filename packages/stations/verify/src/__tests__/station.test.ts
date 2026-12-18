@@ -8,7 +8,7 @@ import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Option } from 'effect'
 import type { TestContext } from 'vitest'
 
-import { DECLARATION } from '../declaration.ts'
+import { DECLARATION, PRESERVED } from '../declaration.ts'
 import { RULINGS } from '../dispute.ts'
 import { runVerify } from '../index.ts'
 
@@ -260,6 +260,82 @@ describe('verify declarations', () => {
                 items: [{ id: TOKEN, verdict: 'not-testable', message: 'needs a real model' }],
             })
             expect(turns).toBe(1)
+            expect(vm.runs).toHaveLength(0)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+describe('verify preserved scenarios', () => {
+    it.effect('passes a preserved scenario whose test passes on base and head', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture, {
+                [TEST_FILE]: 'test\n',
+                [PRESERVED]: `- [${TOKEN}] keeps the greeting\n`,
+            })
+            const prompts: string[] = []
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: () => ({ exitCode: 0, junit: junitOf({ name: named }) }),
+            })
+            const outcome = yield* runVerify({
+                ...fixture.input,
+                maxRepairs: 1,
+                bindAgent: () =>
+                    makeAgentFake((prompt) =>
+                        Effect.sync(() => {
+                            prompts.push(prompt)
+                        }),
+                    ),
+            }).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({
+                _tag: 'passed',
+                items: [{ id: TOKEN, verdict: 'pass', reason: 'preserved', message: 'keeps the greeting' }],
+            })
+            expect(prompts).toHaveLength(1)
+            expect(prompts[0]).toContain(PRESERVED)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('keeps preserved declarations when frozen tests rerun', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture, {
+                [TEST_FILE]: 'test\n',
+                [PRESERVED]: `- [${TOKEN}] keeps the greeting\n`,
+            })
+            let turns = 0
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: () => ({ exitCode: 0, junit: junitOf({ name: named }) }),
+            })
+            const input = {
+                ...fixture.input,
+                bindAgent: () => makeAgentFake(() => Effect.sync(() => (turns += 1))),
+            }
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            const head = fixture.apply({ 'src/app.js': 'newer\n' })
+            const rerun = yield* runVerify({ ...input, head }).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(rerun).toMatchObject({
+                _tag: 'passed',
+                items: [{ id: TOKEN, verdict: 'pass', reason: 'preserved', message: 'keeps the greeting' }],
+            })
+            expect(turns).toBe(1)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('rejects a scenario declared both preserved and not testable', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture, { ...DECLARED, [PRESERVED]: `- [${TOKEN}] keeps it\n` })
+            const vm = sandboxFixture({ candidates: () => candidate })
+            const outcome = yield* runVerify(fixture.input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({ _tag: 'invalid-candidate', path: PRESERVED })
             expect(vm.runs).toHaveLength(0)
         }).pipe(Effect.provide(makeRunStateFake())),
     )

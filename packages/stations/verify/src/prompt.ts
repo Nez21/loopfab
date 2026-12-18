@@ -1,4 +1,4 @@
-import { DECLARATION } from './declaration.ts'
+import { DECLARATION, PRESERVED } from './declaration.ts'
 import { RULINGS } from './dispute.ts'
 import type { Dispute, DisputeRecord } from './dispute.ts'
 import type { AcceptanceItem } from './plan.ts'
@@ -17,6 +17,7 @@ export const writePrompt = (items: readonly AcceptanceItem[], paths: readonly st
         "- Take every expected value from the scenario's THEN lines. Do not copy behaviour from the implementation into an assertion.",
         '- Do not mark a test as skipped, todo or expected to fail.',
         `- If a scenario cannot be checked by an automated test run offline with the command below, for example because it needs a real model, a network service or a person, write no test for it. Instead add a line \`- [sc:0123abcd] reason\` to \`${DECLARATION}\`, one line per scenario, saying why.`,
+        `- If a scenario only promises that existing behaviour stays the same, its test will already pass on the code before the change. Still write the test, and add a line \`- [sc:0123abcd] reason\` to \`${PRESERVED}\` naming the behaviour it keeps. Never declare a scenario that describes new behaviour this way.`,
         `- The tests will be run with \`${command}\`, which receives the test files in $LOOPFAB_TEST_FILES and writes JUnit XML to $LOOPFAB_JUNIT. You may run it to check your tests.`,
         '',
         '## Scenarios',
@@ -27,7 +28,7 @@ export const writePrompt = (items: readonly AcceptanceItem[], paths: readonly st
 const REASONS: Readonly<Record<string, string>> = {
     missing: 'no test case carries this token',
     skipped: 'the test is skipped or todo',
-    'passes-on-base': 'the test already passes on the code before the change, so it does not check the new behaviour',
+    'passes-on-base': `the test already passes on the code before the change, so it does not check the new behaviour; if the scenario only keeps existing behaviour, declare it in ${PRESERVED} instead`,
     'base-unusable': 'the run on the code before the change gave no usable result for this test',
 }
 

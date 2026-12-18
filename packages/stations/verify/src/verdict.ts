@@ -5,7 +5,7 @@ export const VERDICTS = ['pass', 'fail', 'inconclusive', 'missing', 'not-testabl
 
 export type Verdict = (typeof VERDICTS)[number]
 
-export const VERDICT_REASONS = ['regression', 'passes-on-base', 'skipped', 'base-unusable'] as const
+export const VERDICT_REASONS = ['regression', 'passes-on-base', 'skipped', 'base-unusable', 'preserved'] as const
 
 type VerdictReason = (typeof VERDICT_REASONS)[number]
 
@@ -38,7 +38,14 @@ const failed = (id: string, result: TokenResult, base: TokenResult | undefined):
     ...(result.message !== undefined && { message: result.message.slice(0, MESSAGE_LIMIT) }),
 })
 
-const passedOnHead = (item: AcceptanceItem, base: RunResults): ItemVerdict => {
+export interface Declarations {
+    readonly notTestable: ReadonlyMap<string, string>
+    readonly preserved: ReadonlyMap<string, string>
+}
+
+export const NO_DECLARATIONS: Declarations = { notTestable: new Map(), preserved: new Map() }
+
+const passedOnHead = (item: AcceptanceItem, base: RunResults, preserved: string | undefined): ItemVerdict => {
     if (base._tag === 'blocked') {
         return { id: item.id, verdict: 'inconclusive', reason: 'base-unusable' }
     }
@@ -53,6 +60,10 @@ const passedOnHead = (item: AcceptanceItem, base: RunResults): ItemVerdict => {
         return { id: item.id, verdict: 'pass' }
     }
 
+    if (preserved !== undefined) {
+        return { id: item.id, verdict: 'pass', reason: 'preserved', message: preserved }
+    }
+
     return { id: item.id, verdict: item.operation === 'added' ? 'inconclusive' : 'pass', reason: 'passes-on-base' }
 }
 
@@ -60,14 +71,14 @@ export const judgeItem = (
     item: AcceptanceItem,
     base: RunResults,
     head: RunResults,
-    declared: ReadonlyMap<string, string>,
+    declared: Declarations,
 ): ItemVerdict => {
     if (head._tag === 'blocked') {
         return { id: item.id, verdict: 'blocked' }
     }
 
     const result = head.results.get(item.id)
-    const reason = declared.get(item.id)
+    const reason = declared.notTestable.get(item.id)
 
     if (result === undefined) {
         return reason === undefined
@@ -83,7 +94,7 @@ export const judgeItem = (
         return failed(item.id, result, base._tag === 'ran' ? base.results.get(item.id) : undefined)
     }
 
-    return passedOnHead(item, base)
+    return passedOnHead(item, base, declared.preserved.get(item.id))
 }
 
 export const regressionsOf = (items: readonly AcceptanceItem[], earlier: RunResults): readonly Regression[] => {

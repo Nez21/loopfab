@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 
-import { parseDeclaration } from '../declaration.ts'
+import { DECLARATION, parseDeclaration, PRESERVED } from '../declaration.ts'
 import type { AcceptanceItem } from '../plan.ts'
 
 const item = (id: string): AcceptanceItem => ({
@@ -41,5 +41,14 @@ describe('parseDeclaration', () => {
 
         expect(parsed._tag).toBe('invalid')
         expect(parsed._tag === 'invalid' && parsed.detail).toContain(detail)
+    })
+
+    it('names the preserved file and refuses a token declared not testable', () => {
+        const parsed = parseDeclaration('- [sc:0000abcd] keeps it', ITEMS, PRESERVED, new Map([['sc:0000abcd', 'x']]))
+
+        expect(parsed).toStrictEqual({
+            _tag: 'invalid',
+            detail: `${PRESERVED} line 1 names sc:0000abcd, which is also declared in ${DECLARATION}`,
+        })
     })
 })

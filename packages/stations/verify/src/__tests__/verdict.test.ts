@@ -2,10 +2,20 @@ import { describe, expect, it } from 'vitest'
 
 import type { TokenResult } from '../junit.ts'
 import type { AcceptanceItem } from '../plan.ts'
-import { judgeItem, orphansOf, outcomeOf, regressionsOf, type ItemVerdict, type RunResults } from '../verdict.ts'
+import {
+    judgeItem,
+    NO_DECLARATIONS,
+    orphansOf,
+    outcomeOf,
+    regressionsOf,
+    type Declarations,
+    type ItemVerdict,
+    type RunResults,
+} from '../verdict.ts'
 
-const NONE: ReadonlyMap<string, string> = new Map()
-const DECLARED: ReadonlyMap<string, string> = new Map([['sc:0000abcd', 'needs a real model']])
+const NONE = NO_DECLARATIONS
+const DECLARED: Declarations = { ...NONE, notTestable: new Map([['sc:0000abcd', 'needs a real model']]) }
+const PRESERVED: Declarations = { ...NONE, preserved: new Map([['sc:0000abcd', 'keeps the plain listing']]) }
 
 const item = (operation: AcceptanceItem['operation'] = 'added'): AcceptanceItem => ({
     id: 'sc:0000abcd',
@@ -99,6 +109,23 @@ describe('judgeItem', () => {
             id: 'sc:0000abcd',
             verdict: 'pass',
         })
+    })
+
+    it('passes a preserved scenario that passes on base and head', () => {
+        expect(judgeItem(item(), ran(pass), ran(pass), PRESERVED)).toStrictEqual({
+            id: 'sc:0000abcd',
+            verdict: 'pass',
+            reason: 'preserved',
+            message: 'keeps the plain listing',
+        })
+    })
+
+    it.each([
+        ['fails on head', ran(pass), ran(failure)],
+        ['fails on base', ran(failure), ran(pass)],
+        ['has no test', ran(), ran()],
+    ] as const)('judges a preserved scenario that %s as usual', (_name, base, head) => {
+        expect(judgeItem(item(), base, head, PRESERVED)).toStrictEqual(judgeItem(item(), base, head, NONE))
     })
 })
 

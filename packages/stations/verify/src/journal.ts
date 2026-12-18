@@ -11,6 +11,8 @@ import type { AcceptanceItem } from './plan.ts'
 import { VERDICT_REASONS, VERDICTS, VERIFY_OUTCOMES } from './verdict.ts'
 import type { RunResults } from './verdict.ts'
 
+const Declared = Schema.Struct({ id: Schema.String, reason: Schema.String })
+
 const PROGRESS = 'progress.json'
 const JUNIT_DIRECTORY = 'junit/'
 
@@ -101,7 +103,8 @@ const Progress = Schema.Struct({
         Schema.Struct({
             candidate: Schema.String,
             files: Schema.Array(File),
-            declared: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String, reason: Schema.String }))),
+            declared: Schema.optionalKey(Schema.Array(Declared)),
+            preserved: Schema.optionalKey(Schema.Array(Declared)),
         }),
     ),
     published: Schema.optionalKey(Schema.String),
