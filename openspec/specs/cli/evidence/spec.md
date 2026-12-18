@@ -1,0 +1,58 @@
+# cli/evidence Specification
+
+## Purpose
+
+Print a Markdown evidence packet for a workflow run, built on demand from its run records and host Git, so a reviewer can judge the result without reading every step.
+
+## Requirements
+
+### Requirement: Print the evidence packet of a workflow run
+
+`loopfab evidence <id>` SHALL print a Markdown packet for the recorded workflow run of the work item and exit 0. The packet SHALL start with a header naming the workflow, the run status, its end when it has one, the base commit, the build branch with the latest build or archive commit, and the change size from `git diff --shortstat` between them, followed by `## Scenarios`, `## Review` and `## Loop`. An ID with no workflow run SHALL exit 1, and outside a Git repository the command SHALL exit 2.
+
+#### Scenario: Finished feature run
+
+- **GIVEN** a `feature` run of `fix-widget` that ended `done` with build commit `c1`
+- **WHEN** the user runs `loopfab evidence fix-widget`
+- **THEN** the packet names the workflow, `end: done`, `loopfab/build/fix-widget c1` and the change size, and the command exits 0
+
+#### Scenario: Unknown run
+
+- **WHEN** the user runs `loopfab evidence missing`
+- **THEN** the command prints `no workflow run recorded for missing` and exits 1
+
+### Requirement: List scenario results in the packet
+
+`## Scenarios` SHALL show the latest verify step's outcome and, from its last round, each scenario's verdict line with its message, each regression and each dispute with its ruling. Without a verify step it SHALL say `no verify step`.
+
+#### Scenario: Verified run
+
+- **GIVEN** the latest verify step passed two scenarios
+- **WHEN** the packet is printed
+- **THEN** `## Scenarios` shows `outcome: passed` and a `[pass]` line for each scenario
+
+#### Scenario: No verify step
+
+- **GIVEN** a `fix` run
+- **WHEN** the packet is printed
+- **THEN** `## Scenarios` says `no verify step`
+
+### Requirement: List review results in the packet
+
+`## Review` SHALL show the latest review step's outcome and its findings. Without a review step it SHALL say `no review step`.
+
+#### Scenario: Clean review
+
+- **GIVEN** the latest review step ended clean
+- **WHEN** the packet is printed
+- **THEN** `## Review` shows the clean outcome
+
+### Requirement: Log the loop in the packet
+
+`## Loop` SHALL list every step in order with its stage and outcome, then count the builds, the builds after the first, the verify runs and how many failed, the review runs and how many had findings, and the approvals and rejections at gates.
+
+#### Scenario: Repaired run
+
+- **GIVEN** a run with steps spec, build, verify failed, repair, verify passed, review clean, archive
+- **WHEN** the packet is printed
+- **THEN** `## Loop` lists the seven steps and counts `builds: 2 (1 after feedback)` and `verify runs: 2 (1 failed)`
