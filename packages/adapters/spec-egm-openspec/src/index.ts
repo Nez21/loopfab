@@ -188,6 +188,8 @@ When brainstorming is necessary, follow \`${EGM}/skills/egm-brainstorm/SKILL.md\
 
 const NEW_CAPABILITY = `- A spec delta that creates a capability starts with a \`## Purpose\` of at least one full sentence (50 characters or more) saying what the capability is for; archiving copies it into the new spec, and a missing Purpose fails the archive.`
 
+const TESTABLE_SCENARIOS = `- Every scenario states its trigger and an outcome an automated acceptance test can observe through a public interface, such as command output, an exit code, a file, a Git ref or an API response. Name concrete values; do not describe qualities such as "correctly", "properly" or "quickly". Verify turns each ADDED or MODIFIED scenario into a test, and a scenario it cannot test costs a verify run.`
+
 const draftPrompt = (item: WorkItem) => {
     const directory = directoryOf(item)
 
@@ -202,6 +204,7 @@ Loopfab integration:
 - Use the interview instructions supplied by Loopfab for questions and scope decisions, not the skills' chat or section-approval steps. Carry the user's answers into the OpenSpec artifacts.
 - Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
 ${NEW_CAPABILITY}
+${TESTABLE_SCENARIOS}
 - Before handing the draft back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Issue:
@@ -222,6 +225,7 @@ Loopfab integration:
 - Write only under \`${directory}/\`; record decisions in those artifacts.
 - Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
 ${NEW_CAPABILITY}
+${TESTABLE_SCENARIOS}
 - Before handing the revision back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Feedback:

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The OpenSpec draft and revision prompts ask that every scenario name an outcome an automated acceptance test can observe, with concrete values, so verify has fewer scenarios to declare not testable or dispute as ambiguous.
 - `loopfab evidence <id>` prints the evidence packet of a workflow run as Markdown: the build branch and change size, the scenario results of the latest verify step, the latest review result, and a loop log of every step with counts of builds after feedback, failed verify runs, reviews with findings and gate decisions. It is read from the run records, not stored; an unknown run exits 1.
 - A build that disagrees with a failing acceptance test can dispute it in `.loopfab-build/disputes.md`, quoting the scenario. On the next verify run a fresh agent turn rules on each dispute: `test-wrong` rewrites that test, `code-wrong` keeps the failure, and `spec-ambiguous` ends verify `plan-disputed` (exit 4), which the `feature` workflow sends to a new `clarify` spec step. `loopfab verify` prints `[dispute]` lines and summaries count disputes.
 - A workflow ends `stalled` (exit 4) when a failed verify step follows a failed one without fewer failing scenarios and regressions, instead of repairing until the step budget runs out. `loopfab status` shows each verify step's failing count.

@@ -242,6 +242,21 @@ describe('OpenSpec archive', () => {
             expect(spec.revise({ id: 'add-farewell', body: 'x' }, 'y').prompt).toContain('## Purpose')
         }).pipe(Effect.provide(makeOpenSpec())),
     )
+
+    it.effect('asks for scenarios an acceptance test can observe', () =>
+        Effect.gen(function* () {
+            const spec = yield* Spec
+            const prompts = [
+                spec.draft({ id: 'add-farewell', body: 'x' }).prompt,
+                spec.revise({ id: 'add-farewell', body: 'x' }, 'y').prompt,
+            ]
+
+            for (const prompt of prompts) {
+                expect(prompt).toContain('an outcome an automated acceptance test can observe')
+                expect(prompt).toContain('Name concrete values')
+            }
+        }).pipe(Effect.provide(makeOpenSpec())),
+    )
 })
 
 describe('OpenSpec check output', () => {
