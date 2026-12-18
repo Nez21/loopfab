@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { WriteStream } from 'node:tty'
 
 import { expect, it } from '@effect/vitest'
 import { makeCodexAgent } from '@loopfab/agent-codex'
@@ -8,12 +9,244 @@ import { Agent, reportEvent, withEventSource } from '@loopfab/contracts'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { Cause, ConfigProvider, Deferred, Effect, Exit, Fiber, Stream, Terminal } from 'effect'
 import { TestClock } from 'effect/testing'
+import { vi } from 'vitest'
 
 import { output, runWithOutput, streamOutput } from '../output.ts'
 import { planningLines, questionLines } from '../summary.ts'
 
 const secret = 's[ec]ret.$&'
 const configured = ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENAI_API_KEY: secret }))
+
+it.effect('uses one heading and numbers turns independently within each stage and step', () =>
+    Effect.gen(function* () {
+        const lines: string[] = []
+        yield* runWithOutput(
+            false,
+            'build',
+            (_, text) => Effect.sync(() => void lines.push(text)),
+            () =>
+                Effect.gen(function* () {
+                    yield* withEventSource(reportEvent({ type: 'question.asked', data: { questions: [] } }), {
+                        workItem: 'hidden',
+                        stage: 'build',
+                        turn: 'hidden',
+                    })
+                    yield* Effect.forEach(
+                        [
+                            { workItem: 'widget', stage: 'build', step: 'build' },
+                            { stage: 'build', turn: 'a', vm: 'vm-a' },
+                            { stage: 'build', step: 'build', turn: 'b' },
+                            { stage: 'build', step: 'build', turn: 'a' },
+                            { stage: 'build', step: 'repair', turn: 'c' },
+                            { stage: 'verify', step: 'repair', turn: 'd' },
+                            { step: 'repair', group: 'group-1', reviewer: 'r1' },
+                            {
+                                stage: 'review',
+                                step: 'review',
+                                turn: 'e',
+                                turnLabel: 'review-g1-r1',
+                                group: 'g1',
+                                reviewer: 'r1',
+                            },
+                            { stage: 'review', turn: 'f', turnLabel: 'review-g2-r1', group: 'g2', reviewer: 'r1' },
+                            { stage: 'review', turn: 'g' },
+                        ],
+                        (source) => withEventSource(reportEvent({ type: 'stage.started', data: {} }), source),
+                    )
+                    yield* reportEvent({ type: 'stage.started', data: {} })
+
+                    return { workItem: 'widget', outcome: 'published', exitCode: 0 }
+                }),
+        )
+        expect(lines.join('')).toBe(
+            [
+                'widget: [build] stage.started',
+                '[build t1] stage.started',
+                '[build t2] stage.started',
+                '[build t1] stage.started',
+                '[build/repair t1] stage.started',
+                '[verify/repair t1] stage.started',
+                '[repair group-1 r1] stage.started',
+                '[review review-g1-r1] stage.started',
+                '[review review-g2-r1] stage.started',
+                '[review t3] stage.started',
+                'stage.started',
+                '[build] command.ended published (exit 0)',
+                '',
+            ].join('\n'),
+        )
+    }).pipe(Effect.provide(configured)),
+)
+
+it.effect.each([false, true])('renders shell transcripts and limits only human command output (json: %s)', (json) =>
+    Effect.gen(function* () {
+        const captured = `${secret}\u{1B}[2J\n\n  ::error::fake\n##[warning]fake\nfive\nsix\nseven\n`
+        const lines: string[] = []
+        yield* runWithOutput(
+            json,
+            'build',
+            (_, text) => Effect.sync(() => void lines.push(text)),
+            () =>
+                withEventSource(
+                    Effect.gen(function* () {
+                        yield* reportEvent({ type: 'agent.message', data: { itemId: '1', text: 'first\nsecond' } })
+                        yield* reportEvent({
+                            type: 'agent.command.started',
+                            data: { itemId: '2', command: '/bin/sh\t-lc\t"echo\tready"' },
+                        })
+                        yield* reportEvent({
+                            type: 'agent.command.ended',
+                            data: {
+                                itemId: '2',
+                                command: "/bin/bash -lc 'echo ready\n\necho done\n'",
+                                exitCode: 1,
+                                output: captured,
+                            },
+                        })
+                        yield* reportEvent({
+                            type: 'agent.command.ended',
+                            data: { itemId: '3', command: "/bin/sh -lc 'echo extra' other\n", output: 'tail\n' },
+                        })
+                        yield* reportEvent({ type: 'agent.message', data: { itemId: '4', text: 'hello' } }).pipe(
+                            Effect.andThen(
+                                reportEvent({
+                                    type: 'agent.command.ended',
+                                    data: { itemId: '5', command: 'true', exitCode: 0, output: '' },
+                                }),
+                            ),
+                        )
+
+                        return { outcome: 'published', exitCode: 0 }
+                    }),
+                    { workItem: '界界e\u{301}', stage: 'build', turn: 'a' },
+                ),
+        )
+
+        if (json) {
+            expect(JSON.parse(lines[2]!)).toMatchObject({
+                data: {
+                    command: "/bin/bash -lc 'echo ready\n\necho done\n'",
+                    output: captured.replace(secret, '[redacted]'),
+                    exitCode: 1,
+                },
+            })
+        } else {
+            expect(lines.join('')).toBe(
+                [
+                    '界界e\u{301}: [build t1] > first',
+                    '                  second',
+                    String.raw`[build t1] $ echo\u{9}ready`,
+                    '[build t1] $ echo ready',
+                    ' '.repeat(11),
+                    '           echo done (exit 1)',
+                    String.raw`           [redacted]\u{1b}[2J`,
+                    ' '.repeat(11),
+                    '|              ::error::fake',
+                    '|            ##[warning]fake',
+                    '           five',
+                    '           … 2 more lines',
+                    "[build t1] $ /bin/sh -lc 'echo extra' other",
+                    '           tail',
+                    '[build t1] > hello',
+                    '[build t1] $ true (exit 0)',
+                    '[build] command.ended published (exit 0)',
+                    '',
+                ].join('\n'),
+            )
+        }
+    }).pipe(
+        Effect.provide(
+            ConfigProvider.layer(
+                ConfigProvider.fromUnknown({
+                    OPENAI_API_KEY: secret,
+                    GITHUB_ACTIONS: 'true',
+                }),
+            ),
+        ),
+    ),
+)
+
+it.for([
+    { tty: true, force: undefined, noColor: undefined, color: true },
+    { tty: false, force: undefined, noColor: undefined, color: false },
+    { tty: true, force: undefined, noColor: '1', color: false },
+    { tty: false, force: '1', noColor: '1', color: true },
+])('follows destination color policy (%j)', async ({ tty, force, noColor, color }, context) => {
+    vi.stubEnv('FORCE_COLOR', force)
+    vi.stubEnv('NO_COLOR', noColor)
+    context.onTestFinished(() => {
+        vi.unstubAllEnvs()
+    })
+    const stdout = new PassThrough()
+
+    if (tty) {
+        Object.assign(stdout, {
+            isTTY: true,
+            getColorDepth: () =>
+                WriteStream.prototype.getColorDepth({ TERM: 'xterm-256color', ...(noColor && { NO_COLOR: noColor }) }),
+        })
+    }
+
+    let actual = ''
+    stdout.setEncoding('utf8').on('data', (text: string) => {
+        actual += text
+    })
+    await expect(
+        Effect.runPromise(
+            runWithOutput(false, 'build', streamOutput(stdout, new PassThrough()), () =>
+                withEventSource(
+                    Effect.gen(function* () {
+                        yield* reportEvent({ type: 'stage.started', data: {} })
+                        yield* withEventSource(
+                            Effect.gen(function* () {
+                                yield* reportEvent({
+                                    type: 'agent.message',
+                                    data: { itemId: '1', text: 'ready\n::error::fake' },
+                                })
+                                yield* reportEvent({
+                                    type: 'agent.command.ended',
+                                    data: { itemId: '2', command: 'make check', exitCode: 1, output: 'details' },
+                                })
+                            }),
+                            { turn: 'a' },
+                        )
+                        yield* reportEvent({ type: 'check.ended', data: { name: 'lint', outcome: 'failed' } })
+                        yield* reportEvent({ type: 'turn.ended', data: { outcome: 'refused' } })
+                        yield* Effect.forEach(
+                            ['quota', 'published', 'clean', 'passed', 'archived', 'skipped'],
+                            (outcome) => reportEvent({ type: 'stage.ended', data: { outcome } }),
+                        )
+
+                        return { outcome: 'failed', exitCode: 4 }
+                    }),
+                    { stage: 'build' },
+                ),
+            ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ GITHUB_ACTIONS: 'true' })))),
+        ),
+    ).rejects.toMatchObject({ _tag: 'RunEnded', code: 4 })
+    const dim = (text: string) => (color ? `\u{1B}[2m${text}\u{1B}[22m` : text)
+    const cyan = (text: string) => (color ? `\u{1B}[36m${text}\u{1B}[39m` : text)
+    const red = (text: string) => (color ? `\u{1B}[31m${text}\u{1B}[39m` : text)
+    const build = dim('[build]')
+    const turn = dim('[build t1]')
+    expect(actual).toBe(
+        [
+            `${build} stage.started`,
+            `${turn} ${cyan('> ready')}`,
+            `|            ${cyan('::error::fake')}`,
+            `${turn} ${cyan('$ make check')} ${red('(exit 1)')}`,
+            `           ${cyan('details')}`,
+            `${build} check.ended lint ${red('failed')}`,
+            `${build} turn.ended ${red('refused')}`,
+            `${build} stage.ended ${red('quota')}`,
+            ...['published', 'clean', 'passed', 'archived', 'skipped'].map(
+                (outcome) => `${build} stage.ended ${outcome}`,
+            ),
+            `${build} command.ended ${red('failed')} ${red('(exit 4)')}`,
+            '',
+        ].join('\n'),
+    )
+})
 
 it.effect.each([false, true])('labels events and protects managed secrets (json: %s)', (json) => {
     const bytes = { stdout: '', stderr: '' }
@@ -75,11 +308,16 @@ it.effect.each([false, true])('labels events and protects managed secrets (json:
             expect(events[2]).toMatchObject({ type: 'command.ended', data: { outcome: 'published', exitCode: 0 } })
             expect(bytes.stderr).toBe('summary [redacted]\ndiagnostic [redacted]\n')
         } else {
-            expect(bytes.stdout).toContain(
-                '[widget / build / compile / vm-1 / turn-1] agent.message first [redacted]\n',
-            )
-            expect(bytes.stdout).toContain(
-                '[widget / build / compile / vm-2 / turn-1] agent.message second\\u{1b}[2J\n',
+            expect(bytes.stdout).toBe(
+                [
+                    'widget: [build/compile t1] > first [redacted]',
+                    String.raw`                           second\u{1b}[2J`,
+                    '[build/compile t1] > first [redacted]',
+                    String.raw`                   second\u{1b}[2J`,
+                    'summary [redacted]',
+                    '[build] command.ended published (exit 0)',
+                    '',
+                ].join('\n'),
             )
             expect(bytes.stdout).toContain('summary [redacted]\n')
             expect(bytes.stdout.match(/command\.ended published \(exit 0\)/g)).toHaveLength(1)
@@ -192,6 +430,13 @@ it.effect.each([false, true])(
                             type: 'published',
                             data: { branch: 'loopfab/command', commit: 'command' },
                         })
+                        yield* withEventSource(
+                            reportEvent({
+                                type: 'review.group.ended',
+                                data: { name: 'lens-command\u{1B}', outcome: 'passed', exitCode: 0 },
+                            }),
+                            { stage: 'review', group: 'lens-command\u{1B}' },
+                        )
 
                         return { outcome: 'paused', exitCode: 0 }
                     }),
@@ -213,13 +458,19 @@ it.effect.each([false, true])(
                         data: { ref: 'refs/[redacted]', revision: '[redacted]', status: 'paused' },
                     },
                     { type: 'published', data: { branch: 'loopfab/[redacted]', commit: '[redacted]' } },
+                    {
+                        type: 'review.group.ended',
+                        group: 'lens-[redacted]\u{1B}',
+                        data: { name: 'lens-command\u{1B}', outcome: 'passed', exitCode: 0 },
+                    },
                     { type: 'command.ended', stage: 'command' },
                 ])
             } else {
                 expect(lines).toEqual([
-                    '[[redacted] / command / [redacted] / command / command] agent.command.started echo [redacted]\n',
-                    '[] run.state.saved refs/[redacted] [redacted] paused\n',
-                    '[] published loopfab/[redacted] [redacted]\n',
+                    '[redacted]: [command t1] $ echo [redacted]\n',
+                    'run.state.saved refs/[redacted] [redacted] paused\n',
+                    'published loopfab/[redacted] [redacted]\n',
+                    String.raw`[review lens-[redacted]\u{1b}] review.group.ended lens-[redacted]\u{1b} passed 0` + '\n',
                     '[command] command.ended paused (exit 0)\n',
                 ])
             }
@@ -265,7 +516,8 @@ it.effect('labels every guest line, stops GitHub workflow commands and prints te
                 '[spec] ::error::fake',
                 '[spec] finished',
                 '[spec] ::warning::fake',
-                '[spec] agent.message ::error::fake',
+                '[spec] > hello',
+                '|        ::error::fake',
                 '[spec] command.ended interrupted (exit 130)',
             ]),
         )

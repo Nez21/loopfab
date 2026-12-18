@@ -1,9 +1,11 @@
 import type { Writable } from 'node:stream'
+import { styleText } from 'node:util'
 
 import { EventReporter, reportEvent, withEventSource } from '@loopfab/contracts'
 import type { EventSource, RunEvent } from '@loopfab/contracts'
 import { Clock, Config, Console, Context, Effect, Fiber, Logger, Option, Redacted, Semaphore } from 'effect'
 import type { Terminal } from 'effect'
+import { CliOutput } from 'effect/cli'
 
 import { RunEnded } from './errors.ts'
 import { API_KEY_ENV } from './request.ts'
@@ -12,6 +14,7 @@ import { shellCommand } from './rerun.ts'
 type Channel = 'stdout' | 'stderr'
 type WriteOutput = ((channel: Channel, text: string) => Effect.Effect<void>) & {
     readonly closed?: Effect.Effect<never>
+    readonly stdout?: Writable
 }
 export type Protect = (text: string) => string
 type OutputLine = string | ((protect: Protect) => string)
@@ -48,59 +51,159 @@ const escapeDisplay = (text: string) =>
         .map((line) => escapeControls(line))
         .join('\n')
 
-const humanLines = (source: EventSource, event: RunEvent) => {
+const humanPrefix = () => {
+    let isHeaded = false
+    const turnsByStep = new Map<string, Map<string, number>>()
+
+    return (source: EventSource, protectedSource: EventSource) => {
+        const { stage, step, turn } = source
+        let ordinal: number | undefined
+
+        if (turn !== undefined) {
+            const key = JSON.stringify([stage, step ?? stage])
+            const turns = turnsByStep.get(key) ?? new Map<string, number>()
+            ordinal = turns.get(turn) ?? turns.size + 1
+            turns.set(turn, ordinal)
+            turnsByStep.set(key, turns)
+        }
+
+        const stageStep = [protectedSource.stage, step === stage ? undefined : protectedSource.step]
+            .filter(Boolean)
+            .join('/')
+        const { workItem, turnLabel, group, reviewer } = protectedSource
+        const labels = [
+            stageStep,
+            turnLabel ?? (ordinal === undefined ? undefined : `t${ordinal}`),
+            turnLabel === undefined ? group : undefined,
+            turnLabel === undefined ? reviewer : undefined,
+        ]
+            .filter(Boolean)
+            .join(' ')
+        const heading = !isHeaded && workItem ? escapeControls(workItem) + ': ' : ''
+        isHeaded ||= heading !== ''
+
+        return { heading, brackets: labels === '' ? '' : `[${escapeControls(labels)}]` }
+    }
+}
+
+const displayLines = (text: string) => text.replace(/\n$/, '').split('\n')
+
+const shellScript = (command: string) =>
+    /^\/bin\/(?:sh|bash)[ \t]+-lc[ \t]+(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)")$/.exec(command)
+
+const successfulStageOutcomes = new Set(['published', 'clean', 'passed', 'archived', 'skipped'])
+
+const humanLines = (
+    prefix: ReturnType<typeof humanPrefix>,
+    source: EventSource,
+    protectedSource: EventSource,
+    event: RunEvent,
+    protect: Protect,
+    protectCommands: Protect,
+    stream: Writable | undefined,
+) => {
     if (event.type === 'question.asked') {
         return ''
     }
 
-    const labels = [
-        source.workItem,
-        source.stage,
-        source.step,
-        source.vm,
-        source.turn,
-        source.group,
-        source.reviewer,
-        source.turnLabel,
-    ]
-        .filter((label) => label !== undefined)
-        .map((label) => escapeControls(label))
-    const prefix = `[${labels.join(' / ')}] ${event.type}`
-    const text = (() => {
-        switch (event.type) {
-            case 'command.ended': {
-                return `${event.data.outcome} (exit ${event.data.exitCode})`
-            }
+    const { heading, brackets } = prefix(source, protectedSource)
+    const style = (color: 'dim' | 'cyan' | 'red', text: string) =>
+        stream === undefined || text === '' ? text : styleText(color, text, { stream })
+    const separator = brackets === '' ? '' : ' '
+    const opening = heading + brackets + separator
+    const styledOpening = heading + style('dim', brackets) + separator
+    const indent = ' '.repeat(CliOutput.displayWidth(opening))
+    const render = (lines: string[], styledLines = lines) =>
+        lines
+            .map((line, index) => {
+                const plain = (index === 0 ? opening : indent) + line
+                const shielded = protectCommands(plain)
+                const shield = shielded.slice(0, shielded.length - plain.length)
 
-            case 'agent.message': {
-                return event.data.text
-            }
+                return shield + (index === 0 ? styledOpening : indent) + styledLines[index] + '\n'
+            })
+            .join('')
 
-            case 'agent.command.started': {
-                return event.data.command
-            }
+    switch (event.type) {
+        case 'agent.message': {
+            const [first, ...rest] = displayLines(escapeDisplay(event.data.text))
 
-            case 'agent.command.ended': {
-                return [
-                    event.data.exitCode === undefined
-                        ? event.data.command
-                        : `${event.data.command} (exit ${event.data.exitCode})`,
-                    event.data.output,
-                ]
-                    .filter((line) => line !== undefined)
-                    .join('\n')
-            }
+            const lines = ['> ' + first, ...rest]
 
-            default: {
-                return Object.values(event.data).join(' ')
-            }
+            return render(
+                lines,
+                lines.map((line) => style('cyan', line)),
+            )
         }
-    })()
 
-    return text
-        .split('\n')
-        .map((line) => `${prefix}${line === '' ? '' : ' ' + escapeControls(line)}\n`)
-        .join('')
+        case 'agent.command.started':
+
+        case 'agent.command.ended': {
+            const { command } = event.data
+            const wrapper = shellScript(command)
+            const [first, ...rest] = displayLines(escapeDisplay(wrapper?.[1] ?? wrapper?.[2] ?? command))
+            const lines = ['$ ' + first, ...rest]
+            const styled = lines.map((line) => style('cyan', line))
+
+            if (event.type === 'agent.command.ended') {
+                const { exitCode, output } = event.data
+
+                if (exitCode !== undefined) {
+                    const suffix = '(exit ' + exitCode + ')'
+                    lines[lines.length - 1] += ' ' + suffix
+                    styled[styled.length - 1] += ' ' + style(exitCode === 0 ? 'cyan' : 'red', suffix)
+                }
+
+                if (output) {
+                    const captured = displayLines(escapeDisplay(output))
+                    const visible = captured.slice(0, 5)
+
+                    if (captured.length > 5) {
+                        visible.push('… ' + (captured.length - 5) + ' more lines')
+                    }
+
+                    lines.push(...visible)
+                    styled.push(...visible.map((line) => style('cyan', line)))
+                }
+            }
+
+            return render(lines, styled)
+        }
+
+        default: {
+            const entries = Object.entries(event.data)
+            const fields =
+                event.type === 'command.ended'
+                    ? [
+                          ['outcome', event.data.outcome],
+                          ['exit', '(exit ' + event.data.exitCode + ')'],
+                      ]
+                    : entries
+            const plain = fields.map(([key, value]) => {
+                const text = String(value ?? '')
+
+                return escapeDisplay(key === 'name' ? protect(text) : text)
+            })
+            const styled = fields.map(([key, value], index) => {
+                const isFailure =
+                    (key === 'outcome' &&
+                        (value === 'failed' ||
+                            value === 'refused' ||
+                            (event.type === 'stage.ended' && !successfulStageOutcomes.has(event.data.outcome)))) ||
+                    (key === 'exit' && event.type === 'command.ended' && event.data.exitCode !== 0)
+
+                return isFailure ? style('red', plain[index]!) : plain[index]!
+            })
+
+            const lifecycleLines = (parts: string[]) => {
+                const text = parts.join(' ').replace(/\n$/, '')
+
+                return (event.type + (text === '' ? '' : ' ' + text)).split('\n')
+            }
+
+            return render(lifecycleLines(plain), lifecycleLines(styled))
+        }
+    }
 }
 
 interface CommandResult {
@@ -277,7 +380,7 @@ export const streamOutput = (stdout: Writable, stderr: Writable) => {
         })
     })
 
-    return Object.assign(write, { closed })
+    return Object.assign(write, { closed, stdout })
 }
 
 const protectWorkflowCommands = (text: string) => text.replaceAll(/^(?=[^\S\r\n]*(?:::|##\[))/gm, '| ')
@@ -314,6 +417,7 @@ export const runWithOutput = <R>(
             const context = yield* Effect.context<never>()
             const send = (channel: Channel, text: string) =>
                 (channel === 'stdout' ? stdout : stderr).withPermit(write(channel, protectCommands(text)))
+            const prefix = humanPrefix()
             let sequence = 0
 
             const reporter = (source: EventSource, event: RunEvent) =>
@@ -338,7 +442,15 @@ export const runWithOutput = <R>(
                                       timestamp: new Date(now).toISOString(),
                                       sequence: ++sequence,
                                   }) + '\n'
-                                : humanLines(protectedSource, protectedEvent)
+                                : humanLines(
+                                      prefix,
+                                      source,
+                                      protectedSource,
+                                      protectedEvent,
+                                      protect,
+                                      protectCommands,
+                                      write.stdout,
+                                  )
 
                             if (text !== '') {
                                 yield* write('stdout', text)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Breaking:** Default CLI events show the work item once, use compact stage and turn prefixes, and display agent messages and commands with `>` and `$`. Command results show up to five captured lines, and terminal colors distinguish failures. Use `--json` for machine-readable events and full command output.
 - The verify conformance prompt defines each severity. `critical` and `high` are for behaviour the change describes; a finding about input the change does not describe is `medium` at most, so edge cases no longer fail verify on their own.
 - The verify agent may declare in `.loopfab-verify/preserved.md` that a scenario only keeps existing behaviour. Its test passing on base and head then counts as `pass` with reason `preserved` instead of `inconclusive`; any other result is judged as before.
 - `loopfab status --stage <stage>` filters recorded runs to `spec`, `build`, `review`, `verify` or `workflow`.

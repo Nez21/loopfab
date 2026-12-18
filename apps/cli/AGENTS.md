@@ -18,6 +18,14 @@ The `loopfab` command. It is the only package that picks concrete Layers: `Sandb
 - Exit codes: 0 published, 1 failure, 2 refused, 3 quota, 4 any other outcome, 5 questions waiting for answers.
 - Unit tests use the sandbox fake and injected stations: `pnpm nx test @loopfab/cli`.
 
+## Event output
+
+The first visible event with a work item starts with its ID, as in `widget: [build] stage.started`. Later events use compact prefixes such as `[verify/repair]` for a distinct workflow step and `[build t1]` for a turn. Turns are numbered by first appearance within each stage and step. A reviewer label takes the place of the turn number and group and reviewer IDs, as in `[review review-g1-r1]`.
+
+Agent messages use `>`, and shell commands use `$`, as in `[build t1] $ echo ready`. Command results show the exit code when available and up to five captured lines. Continuation lines align after the source prefix. Agent text and captured output receive managed-secret redaction and control escaping. Keep repositories with files you cannot expose in CI logs out of these runs.
+
+Node's `styleText` follows the stdout stream and environment. Color-capable terminals show dim prefixes, cyan transcripts and red failure outcomes and nonzero command exits. Pipes are plain by default. `NO_COLOR=1` disables terminal colors, and `FORCE_COLOR=1` enables colors even on pipes and takes precedence over `NO_COLOR`. Use `--json` for machine-readable events, full captured output and original VM and turn identifiers.
+
 ## Real end-to-end smoke
 
 Build the agent image as documented in `images/agent-codex/AGENTS.md`, then:
