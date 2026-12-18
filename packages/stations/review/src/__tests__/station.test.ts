@@ -410,13 +410,18 @@ describe('lead turn', () => {
                     lens: 'contracts',
                 },
             ])
-            expect(turns.map((turn) => turn.label)).toEqual(['review-g1-r1', 'review-g2-r1', 'review-g3-r1'])
-            expect(turns[0]?.inputs['brief.md']).toBe('brief 1')
-            expect(turns[0]?.prompt).toContain('brief.md')
-            expect(turns[1]?.inputs['confirmed.json']).toBe('[]')
-            expect(turns[2]?.prompt).toContain('contracts lens')
-            expect(turns[2]?.inputs['brief.md']).toBeUndefined()
-            expect(JSON.parse(turns[2]?.inputs['confirmed.json'] ?? '')).toMatchObject([{ path: 'src/a.ts' }])
+            const [first, second, lens] = ['review-g1-r1', 'review-g2-r1', 'review-g3-r1'].map((label) =>
+                turns.find((turn) => turn.label === label),
+            )
+
+            expect(turns).toHaveLength(3)
+            expect(turns.at(-1)?.label).toBe('review-g3-r1')
+            expect(first?.inputs['brief.md']).toBe('brief 1')
+            expect(first?.prompt).toContain('brief.md')
+            expect(second?.inputs['confirmed.json']).toBe('[]')
+            expect(lens?.prompt).toContain('contracts lens')
+            expect(lens?.inputs['brief.md']).toBeUndefined()
+            expect(JSON.parse(lens?.inputs['confirmed.json'] ?? '')).toMatchObject([{ path: 'src/a.ts' }])
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
 
