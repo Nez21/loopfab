@@ -702,7 +702,7 @@ const finding = (severity: string) => ({
 const conformanceFixture = (
     context: TestContext,
     report: () => string | void,
-    agent: (label: string) => Effect.Effect<void, Quota | AgentError> = () => Effect.void,
+    agent: (label: string, prompt: string) => Effect.Effect<void, Quota | AgentError> = () => Effect.void,
 ) => {
     const fixture = repositoryFixture(context)
     const candidate = writeTests(fixture)
@@ -718,11 +718,11 @@ const conformanceFixture = (
     const input = {
         ...withConformance(fixture.input),
         bindAgent: (machine: { readonly name: string }) =>
-            makeAgentFake(() => {
+            makeAgentFake((prompt) => {
                 const label = machine.name.replace(/-[^-]+$/u, '')
                 labels.push(label)
 
-                return agent(label)
+                return agent(label, prompt)
             }),
     }
 
@@ -730,6 +730,30 @@ const conformanceFixture = (
 }
 
 describe('verify conformance', () => {
+    it.effect('defines the severities in the conformance prompt', (context) =>
+        Effect.gen(function* () {
+            const prompts: string[] = []
+            const { vm, input } = conformanceFixture(
+                context,
+                () => reportOf(),
+                (label, prompt) =>
+                    Effect.sync(() => {
+                        if (label === 'verify-conformance') {
+                            prompts.push(prompt)
+                        }
+                    }),
+            )
+
+            yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(prompts).toHaveLength(1)
+            expect(prompts[0]).toContain('- "critical": a behaviour the change describes is broken')
+            expect(prompts[0]).toContain('- "low": naming, clarity or style.')
+            expect(prompts[0]).toContain('A finding about input the change does not describe is "medium" at most.')
+            expect(prompts[0]).toContain('When unsure between two levels, use the lower one.')
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
     it.effect('fails verify on a high conformance finding anchored in the code', (context) =>
         Effect.gen(function* () {
             const { vm, input, labels } = conformanceFixture(context, () => reportOf(finding('high')))

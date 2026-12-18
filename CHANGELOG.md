@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The verify conformance prompt defines each severity. `critical` and `high` are for behaviour the change describes; a finding about input the change does not describe is `medium` at most, so edge cases no longer fail verify on their own.
 - The verify agent may declare in `.loopfab-verify/preserved.md` that a scenario only keeps existing behaviour. Its test passing on base and head then counts as `pass` with reason `preserved` instead of `inconclusive`; any other result is judged as before.
 - `loopfab status --stage <stage>` filters recorded runs to `spec`, `build`, `review`, `verify` or `workflow`.
 - `loopfab evidence` counts interventions: `outside commits: N` in the header for commits on the build branch after the run's latest commit (or `branch missing`/`branch rewritten`), and `branch conflicts: N` in `## Loop`.
