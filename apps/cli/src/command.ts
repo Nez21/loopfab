@@ -559,9 +559,25 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
 
     const status = Command.make(
         'status',
-        { id: Argument.String('id').pipe(Argument.withDescription('Run ID'), Argument.optional) },
-        Effect.fn(function* ({ id }) {
-            const lines = yield* showStatus(process.cwd(), id).pipe(
+        {
+            id: Argument.String('id').pipe(Argument.withDescription('Run ID'), Argument.optional),
+            stage: Flag.String('stage').pipe(Flag.withDescription('Filter runs by stage'), Flag.optional),
+        },
+        Effect.fn(function* ({ id, stage }) {
+            if (Option.isSome(stage) && !['spec', 'build', 'review', 'verify', 'workflow'].includes(stage.value)) {
+                return yield* writeDiagnostic(
+                    write,
+                    'refused: stage must be one of spec, build, review, verify, workflow',
+                ).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))))
+            }
+
+            if (Option.isSome(stage) && Option.isSome(id)) {
+                return yield* writeDiagnostic(write, 'refused: --stage cannot be combined with an ID').pipe(
+                    Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                )
+            }
+
+            const lines = yield* showStatus(process.cwd(), id, stage).pipe(
                 Effect.catchTags({
                     Refused: (refused) =>
                         writeDiagnostic(write, `refused: ${refused.reason}`).pipe(

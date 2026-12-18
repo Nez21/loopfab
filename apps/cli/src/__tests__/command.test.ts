@@ -4,20 +4,25 @@ import { join } from 'node:path'
 import { NodeServices } from '@effect/platform-node'
 import { describe, expect, it } from '@effect/vitest'
 import type { BuildInput } from '@loopfab/build'
-import { Quota } from '@loopfab/contracts'
+import { runBuild } from '@loopfab/build'
+import { Quota, RunState } from '@loopfab/contracts'
 import { makeAgentFake } from '@loopfab/contracts/testing'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import { runSpec } from '@loopfab/spec'
 import type { SpecInput } from '@loopfab/spec'
+import { makeGitRunState } from '@loopfab/state-gitref'
 import { ConfigProvider, Console, Effect, Layer, Option } from 'effect'
 import { Command } from 'effect/cli'
 import { vi } from 'vitest'
 
 import { makeCli } from '../command.ts'
+import { runIssue } from '../run.ts'
+import { specIssue } from '../spec.ts'
 
 import { IMAGE, repositoryFixture, write } from './fixture.ts'
 
 const MAIN = join(import.meta.dirname, '..', 'main.ts')
+const quotaAgent = () => makeAgentFake(() => Effect.fail(new Quota()))
 const {
     FORCE_COLOR: _forceColor,
     OPENAI_API_KEY: _key,
@@ -35,9 +40,113 @@ describe('loopfab status', () => {
 
         expect(execFileSync('node', [MAIN, 'status'], { cwd: repository, encoding: 'utf8' })).toBe('no runs recorded\n')
     })
+
+    it.effect(
+        'filters recorded stages through the command and preserves their order',
+        (context) =>
+            Effect.gen(function* () {
+                const { repository, request, git } = repositoryFixture(context)
+                yield* runIssue(request, (input) => runBuild({ ...input, bindAgent: quotaAgent }))
+                const { check: _check, maxRepairs: _maxRepairs, ...specRequest } = request
+                yield* specIssue(
+                    {
+                        ...specRequest,
+                        checkTimeoutSeconds: Option.some(1),
+                        maxRepairs: Option.some(0),
+                        maxQuestionRounds: Option.some(1),
+                        answers: Option.none(),
+                    },
+                    (input) => runSpec({ ...input, bindAgent: quotaAgent }),
+                )
+                git('add', 'issues')
+                git('commit', '-m', 'issue')
+                write(repository, 'issues/other.md', 'Another.\n')
+                yield* runIssue({ ...request, issue: 'issues/other.md' }, (input) =>
+                    runBuild({ ...input, bindAgent: quotaAgent }),
+                )
+
+                const run = (args: string[]) =>
+                    spawnSync('node', [MAIN, 'status', ...args], { cwd: repository, encoding: 'utf8', env: childEnv })
+                const empty = run(['--stage', 'review'])
+                expect(empty.status).toBe(0)
+                expect(empty.stdout).toBe('no review runs recorded\n')
+
+                for (const [stage, file, progress] of [
+                    ['review', 'progress.json', { version: 1, base: 'base', head: 'head', groups: [] }],
+                    [
+                        'verify',
+                        'progress.json',
+                        { version: 1, base: 'base', head: 'head', planDigest: 'd', plan: [], repairs: 0, rounds: [] },
+                    ],
+                    [
+                        'workflow',
+                        'workflow.json',
+                        { version: 1, workflow: 'feature', base: 'base', issue: 'issue', steps: [] },
+                    ],
+                ] as const) {
+                    yield* Effect.gen(function* () {
+                        const state = yield* RunState
+                        const files = new Map([[file, new TextEncoder().encode(JSON.stringify(progress))]])
+                        yield* state.save(
+                            'fix-widget',
+                            { status: 'running', checkpoint: Option.none(), files },
+                            Option.none(),
+                        )
+                    }).pipe(Effect.provide(makeGitRunState(repository, stage)))
+                }
+
+                const listing = [
+                    'spec\tfix-widget\tpaused\tquota',
+                    'build\tfix-widget\tpaused\tquota',
+                    'build\tother\tpaused\tquota',
+                    'review\tfix-widget\trunning\tin progress',
+                    'verify\tfix-widget\trunning\tin progress',
+                    'workflow\tfix-widget\trunning\tstarting',
+                ]
+                const all = run([])
+                expect(all.status).toBe(0)
+                expect(all.stdout).toBe(listing.join('\n') + '\n')
+
+                for (const stage of ['spec', 'build', 'review', 'verify', 'workflow']) {
+                    const result = run(['--stage', stage])
+                    const matching = listing.filter((line) => line.startsWith(`${stage}\t`))
+                    expect(result.status).toBe(0)
+                    expect(result.stdout).toBe(
+                        (matching.length === 0 ? `no ${stage} runs recorded` : matching.join('\n')) + '\n',
+                    )
+                }
+            }).pipe(
+                Effect.provide(
+                    makeSandboxFake({
+                        scripts: [
+                            { argv: ['git'], reply: {} },
+                            { argv: ['rm'], reply: {} },
+                        ],
+                    }).layer,
+                ),
+            ),
+        30_000,
+    )
 })
 
 describe('invalid arguments', () => {
+    it('refuses an invalid status stage and names the accepted stages', () => {
+        const result = spawnSync('node', [MAIN, 'status', '--stage', 'archive'], { encoding: 'utf8', env: childEnv })
+
+        expect(result.status).toBe(2)
+
+        for (const stage of ['spec', 'build', 'review', 'verify', 'workflow']) {
+            expect(result.stderr).toContain(stage)
+        }
+    })
+
+    it('refuses a status stage combined with an ID', () => {
+        const result = spawnSync('node', [MAIN, 'status', 'a', '--stage', 'build'], { encoding: 'utf8', env: childEnv })
+
+        expect(result.status).toBe(2)
+        expect(result.stderr).toContain('--stage cannot be combined with an ID')
+    })
+
     it('keeps stdout free of help text with --json', () => {
         const result = spawnSync('node', [MAIN, 'build', '--json', '--bogus'], { encoding: 'utf8', env: childEnv })
 

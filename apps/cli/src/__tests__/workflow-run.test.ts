@@ -557,6 +557,10 @@ describe('workflow status and exit codes', () => {
             yield* runAll(request, fake.stations)
 
             expect(yield* showStatus(repository, Option.none())).toEqual(['workflow\tfix-widget\tpaused\tat build'])
+            const listing = yield* showStatus(repository, Option.none())
+            expect(yield* showStatus(repository, Option.none(), Option.some('workflow'))).toEqual(
+                listing.filter((line) => line.startsWith('workflow\t')),
+            )
             expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
                 'run: fix-widget',
                 'stage: workflow',

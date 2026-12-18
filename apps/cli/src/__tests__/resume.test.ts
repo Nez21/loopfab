@@ -91,6 +91,9 @@ describe('showStatus', () => {
             const { git, repository, request } = repositoryFixture(context)
 
             expect(yield* showStatus(repository, Option.none())).toEqual(['no runs recorded'])
+            expect(yield* showStatus(repository, Option.none(), Option.some('review'))).toEqual([
+                'no review runs recorded',
+            ])
 
             yield* runIssue(request, quota)
             git('add', 'issues')
@@ -183,6 +186,14 @@ describe('showStatus', () => {
                 'spec\tfix-widget\tpaused\tquota',
                 'build\tfix-widget\tpaused\tquota',
             ])
+            const listing = yield* showStatus(repository, Option.none())
+
+            for (const stage of ['spec', 'build']) {
+                expect(yield* showStatus(repository, Option.none(), Option.some(stage))).toEqual(
+                    listing.filter((line) => line.startsWith(`${stage}\t`)),
+                )
+            }
+
             expect(yield* showStatus(repository, Option.some('fix-widget'))).toEqual([
                 'run: fix-widget',
                 'stage: spec',

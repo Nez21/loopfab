@@ -131,10 +131,15 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
     return sections.flatMap((lines, index) => (index === 0 ? lines : ['', ...lines]))
 })
 
-const listRuns = Effect.fnUntraced(function* (repository: string) {
+const listRuns = Effect.fnUntraced(function* (repository: string, selected: Option.Option<string>) {
+    const includes = (stage: string) => Option.isNone(selected) || selected.value === stage
     const lines: string[] = []
 
     for (const stage of stages) {
+        if (!includes(stage.name)) {
+            continue
+        }
+
         yield* Effect.gen(function* () {
             const state = yield* RunState
             const runs = yield* state.list.pipe(Effect.mapError(unreadable))
@@ -150,47 +155,59 @@ const listRuns = Effect.fnUntraced(function* (repository: string) {
         }).pipe(Effect.provide(makeGitRunState(repository, stage.name)))
     }
 
-    yield* Effect.gen(function* () {
-        const state = yield* RunState
-        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+    if (includes(REVIEW_STAGE)) {
+        yield* Effect.gen(function* () {
+            const state = yield* RunState
+            const runs = yield* state.list.pipe(Effect.mapError(unreadable))
 
-        for (const summary of runs) {
-            const run = yield* loadReviewRun(summary.id).pipe(Effect.mapError(unreadable))
-            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: reviewOutcomeOf })
-            lines.push(`${REVIEW_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
-        }
-    }).pipe(Effect.provide(makeGitRunState(repository, REVIEW_STAGE)))
+            for (const summary of runs) {
+                const run = yield* loadReviewRun(summary.id).pipe(Effect.mapError(unreadable))
+                const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: reviewOutcomeOf })
+                lines.push(`${REVIEW_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
+            }
+        }).pipe(Effect.provide(makeGitRunState(repository, REVIEW_STAGE)))
+    }
 
-    yield* Effect.gen(function* () {
-        const state = yield* RunState
-        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+    if (includes(VERIFY_STAGE)) {
+        yield* Effect.gen(function* () {
+            const state = yield* RunState
+            const runs = yield* state.list.pipe(Effect.mapError(unreadable))
 
-        for (const summary of runs) {
-            const run = yield* loadVerify(summary.id).pipe(Effect.mapError(unreadable))
-            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: verifyOutcomeOf })
-            lines.push(`${VERIFY_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
-        }
-    }).pipe(Effect.provide(makeGitRunState(repository, VERIFY_STAGE)))
+            for (const summary of runs) {
+                const run = yield* loadVerify(summary.id).pipe(Effect.mapError(unreadable))
+                const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: verifyOutcomeOf })
+                lines.push(`${VERIFY_STAGE}\t${summary.id}\t${summary.status}\t${outcome}`)
+            }
+        }).pipe(Effect.provide(makeGitRunState(repository, VERIFY_STAGE)))
+    }
 
-    yield* Effect.gen(function* () {
-        const state = yield* RunState
-        const runs = yield* state.list.pipe(Effect.mapError(unreadable))
+    if (includes(WORKFLOW_NAMESPACE)) {
+        yield* Effect.gen(function* () {
+            const state = yield* RunState
+            const runs = yield* state.list.pipe(Effect.mapError(unreadable))
 
-        for (const summary of runs) {
-            const run = yield* showWorkflowRun(summary.id).pipe(Effect.mapError(unreadable))
-            const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: (shown) => shown.outcome })
-            lines.push(`${WORKFLOW_NAMESPACE}\t${summary.id}\t${summary.status}\t${outcome}`)
-        }
-    }).pipe(Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)))
+            for (const summary of runs) {
+                const run = yield* showWorkflowRun(summary.id).pipe(Effect.mapError(unreadable))
+                const outcome = Option.match(run, { onNone: () => 'unreadable', onSome: (shown) => shown.outcome })
+                lines.push(`${WORKFLOW_NAMESPACE}\t${summary.id}\t${summary.status}\t${outcome}`)
+            }
+        }).pipe(Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)))
+    }
 
-    return lines.length === 0 ? ['no runs recorded'] : lines
+    return lines.length === 0
+        ? [Option.isSome(selected) ? `no ${selected.value} runs recorded` : 'no runs recorded']
+        : lines
 })
 
-export const showStatus = Effect.fn('cli.status')(function* (cwd: string, id: Option.Option<string>) {
+export const showStatus = Effect.fn('cli.status')(function* (
+    cwd: string,
+    id: Option.Option<string>,
+    stage: Option.Option<string> = Option.none(),
+) {
     const repository = yield* repositoryOf(cwd)
 
     return yield* Option.match(id, {
-        onNone: () => listRuns(repository),
+        onNone: () => listRuns(repository, stage),
         onSome: (value) => showRun(repository, value),
     })
 })

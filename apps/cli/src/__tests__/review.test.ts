@@ -686,6 +686,9 @@ describe('loopfab status for reviews', () => {
             const list = yield* showStatus(repository, Option.none())
 
             expect(list).toContain('review\tfix-widget\tpaused\tquota')
+            expect(yield* showStatus(repository, Option.none(), Option.some('review'))).toEqual(
+                list.filter((line) => line.startsWith('review\t')),
+            )
 
             const shown = yield* showStatus(repository, Option.some('fix-widget'))
             const start = shown.indexOf('stage: review') - 1

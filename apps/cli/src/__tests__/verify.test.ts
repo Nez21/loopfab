@@ -524,6 +524,9 @@ describe('loopfab status for verify runs', () => {
             const list = yield* showStatus(repository, Option.none())
 
             expect(list).toContain('verify\tfix-widget\tfinished\tskipped')
+            expect(yield* showStatus(repository, Option.none(), Option.some('verify'))).toEqual(
+                list.filter((line) => line.startsWith('verify\t')),
+            )
 
             const shown = yield* showStatus(repository, Option.some('fix-widget'))
             const start = shown.indexOf('stage: verify') - 1
