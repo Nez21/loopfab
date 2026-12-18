@@ -127,15 +127,6 @@ A build step with `feedback: true` SHALL start from the latest published build c
 - **WHEN** a feedback build step publishes after a review with findings
 - **THEN** `loopfab/build/<id>` points at a commit whose parent is the reviewed build commit
 
-### Requirement: Send conformance findings to the build
-
-A workflow review step SHALL pass the spec adapter's conformance description, and a `findings` outcome SHALL list conformance findings in the workflow feedback after the code findings.
-
-#### Scenario: Conformance feedback
-
-- **WHEN** a review step finds an unfinished task and routes to a feedback build step
-- **THEN** that build's prompt names the task
-
 ### Requirement: Send clusters to the build
 
 When a review step ends with findings and has clusters, the feedback a workflow sends to the next build SHALL list the clusters with their causes, fix directions and member findings.
@@ -264,7 +255,7 @@ An archive step SHALL pass the archive station the tests of the workflow's lates
 
 ### Requirement: Stop a verify loop that makes no progress
 
-Each verify step SHALL record its failing count: the scenarios with verdict `fail` plus the regressions, or 0 when the step doesn't end `failed`. When a verify step ends `failed` and the previous verify step of the same workflow run also ended `failed` with a failing count no higher than the new one, the workflow SHALL end `stalled` with exit 4 instead of taking the next step. The note SHALL name both counts. `loopfab status` SHALL show each verify step's failing count.
+Each verify step SHALL record its failing count: the scenarios with verdict `fail`, plus the regressions, plus the `critical` and `high` conformance findings; or 0 when the step doesn't end `failed`. When a verify step ends `failed` and the previous verify step of the same run also ended `failed` with a failing count no higher than the new one, the workflow SHALL end `stalled` with exit 4. The note SHALL name both counts. `loopfab status` SHALL show each verify step's failing count.
 
 #### Scenario: Repair doesn't reduce failures
 
@@ -283,6 +274,12 @@ Each verify step SHALL record its failing count: the scenarios with verdict `fai
 - **GIVEN** a verify step that ended `passed` and a later build from review findings
 - **WHEN** the next verify step ends `failed`
 - **THEN** the workflow takes the step its routes name
+
+#### Scenario: Conformance finding left in place
+
+- **GIVEN** a verify step that ended `failed` with one `high` conformance finding
+- **WHEN** the next verify step ends `failed` with the same finding
+- **THEN** the workflow ends `stalled`
 
 ### Requirement: Tell the build how to dispute
 
@@ -315,3 +312,12 @@ The built-in `feature` workflow SHALL route the verify outcome `plan-disputed` t
 
 - **WHEN** verify ends `plan-disputed` in `feature`
 - **THEN** the `clarify` step revises the spec with the dispute as feedback, and the build runs again on the new spec
+
+### Requirement: Send conformance findings with verify feedback
+
+The feedback of a verify step that ends `failed` SHALL list every conformance finding after the failed scenarios and regressions, with its severity, requirement, message and location.
+
+#### Scenario: Conformance feedback
+
+- **WHEN** a verify step ends `failed` with a `high` conformance finding about an unfinished task
+- **THEN** that build's prompt names the task with the finding's message

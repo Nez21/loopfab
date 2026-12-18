@@ -184,39 +184,6 @@ A filter turn that ends in an agent error or leaves no valid report SHALL keep e
 - **WHEN** the filter drops every finding with accepted evidence
 - **THEN** the review outcome is `clean`
 
-### Requirement: Check conformance to the spec change
-
-When the review input describes a conformance check and its folder exists at the reviewed head, the station SHALL run one read-only conformance turn with the full diff, alongside the group reviews and even when no file is selected. A finding that quotes code SHALL be kept only if the quote is found in that file at head; a finding without a quote SHALL be kept without a location.
-
-#### Scenario: Build of a spec change
-
-- **WHEN** the reviewed head contains the described change folder
-- **THEN** a `review-conformance` turn runs and its findings are reported with their dimension and requirement
-
-#### Scenario: No change folder
-
-- **WHEN** the described folder is not at the reviewed head
-- **THEN** no conformance turn runs
-
-#### Scenario: Quote not found
-
-- **WHEN** a conformance finding quotes code that is not in the named file at head
-- **THEN** the finding is dropped and counted as unanchored
-
-### Requirement: Record conformance results
-
-The station SHALL record the conformance result with the review. Conformance findings SHALL make the outcome `findings`; a conformance turn without a usable report or with a failed agent turn SHALL make it `incomplete`. Quota SHALL pause the review, and the rerun SHALL run only the parts not yet recorded.
-
-#### Scenario: Missing conformance report
-
-- **WHEN** the conformance turn writes no valid report
-- **THEN** the review ends `incomplete`
-
-#### Scenario: Quota during conformance
-
-- **WHEN** the conformance turn hits quota and the review is rerun
-- **THEN** only the conformance turn runs again
-
 ### Requirement: Check changes to existing tests
 
 Group review prompts SHALL ask reviewers to report changes to existing tests that weaken assertions or remove cases without a matching behaviour change, as `test` findings.
@@ -228,7 +195,7 @@ Group review prompts SHALL ask reviewers to report changes to existing tests tha
 
 ### Requirement: Aggregate many findings into clusters
 
-In the `solo` and `solo+` tiers, when a review keeps more than 10 findings, counting code and conformance findings, the station SHALL run one aggregation turn in a fresh VM with the head checkout read-only, after every group and the conformance turn. The turn SHALL group the kept findings into clusters with a title, a cause, a fix direction and an optional spec-conflict flag. The station SHALL set each cluster's severity to the highest severity of its members.
+In the `solo` and `solo+` tiers, when a review keeps more than 10 findings, the station SHALL run one aggregation turn in a fresh VM with the head checkout read-only, after every group. The turn SHALL group the kept findings into clusters with a title, a cause, a fix direction and an optional spec-conflict flag. The station SHALL set each cluster's severity to the highest severity of its members.
 
 #### Scenario: Many findings are clustered
 
@@ -416,7 +383,7 @@ In the `led` and `large` tiers the station SHALL review the whole change through
 
 ### Requirement: Judge led reviews
 
-In the `led` and `large` tiers, after every group and the conformance turn, the station SHALL run one judge turn when any finding is kept, instead of filter turns and the aggregation turn. The judge MAY propose drops of code findings under the same evidence and protection rules as the filter, and SHALL cluster the findings in the aggregation format.
+In the `led` and `large` tiers, after every group, the station SHALL run one judge turn when any finding is kept, instead of filter turns and the aggregation turn. The judge MAY propose drops of findings under the same evidence and protection rules as the filter, and SHALL cluster the findings in the aggregation format.
 
 #### Scenario: Judge drops with evidence
 
@@ -432,20 +399,6 @@ In the `led` and `large` tiers, after every group and the conformance turn, the 
 
 - **WHEN** a led review keeps no finding
 - **THEN** no judge turn runs
-
-### Requirement: Accept the judge's drops and clusters
-
-The station SHALL reject the judge's drops of conformance findings and count them, SHALL remove accepted drops from the clusters and drop clusters left empty, and SHALL accept the clusters under the aggregation rules only when more than 10 findings remain.
-
-#### Scenario: Clusters after drops
-
-- **WHEN** a led review keeps 13 findings and the judge drops one with evidence and clusters all 13
-- **THEN** the review lists the clusters without the dropped finding
-
-#### Scenario: Conformance drop
-
-- **WHEN** the judge proposes to drop a conformance finding
-- **THEN** the finding is kept and the rejection is counted
 
 ### Requirement: Give an overall verdict
 
@@ -516,3 +469,12 @@ When rules match reviewed files, the lead turn SHALL get each matching rule's id
 
 - **WHEN** the lead's shards are rejected
 - **THEN** no attachment is used and the lenses still get their tagged rules
+
+### Requirement: Accept the judge's clusters after drops
+
+The station SHALL remove accepted drops from the clusters and drop clusters left empty, and SHALL accept the clusters under the aggregation rules only when more than 10 findings remain.
+
+#### Scenario: Clusters after drops
+
+- **WHEN** a led review keeps 13 findings and the judge drops one with evidence and clusters all 13
+- **THEN** the review lists the clusters without the dropped finding
