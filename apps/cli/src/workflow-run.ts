@@ -10,7 +10,7 @@ import type { Sandbox } from '@loopfab/sandbox'
 import type { SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { loadVerify } from '@loopfab/verify'
+import { loadVerify, seriousCount } from '@loopfab/verify'
 import type { AcceptanceItem, VerifyOutcome } from '@loopfab/verify'
 import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
@@ -369,7 +369,7 @@ const runReviewStep = Effect.fnUntraced(function* (
             selection: selectionOf(prepared.config),
             rounds: settings.rounds,
             effort: settings.effort,
-            conformance: Option.some(spec.conformance(prepared.workItem.id)),
+            specDirectory: spec.conformance(prepared.workItem.id).directory,
             ...agentAccess(request, settings.agent, prepared),
         })
         .pipe(
@@ -391,6 +391,7 @@ const runVerifyStep = Effect.fnUntraced(function* (
     const { id } = prepared.workItem
     const seconds = Math.floor((yield* Clock.currentTimeMillis) / 1000)
     const state = makeGitRunState(prepared.repository, namespace)
+    const spec = yield* Spec
     const outcome = yield* stations
         .verify({
             repository: prepared.repository,
@@ -403,6 +404,7 @@ const runVerifyStep = Effect.fnUntraced(function* (
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,
             dependencies: settings.dependencies,
+            conformance: Option.some(spec.conformance(id)),
             ...latestDisputes(steps),
             ...agentAccess(request, settings.agent, prepared),
         })
@@ -623,7 +625,9 @@ const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): Workflo
 
 const failingOf = (outcome: VerifyOutcome) =>
     outcome._tag === 'failed'
-        ? outcome.items.filter((item) => item.verdict === 'fail').length + (outcome.regressions?.length ?? 0)
+        ? outcome.items.filter((item) => item.verdict === 'fail').length +
+          (outcome.regressions?.length ?? 0) +
+          seriousCount(outcome.conformance)
         : 0
 
 const stalledNote = (steps: readonly StepRecord[]): string | undefined => {

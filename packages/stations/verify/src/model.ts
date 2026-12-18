@@ -1,8 +1,9 @@
 import type { AttemptInput, VmResources } from '@loopfab/attempt'
-import type { AgentErrorReason } from '@loopfab/contracts'
+import type { AgentErrorReason, SpecConformance } from '@loopfab/contracts'
 import type { DependencyInput } from '@loopfab/dependencies'
 import type { Option } from 'effect'
 
+import type { Conformance } from './conformance.ts'
 import type { DisputeRecord } from './dispute.ts'
 import type { ItemVerdict, Regression, VerifyVerdict } from './verdict.ts'
 
@@ -21,6 +22,7 @@ export interface VerifyInput extends AttemptInput {
     readonly disputes?: string
     readonly maxRepairs: number
     readonly dependencies: Option.Option<DependencyInput>
+    readonly conformance: Option.Option<SpecConformance>
 }
 
 export interface AcceptanceFile {
@@ -46,6 +48,7 @@ type VerifyDisposition =
           readonly orphans: readonly string[]
           readonly regressions?: readonly Regression[]
           readonly disputes?: readonly DisputeRecord[]
+          readonly conformance?: Conformance
           readonly tests?: PublishedTests
           readonly detail?: string
       }

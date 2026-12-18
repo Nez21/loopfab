@@ -273,6 +273,69 @@ describe('verify output', () => {
         ])
     })
 
+    it('prints conformance findings after the scenarios and exits 4 on a high one', () => {
+        const outcome: VerifyOutcome = {
+            _tag: 'failed',
+            id: 'fix-widget',
+            base: 'b',
+            head: 'h',
+            items: [{ id: 'sc:aaaaaaaa', verdict: 'pass' }],
+            orphans: [],
+            conformance: {
+                status: 'checked',
+                unanchored: 1,
+                findings: [
+                    {
+                        dimension: 'completeness',
+                        severity: 'high',
+                        requirement: 'Show the name',
+                        message: 'The name is never shown.',
+                    },
+                    {
+                        dimension: 'correctness',
+                        severity: 'medium',
+                        requirement: 'Total every item',
+                        message: 'The first item is skipped.',
+                        path: 'src/total.ts',
+                        startLine: 3,
+                        endLine: 4,
+                        suggestion: 'Start at zero.',
+                    },
+                ],
+            },
+        }
+
+        expect(verifyOutputLines({ id: 'fix-widget', outcome, plan: PLAN })).toEqual([
+            'verify fix-widget: failed',
+            '[pass] greet / Greet by name / Named greeting (sc:aaaaaaaa)',
+            'conformance:',
+            '- [high completeness] Show the name: The name is never shown.',
+            '- [medium correctness] Total every item: The first item is skipped.',
+            '  at: src/total.ts:3-4',
+            '  suggestion:',
+            '    Start at zero.',
+            'dropped 1 conformance finding(s) whose code was not found',
+        ])
+        expect(verifyExitCode(outcome)).toBe(4)
+    })
+
+    it('says when spec conformance was not checked', () => {
+        const outcome: VerifyOutcome = {
+            _tag: 'passed',
+            id: 'fix-widget',
+            base: 'b',
+            head: 'h',
+            items: [],
+            orphans: [],
+            conformance: { status: 'not-checked', reason: 'report', findings: [], unanchored: 0 },
+        }
+
+        expect(verifyOutputLines({ id: 'fix-widget', outcome, plan: PLAN })).toEqual([
+            'verify fix-widget: passed',
+            'spec conformance not checked',
+        ])
+    })
+
     it('names the reason of an inconclusive scenario', () => {
         const outcome: VerifyOutcome = {
             _tag: 'inconclusive',
@@ -490,7 +553,13 @@ describe('loopfab status for verify runs', () => {
                 plan: PLAN,
                 published: 't',
                 rounds: [
-                    { head: 'h', outcome: 'failed', items: FAILED._tag === 'failed' ? FAILED.items : [], orphans: [] },
+                    {
+                        head: 'h',
+                        outcome: 'failed',
+                        items: FAILED._tag === 'failed' ? FAILED.items : [],
+                        orphans: [],
+                        conformance: { status: 'not-checked', reason: 'agent', findings: [], unanchored: 0 },
+                    },
                 ],
                 outcome: { _tag: 'failed', items: [], orphans: [] },
                 repairs: 0,
@@ -511,6 +580,7 @@ describe('loopfab status for verify runs', () => {
             '    expected "Hello, Ada"',
             '    received "Hello"',
             '[pass] greet / Greet by name / Anonymous greeting (sc:bbbbbbbb)',
+            'spec conformance not checked',
             'tests: loopfab/verify/fix-widget t',
             'history: git log refs/loopfab/runs/verify/fix-widget',
         ])

@@ -226,7 +226,7 @@ describe('review station', () => {
         return Effect.gen(function* () {
             const failure = yield* runReview(reviewInput(head)).pipe(Effect.flip)
 
-            expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'check', operation: 'create-review-vm' })
+            expect(failure).toMatchObject({ _tag: 'StageFailure', phase: 'check', operation: 'create-report-vm' })
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
 })
@@ -805,142 +805,7 @@ describe('review filter', () => {
 
 const CHANGE = { 'specs/fix-widget/spec.md': '# Widget\n\nThe widget SHALL show the name.\n' }
 
-const SPEC = Option.some({ directory: 'specs/fix-widget', prompt: 'Compare the code with specs/fix-widget' })
-
-const conformanceFinding = (extra: Record<string, unknown> = {}) => ({
-    dimension: 'completeness',
-    severity: 'high',
-    requirement: 'Show the name',
-    message: 'the name is never shown',
-    ...extra,
-})
-
-describe('spec conformance', () => {
-    it.effect('checks the build against its spec change next to the groups', (context) => {
-        const { commit, reviewInput, sandbox, turns, conformances } = stationFixture(context, {
-            base: CHANGE,
-            reply: () => report(),
-            conformance: () =>
-                report(
-                    conformanceFinding(),
-                    conformanceFinding({ dimension: 'correctness', path: 'src/app.ts', code: 'show(user.id)' }),
-                ),
-        })
-        const head = commit({ 'src/app.ts': 'const user = load()\nshow(user.id)\n' })
-
-        return Effect.gen(function* () {
-            const outcome = yield* runReview(reviewInput(head, { conformance: SPEC }))
-
-            expect(turns.map((turn) => turn.label)).toEqual(['review-g1-r1'])
-            expect(conformances.map((turn) => turn.label)).toEqual(['review-conformance'])
-            expect(conformances[0]?.prompt).toContain('Compare the code with specs/fix-widget')
-            expect(conformances[0]?.prompt).toContain('loopfab-conformance.json')
-            expect(conformances[0]?.inputs['diff.patch']).toContain('+show(user.id)')
-            expect(JSON.parse(conformances[0]?.inputs['files.json'] ?? '')).toEqual([
-                { path: 'src/app.ts', status: 'added' },
-            ])
-            expect(outcome).toMatchObject({
-                _tag: 'findings',
-                findings: [],
-                conformance: {
-                    status: 'complete',
-                    unanchored: 0,
-                    findings: [
-                        { dimension: 'completeness', requirement: 'Show the name' },
-                        { dimension: 'correctness', path: 'src/app.ts', startLine: 2, endLine: 2 },
-                    ],
-                },
-            })
-        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
-    })
-
-    it.effect('drops conformance findings whose quote is not in the code', (context) => {
-        const { commit, reviewInput, sandbox } = stationFixture(context, {
-            base: CHANGE,
-            reply: () => report(),
-            conformance: () =>
-                report(
-                    conformanceFinding({ path: 'src/app.ts', code: 'not in the file' }),
-                    conformanceFinding({ code: 'show(user.id)' }),
-                ),
-        })
-        const head = commit({ 'src/app.ts': 'show(user.id)\n' })
-
-        return Effect.gen(function* () {
-            const outcome = yield* runReview(reviewInput(head, { conformance: SPEC }))
-
-            expect(outcome).toMatchObject({ _tag: 'clean', conformance: { findings: [], unanchored: 2 } })
-        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
-    })
-
-    it.effect('skips the check when the head has no spec change', (context) => {
-        const { commit, reviewInput, sandbox, conformances } = stationFixture(context, { reply: () => report() })
-        const head = commit({ 'src/app.ts': 'show(user.id)\n' })
-
-        return Effect.gen(function* () {
-            const outcome = yield* runReview(reviewInput(head, { conformance: SPEC }))
-
-            expect(conformances).toEqual([])
-            expect(outcome._tag).toBe('clean')
-            expect(outcome).not.toHaveProperty('conformance')
-        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
-    })
-
-    it.effect('checks conformance when no file was selected for review', (context) => {
-        const { commit, reviewInput, sandbox, turns, conformances } = stationFixture(context, {
-            base: CHANGE,
-            reply: () => report(),
-            conformance: () => report(conformanceFinding()),
-        })
-        const head = commit({ 'package-lock.json': '{}\n' })
-
-        return Effect.gen(function* () {
-            const outcome = yield* runReview(reviewInput(head, { conformance: SPEC }))
-
-            expect(turns).toEqual([])
-            expect(conformances).toHaveLength(1)
-            expect(outcome).toMatchObject({ _tag: 'findings', grouping: 'none', groups: [] })
-        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
-    })
-
-    it.effect.each([
-        { $name: 'no report', reply: 'none' as const, reason: 'report' },
-        { $name: 'a malformed report', reply: { raw: '{"findings":[{}]}' }, reason: 'report' },
-        { $name: 'a failed turn', reply: 'agent-error' as const, reason: 'agent' },
-    ])('marks the review incomplete after $$name', ({ reply, reason }, context) => {
-        const { commit, reviewInput, sandbox } = stationFixture(context, {
-            base: CHANGE,
-            reply: () => report(),
-            conformance: () => reply,
-        })
-        const head = commit({ 'src/app.ts': 'show(user.id)\n' })
-
-        return Effect.gen(function* () {
-            const outcome = yield* runReview(reviewInput(head, { conformance: SPEC }))
-
-            expect(outcome).toMatchObject({ _tag: 'incomplete', conformance: { status: 'incomplete', reason } })
-        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
-    })
-
-    it.effect('pauses on quota and runs only the missing check on resume', (context) => {
-        const { commit, reviewInput, sandbox, turns, conformances } = stationFixture(context, {
-            base: CHANGE,
-            reply: () => report(),
-            conformance: (_turn, index) => (index === 0 ? 'quota' : report()),
-        })
-        const head = commit({ 'src/app.ts': 'show(user.id)\n' })
-
-        return Effect.gen(function* () {
-            const paused = yield* runReview(reviewInput(head, { conformance: SPEC }))
-            const resumed = yield* runReview(reviewInput(head, { conformance: SPEC }))
-
-            expect(paused._tag).toBe('quota')
-            expect(turns).toHaveLength(1)
-            expect(conformances).toHaveLength(2)
-            expect(resumed).toMatchObject({ _tag: 'clean', conformance: { status: 'complete' } })
-        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
-    })
-})
+const SPEC = 'specs/fix-widget'
 
 it.effect('correlates fake transcripts with two distinct group turns and journal saves', (context) => {
     const { commit, reviewInput, sandbox } = stationFixture(context, {
@@ -1151,13 +1016,11 @@ describe('review judge', () => {
                           finding('src/a.ts', 'guard(a)', { category: 'security', message: 'protected' }),
                       )
                     : report(),
-            conformance: () => report(conformanceFinding()),
             judge: () =>
                 judged({
                     dropped: [
                         { id: 'c1', path: 'src/a.ts', code: 'guard(a)', reason: 'guarded' },
                         { id: 'c2', path: 'src/a.ts', code: 'guard(a)', reason: 'also guarded' },
-                        { id: 's1', path: 'src/a.ts', code: 'guard(a)', reason: 'not a spec gap' },
                         { id: 'c9', path: 'src/a.ts', code: 'guard(a)', reason: 'unknown' },
                     ],
                 }),
@@ -1165,7 +1028,7 @@ describe('review judge', () => {
         const head = commit(TWO)
 
         return Effect.gen(function* () {
-            const outcome = yield* runReview(reviewInput(head, { effort: LED, conformance: SPEC }))
+            const outcome = yield* runReview(reviewInput(head, { effort: LED, specDirectory: SPEC }))
 
             expect(filters).toHaveLength(0)
             expect(aggregates).toHaveLength(0)
@@ -1173,20 +1036,19 @@ describe('review judge', () => {
             expect(judges[0]?.prompt).toContain(JUDGE_FILE)
             expect(judges[0]?.prompt).toContain('specs/fix-widget')
             expect(JSON.parse(judges[0]?.inputs['findings.json'] ?? '').map((item: { id: string }) => item.id)).toEqual(
-                ['c1', 'c2', 's1'],
+                ['c1', 'c2'],
             )
             expect(JSON.parse(judges[0]?.inputs['plan.json'] ?? '')).toEqual([{ files: ['lib/c.ts', 'src/a.ts'] }])
             expect(judges[0]?.inputs['diff.patch']).toContain('+guard(a)')
             expect(outcome).toMatchObject({
                 _tag: 'findings',
-                rejectedDrops: 3,
+                rejectedDrops: 2,
                 judge: { status: 'complete', verdict: 'incorrect', explanation: 'the guard is missing' },
             })
             expect(outcome.findings.map((item) => item.message)).toEqual(['protected'])
             expect(outcome.dropped).toMatchObject([
                 { message: 'disproved', reason: 'guarded', evidence: { path: 'src/a.ts', startLine: 2, endLine: 2 } },
             ])
-            expect(outcome.conformance?.findings).toHaveLength(1)
         }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
     })
 

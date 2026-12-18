@@ -1,6 +1,7 @@
+import { locateQuote } from '@loopfab/attempt'
 import { Effect, Option, Schema } from 'effect'
 
-import { Text, locateQuote } from './finding.ts'
+import { Text } from './finding.ts'
 import type { Finding } from './finding.ts'
 
 export const FILTER_FILE = '/tmp/loopfab-filter.json'

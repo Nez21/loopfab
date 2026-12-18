@@ -1,12 +1,15 @@
 import { DISPUTES } from '@loopfab/build'
 import type { StageFailure } from '@loopfab/build'
-import type { RunState, Spec } from '@loopfab/contracts'
+import { Spec } from '@loopfab/contracts'
+import type { RunState } from '@loopfab/contracts'
 import type { Sandbox } from '@loopfab/sandbox'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { loadVerify } from '@loopfab/verify'
 import type {
     AcceptanceItem,
+    Conformance,
+    ConformanceFinding,
     DisputeRecord,
     ItemVerdict,
     RecordedVerify,
@@ -46,6 +49,7 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
 
     const timestamp = Math.floor((yield* Clock.currentTimeMillis) / 1000)
     const state = makeGitRunState(scope.repository, 'verify')
+    const spec = yield* Spec.pipe(Effect.provide(makeOpenSpec()))
     const outcome = yield* runStage(
         verify({
             repository: scope.repository,
@@ -58,6 +62,7 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
             acceptance: settings.acceptance,
             maxRepairs: settings.maxRepairs,
             dependencies: settings.dependencies,
+            conformance: Option.some(spec.conformance(request.id)),
             ...agentAccess(request, settings.agent, access),
         }),
         { workItem: request.id, stage: 'verify', step: 'verify' },
@@ -76,6 +81,46 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
 const identity: Protect = (text) => text
 
 const indented = (text: string) => text.split('\n').map((line) => `    ${line}`)
+
+const lineRange = (start: number, end: number) => (start === end ? `${start}` : `${start}-${end}`)
+
+const locationOf = ({ path, startLine, endLine }: ConformanceFinding) => {
+    if (path === undefined) {
+        return
+    }
+
+    return startLine === undefined || endLine === undefined ? path : `${path}:${lineRange(startLine, endLine)}`
+}
+
+const conformanceFindingLines = (findings: readonly ConformanceFinding[], protect: Protect) =>
+    findings.flatMap((finding) => {
+        const location = locationOf(finding)
+
+        return [
+            `- [${finding.severity} ${finding.dimension}] ${protect(finding.requirement)}: ${protect(finding.message)}`,
+            ...(location === undefined ? [] : [`  at: ${protect(location)}`]),
+            ...(finding.suggestion === undefined ? [] : ['  suggestion:', ...indented(protect(finding.suggestion))]),
+        ]
+    })
+
+const conformanceLines = (conformance: Conformance | undefined, protect: Protect): string[] => {
+    if (conformance === undefined) {
+        return []
+    }
+
+    if (conformance.status === 'not-checked') {
+        return ['spec conformance not checked']
+    }
+
+    return [
+        ...(conformance.findings.length === 0
+            ? []
+            : ['conformance:', ...conformanceFindingLines(conformance.findings, protect)]),
+        ...(conformance.unanchored === 0
+            ? []
+            : [`dropped ${conformance.unanchored} conformance finding(s) whose code was not found`]),
+    ]
+}
 
 const scenarioName = (plan: readonly AcceptanceItem[], id: string) => {
     const item = plan.find((candidate) => candidate.id === id)
@@ -128,6 +173,7 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
                     ...(regression.message === undefined ? [] : indented(protect(regression.message))),
                 ]),
                 ...disputeLines(outcome.disputes ?? [], protect),
+                ...conformanceLines(outcome.conformance, protect),
                 ...(outcome.tests === undefined
                     ? []
                     : [`tests: ${protect(outcome.tests.branch)} ${protect(outcome.tests.commit)}`]),
@@ -172,11 +218,22 @@ export const verifyFeedback = (outcome: VerifyOutcome, plan: readonly Acceptance
             ...(regression.message === undefined ? [] : ['  Observed:', ...indented(regression.message)]),
             '',
         ]),
+        ...conformanceFeedback('conformance' in outcome ? outcome.conformance : undefined),
         ...rulingLines('disputes' in outcome ? (outcome.disputes ?? []) : []),
         `If a failed scenario's test checks something the scenario does not say, you may dispute it: add a line \`- [sc:0123abcd] "<words quoted from the scenario>" <reason>\` to \`${DISPUTES}\`. Dispute only when the scenario text supports you; fix the code otherwise.`,
     ]
         .join('\n')
         .trimEnd()
+
+const conformanceFeedback = (conformance: Conformance | undefined) =>
+    conformance === undefined || conformance.findings.length === 0
+        ? []
+        : [
+              'A check of the code against the spec change found:',
+              '',
+              ...conformanceFindingLines(conformance.findings, identity),
+              '',
+          ]
 
 const rulingLines = (disputes: readonly DisputeRecord[]) =>
     disputes.length === 0
@@ -274,6 +331,7 @@ export const verifyEvidenceLines = (run: RecordedVerify): string[] => {
             ...(regression.message === undefined ? [] : indented(regression.message)),
         ]),
         ...disputeLines(disputesOf(run), identity),
+        ...conformanceLines(last?.conformance, identity),
     ]
 }
 
@@ -291,6 +349,7 @@ export const verifyStatusLines = (id: string, run: RecordedVerify, namespace = '
         `rounds: ${progress.rounds.length}`,
         `outcome: ${verifyOutcomeOf(run)}`,
         ...(last === undefined ? [] : itemLines(progress.plan, last.items, identity)),
+        ...conformanceLines(last?.conformance, identity),
         ...(progress.published === undefined ? [] : [`tests: loopfab/verify/${id} ${progress.published}`]),
         `history: git log ${runReferenceOf(namespace, id)}`,
     ]

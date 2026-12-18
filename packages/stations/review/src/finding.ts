@@ -1,3 +1,4 @@
+import { isOverlapping, locateQuote } from '@loopfab/attempt'
 import { Schema } from 'effect'
 
 export const Text = (maxLength: number) => Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(maxLength))
@@ -46,60 +47,6 @@ export const Finding = Schema.Struct({
     endLine: Schema.Int,
 })
 export type Finding = typeof Finding.Type
-
-export interface LineRange {
-    readonly start: number
-    readonly end: number
-}
-
-const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
-
-export const addedRanges = (diff: string): LineRange[] =>
-    diff.split('\n').flatMap((line) => {
-        const [, start = '', count = '1'] = HUNK.exec(line) ?? []
-
-        if (start === '' || Number(count) === 0) {
-            return []
-        }
-
-        return { start: Number(start), end: Number(start) + Number(count) - 1 }
-    })
-
-const quoteLines = (code: string) => {
-    const lines = code.split(/\r?\n/).map((line) => line.trim())
-    const first = lines.findIndex((line) => line !== '')
-    const last = lines.findLastIndex((line) => line !== '')
-
-    return first === -1 ? [] : lines.slice(first, last + 1)
-}
-
-const isOverlapping = (left: LineRange, right: LineRange) => left.start <= right.end && right.start <= left.end
-
-export const anchorQuote = (contents: string, code: string, changed: readonly LineRange[]): LineRange | undefined => {
-    const quote = quoteLines(code)
-
-    if (quote.length === 0) {
-        return undefined
-    }
-
-    const lines = contents.split(/\r?\n/).map((line) => line.trim())
-
-    for (let index = 0; index + quote.length <= lines.length; index++) {
-        const range = { start: index + 1, end: index + quote.length }
-
-        if (
-            quote.every((line, offset) => lines[index + offset] === line) &&
-            changed.some((added) => isOverlapping(added, range))
-        ) {
-            return range
-        }
-    }
-
-    return undefined
-}
-
-export const locateQuote = (contents: string, code: string) =>
-    anchorQuote(contents, code, [{ start: 1, end: Infinity }])
 
 export const checkCitation = (
     finding: ReportedFinding,

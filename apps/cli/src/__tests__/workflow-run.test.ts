@@ -896,7 +896,7 @@ const reviewFinding = {
 }
 const reviewFindings = { _tag: 'findings', findings: [reviewFinding] }
 const CONFORMANCE = {
-    status: 'complete',
+    status: 'checked',
     unanchored: 0,
     findings: [
         {
@@ -1052,7 +1052,6 @@ describe('review steps', () => {
                         specConflict: false,
                         severity: 'high',
                         findings: [reviewFinding],
-                        conformance: [],
                     },
                 ],
             }
@@ -1072,19 +1071,16 @@ describe('review steps', () => {
         Effect.gen(function* () {
             const { request, record } = workflowFixture(context)
             const fake = stations(specPublished(1), buildThenFix, {
-                review: (call) => (call === 1 ? { ...reviewFindings, conformance: CONFORMANCE } : reviewClean),
+                review: (call) => (call === 1 ? reviewFindings : reviewClean),
             })
 
             const result = yield* runAll(request, fake.stations, none)
 
             expect(result).toMatchObject({ _tag: 'ended', end: 'done', last: Option.some({ step: 'archive' }) })
-            expect(fake.reviewInputs.map((input) => input.conformance)).toEqual([
-                Option.some(expect.objectContaining({ directory: 'openspec/changes/fix-widget' })),
-                Option.some(expect.objectContaining({ directory: 'openspec/changes/fix-widget' })),
+            expect(fake.reviewInputs.map((input) => input.specDirectory)).toEqual([
+                'openspec/changes/fix-widget',
+                'openspec/changes/fix-widget',
             ])
-            expect(fake.buildInputs[1]?.workItem.body).toContain(
-                'conformance:\n- [high completeness] Show the name: The name is never shown.',
-            )
             expect(fake.buildInputs.map((input) => [input.base, input.revision])).toEqual([
                 [SPEC_COMMIT(1), false],
                 [BUILD_COMMIT, true],
@@ -1147,6 +1143,26 @@ describe('review steps', () => {
                 ['review', 'feature-review-1'],
                 ['archive', undefined],
             ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('sends conformance findings to a repair build and counts serious ones as failing', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = workflowFixture(context)
+            const fake = stations(specPublished(1), buildThenFix, {
+                verify: (call) =>
+                    call === 1 ? { _tag: 'failed', items: [], orphans: [], conformance: CONFORMANCE } : verifyPassed,
+            })
+
+            yield* runAll(request, fake.stations, none)
+
+            expect(fake.verifyInputs[0]?.conformance).toEqual(
+                Option.some(expect.objectContaining({ directory: 'openspec/changes/fix-widget' })),
+            )
+            expect(fake.buildInputs[1]?.workItem.body).toContain(
+                'A check of the code against the spec change found:\n\n- [high completeness] Show the name: The name is never shown.',
+            )
+            expect(record().steps[2]).toMatchObject({ step: 'verify', failing: 1 })
         }).pipe(Effect.provide(sandbox)),
     )
 

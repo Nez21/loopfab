@@ -1,6 +1,5 @@
 import { Schema } from 'effect'
 
-import type { ConformanceFinding } from './conformance.ts'
 import { SEVERITIES, Text } from './finding.ts'
 import type { Finding } from './finding.ts'
 import { INPUT } from './turn.ts'
@@ -9,7 +8,7 @@ export const AGGREGATE_FILE = '/tmp/loopfab-aggregate.json'
 export const AGGREGATE_THRESHOLD = 10
 export const MAX_CLUSTERS = 50
 
-export const FindingId = Schema.String.check(Schema.isPattern(/^[cs][1-9]\d*$/))
+export const FindingId = Schema.String.check(Schema.isPattern(/^c[1-9]\d*$/))
 
 export const ReportedCluster = Schema.Struct({
     title: Text(300),
@@ -48,24 +47,11 @@ export const skippedAggregation = (reason: 'invalid' | 'report' | 'agent'): Aggr
 
 export interface ClusterFinding {
     readonly id: string
-    readonly finding:
-        | { readonly _tag: 'code'; readonly value: Finding }
-        | {
-              readonly _tag: 'conformance'
-              readonly value: ConformanceFinding
-          }
+    readonly value: Finding
 }
 
-export const findingIds = (
-    findings: readonly Finding[],
-    conformance: readonly ConformanceFinding[],
-): ClusterFinding[] => [
-    ...findings.map((value, index): ClusterFinding => ({ id: `c${index + 1}`, finding: { _tag: 'code', value } })),
-    ...conformance.map((value, index): ClusterFinding => ({
-        id: `s${index + 1}`,
-        finding: { _tag: 'conformance', value },
-    })),
-]
+export const findingIds = (findings: readonly Finding[]): ClusterFinding[] =>
+    findings.map((value, index) => ({ id: `c${index + 1}`, value }))
 
 export const acceptClusters = (ids: readonly string[], reported: readonly ReportedCluster[]): Aggregation => {
     const known = new Set(ids)
@@ -104,11 +90,10 @@ export interface ResolvedCluster {
     readonly specConflict: boolean
     readonly severity: (typeof SEVERITIES)[number]
     readonly findings: readonly Finding[]
-    readonly conformance: readonly ConformanceFinding[]
 }
 
 export const resolveClusters = (aggregation: Aggregation, listed: readonly ClusterFinding[]): ResolvedCluster[] => {
-    const byId = new Map(listed.map((entry) => [entry.id, entry.finding]))
+    const byId = new Map(listed.map((entry) => [entry.id, entry.value]))
 
     return aggregation.clusters
         .flatMap((cluster): ResolvedCluster[] => {
@@ -118,13 +103,9 @@ export const resolveClusters = (aggregation: Aggregation, listed: readonly Clust
                 return []
             }
 
-            const findings = members.flatMap((member) => (member._tag === 'code' ? [member.value] : []))
-            const conformance = members.flatMap((member) => (member._tag === 'conformance' ? [member.value] : []))
             const severity =
                 SEVERITIES[
-                    Math.min(
-                        ...members.map((member) => SEVERITY_ORDER.get(member.value.severity) ?? SEVERITIES.length - 1),
-                    )
+                    Math.min(...members.map((member) => SEVERITY_ORDER.get(member.severity) ?? SEVERITIES.length - 1))
                 ]!
 
             return [
@@ -134,15 +115,14 @@ export const resolveClusters = (aggregation: Aggregation, listed: readonly Clust
                     fix: cluster.fix,
                     specConflict: cluster.specConflict,
                     severity,
-                    findings,
-                    conformance,
+                    findings: members,
                 },
             ]
         })
         .toSorted(
             (left, right) =>
                 (SEVERITY_ORDER.get(left.severity) ?? 0) - (SEVERITY_ORDER.get(right.severity) ?? 0) ||
-                right.findings.length + right.conformance.length - (left.findings.length + left.conformance.length),
+                right.findings.length - left.findings.length,
         )
 }
 

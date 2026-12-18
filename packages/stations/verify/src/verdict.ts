@@ -107,10 +107,11 @@ export const outcomeOf = (
     verdicts: readonly ItemVerdict[],
     regressions: readonly Regression[] = [],
     isEarlierBlocked = false,
+    serious = 0,
 ): VerifyVerdict => {
     const hasVerdict = (verdict: Verdict) => verdicts.some((item) => item.verdict === verdict)
 
-    if (hasVerdict('fail') || regressions.length > 0) {
+    if (hasVerdict('fail') || regressions.length > 0 || serious > 0) {
         return 'failed'
     }
 

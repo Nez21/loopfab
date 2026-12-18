@@ -292,7 +292,7 @@ describe('loopfab review', () => {
                 base,
                 head,
                 rounds: 2,
-                conformance: Option.some({ directory: 'openspec/changes/fix-widget' }),
+                specDirectory: 'openspec/changes/fix-widget',
                 agentVm: { label: 'agent', image: IMAGE, allow: [{ host: 'api.example', port: 443 }] },
             })
             expect(reviewOutputLines(result.id, result.outcome)).toEqual([
@@ -375,79 +375,13 @@ describe('loopfab review', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
-    it.effect('prints spec conformance findings after the code findings', () =>
-        Effect.sync(() => {
-            const input = { base: 'b'.repeat(40), head: 'c'.repeat(40) } as ReviewInput
-            const outcome: ReviewOutcome = {
-                ...outcomeOf(input, 'findings', [reviewFinding('Two is off by one.')]),
-                conformance: {
-                    status: 'complete',
-                    unanchored: 1,
-                    findings: [
-                        {
-                            dimension: 'completeness',
-                            severity: 'high',
-                            requirement: 'Show the name',
-                            message: 'The name is never shown.',
-                        },
-                        {
-                            dimension: 'correctness',
-                            severity: 'medium',
-                            requirement: 'Total every item',
-                            message: 'The first item is skipped.',
-                            path: 'src/total.ts',
-                            startLine: 3,
-                            endLine: 4,
-                            suggestion: 'Start at zero.',
-                        },
-                    ],
-                },
-            }
-
-            expect(reviewOutputLines('a', outcome)).toEqual([
-                'review a: 3 finding(s), 2 group(s)',
-                '[a] - [high bug] src/app.ts:4: Two is off by one.',
-                '[a] conformance:',
-                '[a] - [high completeness] Show the name: The name is never shown.',
-                '[a] - [medium correctness] Total every item: The first item is skipped.',
-                '[a]   at: src/total.ts:3-4',
-                '[a]   suggestion:',
-                '[a]     Start at zero.',
-                'dropped 1 conformance finding(s) whose code was not found',
-            ])
-            expect(reviewStatusLines('a', { status: 'finished', outcome })).toContain('conformance: complete')
-        }),
-    )
-
-    it.effect('names an unchecked spec conformance in an incomplete review', () =>
-        Effect.sync(() => {
-            const input = { base: 'b'.repeat(40), head: 'c'.repeat(40) } as ReviewInput
-            const outcome: ReviewOutcome = {
-                ...outcomeOf(input, 'incomplete'),
-                incompleteGroups: [],
-                conformance: { status: 'incomplete', reason: 'report', findings: [], unanchored: 0 },
-            }
-
-            expect(reviewOutputLines('a', outcome)[0]).toBe(
-                'review a: incomplete, 0 finding(s), spec conformance not checked',
-            )
-        }),
-    )
-
     it.effect('prints clusters with their findings and a skipped aggregation', () =>
         Effect.sync(() => {
             const input = { base: 'b', head: 'h' } as ReviewInput
             const first = reviewFinding('first problem')
             const second = { ...reviewFinding('second problem'), severity: 'critical' as const }
-            const requirement = {
-                dimension: 'completeness' as const,
-                severity: 'high' as const,
-                requirement: 'Show the name',
-                message: 'The name is never shown.',
-            }
             const outcome: ReviewOutcome = {
                 ...outcomeOf(input, 'findings', [first, second]),
-                conformance: { status: 'complete', findings: [requirement], unanchored: 0 },
                 aggregation: { status: 'complete', clusters: [] },
                 clusters: [
                     {
@@ -457,21 +391,19 @@ describe('loopfab review', () => {
                         specConflict: true,
                         severity: 'critical',
                         findings: [first, second],
-                        conformance: [requirement],
                     },
                 ],
             }
 
             expect(reviewOutputLines('a', outcome)).toEqual([
-                'review a: 3 finding(s), 2 group(s)',
+                'review a: 2 finding(s), 2 group(s)',
                 '[a] clusters:',
-                '[a] - [critical] Shared helper (3 finding(s))',
+                '[a] - [critical] Shared helper (2 finding(s))',
                 '[a]   cause: one helper is wrong',
                 '[a]   fix: fix the helper',
                 '[a]   conflicts with the spec change',
                 '[a]     - [high bug] src/app.ts:4: first problem',
                 '[a]     - [critical bug] src/app.ts:4: second problem',
-                '[a]     - [high completeness] Show the name: The name is never shown.',
             ])
             expect(reviewStatusLines('a', { status: 'finished', outcome })).toContain('aggregation: complete')
 

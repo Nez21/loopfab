@@ -43,9 +43,9 @@ const renumber = (listed: readonly ClusterFinding[], dropped: ReadonlySet<string
     const ids = new Map<string, string>()
     let code = 0
 
-    for (const { id, finding } of listed) {
+    for (const { id } of listed) {
         if (!dropped.has(id)) {
-            ids.set(id, finding._tag === 'code' ? `c${++code}` : id)
+            ids.set(id, `c${++code}`)
         }
     }
 
@@ -57,7 +57,7 @@ export const acceptJudgement = Effect.fnUntraced(function* <E, R>(
     report: JudgeReport,
     contentsOf: (path: string) => Effect.Effect<Option.Option<string>, E, R>,
 ) {
-    const code = listed.flatMap(({ id, finding }) => (finding._tag === 'code' ? { id, value: finding.value } : []))
+    const code = listed
     const positions = new Map(code.map(({ id }, index) => [id, index]))
     const proposed = report.dropped.flatMap(({ id, ...drop }) => {
         const index = positions.get(id)
@@ -104,9 +104,9 @@ export const judgePrompt = (specDirectory?: string) =>
             ? []
             : [`The change was built from the spec change in /work/${specDirectory}.`]),
         '',
-        'First, drop a code finding (id "c<n>") only when specific code at the reviewed commit shows it is wrong: the problem is already handled, the case cannot happen, or the code does not do what the finding claims.',
+        'First, drop a finding (id "c<n>") only when specific code at the reviewed commit shows it is wrong: the problem is already handled, the case cannot happen, or the code does not do what the finding claims.',
         'The quoted code must show this directly. If the disproof needs a chain of assumptions about other code, keep the finding.',
-        'Never drop a finding about concurrency, resource safety, or a change in behaviour or compatibility, and never drop a spec finding (id "s<n>").',
+        'Never drop a finding about concurrency, resource safety, or a change in behaviour or compatibility.',
         'Do not drop a finding for being minor, a matter of style, or uncertain. When in doubt, keep it.',
         '',
         'Then group every finding into clusters that share one cause, so that one fix would resolve them all. Expect far fewer clusters than findings. Keep a finding alone only when nothing else shares its cause. Every id appears in exactly one cluster; do not reword findings or judge severity.',

@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
-import { SpecError } from '@loopfab/contracts'
+import { AgentError, Quota, SpecError } from '@loopfab/contracts'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
 import type { TestContext } from 'vitest'
 
 import { DECLARATION } from '../declaration.ts'
@@ -20,6 +20,7 @@ import {
     repositoryFixture,
     sandboxFixture,
     specLayer,
+    withConformance,
     withDependencies,
 } from './fixture.ts'
 import type { Candidate } from './fixture.ts'
@@ -608,6 +609,138 @@ describe('verify dependencies', () => {
                 items: [{ id: TOKEN, verdict: 'inconclusive', reason: 'base-unusable' }],
             })
             expect(vm.runs.map((run) => run.label)).toEqual(['head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const reportOf = (...findings: readonly Readonly<Record<string, string>>[]) => JSON.stringify({ findings })
+const finding = (severity: string) => ({
+    dimension: 'correctness',
+    severity,
+    requirement: 'Greet by name',
+    message: 'greets everyone the same way',
+    path: 'src/app.js',
+    code: 'new',
+})
+
+const conformanceFixture = (
+    context: TestContext,
+    report: () => string | void,
+    agent: (label: string) => Effect.Effect<void, Quota | AgentError> = () => Effect.void,
+) => {
+    const fixture = repositoryFixture(context)
+    const candidate = writeTests(fixture)
+    const labels: string[] = []
+    const vm = sandboxFixture({
+        candidates: () => candidate,
+        conformance: report,
+        tests: (label) => ({
+            exitCode: label === 'base' ? 1 : 0,
+            junit: junitOf({ name: named, ...(label === 'base' && { failure: 'x' }) }),
+        }),
+    })
+    const input = {
+        ...withConformance(fixture.input),
+        bindAgent: (machine: { readonly name: string }) =>
+            makeAgentFake(() => {
+                const label = machine.name.replace(/-[^-]+$/u, '')
+                labels.push(label)
+
+                return agent(label)
+            }),
+    }
+
+    return { fixture, vm, input, labels }
+}
+
+describe('verify conformance', () => {
+    it.effect('fails verify on a high conformance finding anchored in the code', (context) =>
+        Effect.gen(function* () {
+            const { vm, input, labels } = conformanceFixture(context, () => reportOf(finding('high')))
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({
+                _tag: 'failed',
+                items: [{ id: TOKEN, verdict: 'pass' }],
+                conformance: {
+                    status: 'checked',
+                    findings: [{ severity: 'high', path: 'src/app.js', startLine: 1, endLine: 1 }],
+                    unanchored: 0,
+                },
+            })
+            expect(labels.at(-1)).toBe('verify-conformance')
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('reports a low finding without changing the outcome', (context) =>
+        Effect.gen(function* () {
+            const { vm, input } = conformanceFixture(context, () => reportOf(finding('low')))
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({ _tag: 'passed', conformance: { findings: [{ severity: 'low' }] } })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('records a missing report as not checked', (context) =>
+        Effect.gen(function* () {
+            const { vm, input } = conformanceFixture(context, () => {})
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({
+                _tag: 'passed',
+                conformance: { status: 'not-checked', reason: 'report', findings: [] },
+            })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('records a failed conformance turn as not checked', (context) =>
+        Effect.gen(function* () {
+            const { vm, input } = conformanceFixture(
+                context,
+                () => reportOf(finding('high')),
+                (label) =>
+                    label === 'verify-conformance'
+                        ? Effect.fail(new AgentError({ reason: 'turn-failed', exitCode: 1 }))
+                        : Effect.void,
+            )
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({ _tag: 'passed', conformance: { status: 'not-checked', reason: 'agent' } })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('starts no conformance turn without a change folder at head', (context) =>
+        Effect.gen(function* () {
+            const { vm, input, labels } = conformanceFixture(context, () => reportOf(finding('high')))
+            const outcome = yield* runVerify({
+                ...input,
+                conformance: Option.some({ directory: 'specs/other', prompt: 'Compare' }),
+            }).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome._tag).toBe('passed')
+            expect(outcome).not.toHaveProperty('conformance')
+            expect(labels).not.toContain('verify-conformance')
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('pauses on quota and checks conformance again when the frozen tests rerun', (context) =>
+        Effect.gen(function* () {
+            let isQuota = true
+            const { vm, input, labels } = conformanceFixture(
+                context,
+                () => reportOf(finding('medium')),
+                (label) => (label === 'verify-conformance' && isQuota ? Effect.fail(new Quota()) : Effect.void),
+            )
+            const paused = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(paused._tag).toBe('quota')
+
+            isQuota = false
+            const resumed = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(resumed).toMatchObject({ _tag: 'passed', conformance: { findings: [{ severity: 'medium' }] } })
+            expect(labels.filter((label) => label === 'verify-agent')).toHaveLength(1)
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'head'])
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 })

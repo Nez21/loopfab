@@ -22,6 +22,7 @@ import { Spec } from '@loopfab/contracts'
 import { Sandbox, SOURCE, WORK, cloneWorkspace } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
+import { checkConformance, seriousCount } from './conformance.ts'
 import { DECLARATION, parseDeclaration } from './declaration.ts'
 import { checkDisputes, readRulings, RULINGS } from './dispute.ts'
 import type { Dispute, DisputeRecord } from './dispute.ts'
@@ -248,6 +249,34 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             return run.results
         })
 
+        const checkSpec = Effect.fnUntraced(function* (items: readonly ItemVerdict[]) {
+            if (Option.isNone(input.conformance)) {
+                return
+            }
+
+            const check = input.conformance.value
+
+            if (!(yield* hasPath(source, input.head, check.directory, true))) {
+                return
+            }
+
+            return yield* checkConformance({
+                input,
+                repository,
+                source,
+                base: input.base,
+                head: input.head,
+                check,
+                scenarios: plan.items.map((item) => ({
+                    id: item.id,
+                    capability: item.capability,
+                    requirement: item.requirement,
+                    scenario: item.scenario,
+                    verdict: items.find((verdict) => verdict.id === item.id)?.verdict ?? 'missing',
+                })),
+            })
+        })
+
         let disputes: readonly DisputeRecord[] = []
         let rewrite: readonly DisputeRecord[] = []
 
@@ -260,12 +289,22 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             const earlier = head._tag === 'ran' ? yield* runEarlier() : undefined
             const regressions = earlier === undefined ? [] : regressionsOf(progress.plan, earlier)
             const isEarlierBlocked = earlier?._tag === 'blocked'
-            const outcome = outcomeOf(verdicts.items, regressions, isEarlierBlocked)
+            const conformance = head._tag === 'ran' ? yield* checkSpec(verdicts.items) : undefined
+
+            if (conformance === 'quota') {
+                const { pending: _pending, ...settled } = progress
+                progress = settled
+
+                return yield* finish(ended({ _tag: 'quota' }))
+            }
+
+            const outcome = outcomeOf(verdicts.items, regressions, isEarlierBlocked, seriousCount(conformance))
             const detail =
                 detailOf(base, head) ?? (earlier?._tag === 'blocked' ? `regression run: ${earlier.detail}` : undefined)
             const found = {
                 ...(regressions.length > 0 && { regressions }),
                 ...(disputes.length > 0 && { disputes }),
+                ...(conformance !== undefined && { conformance }),
             }
             const { pending: _pending, ...settled } = progress
             progress = {

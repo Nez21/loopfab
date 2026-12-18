@@ -2,7 +2,6 @@ import { loadRecord, makeRecordSaver, recordReader, recordWriter } from '@loopfa
 import { Effect, Option, Schema } from 'effect'
 
 import { Aggregation } from './aggregation.ts'
-import { Conformance } from './conformance.ts'
 import { EffortTier } from './effort.ts'
 import { Filter } from './filter.ts'
 import { Finding } from './finding.ts'
@@ -42,7 +41,7 @@ export const Progress = Schema.Struct({
     effort: Schema.optionalKey(EffortTier),
     grouping: Schema.optionalKey(Grouping),
     groups: Schema.Array(GroupProgress),
-    conformance: Schema.optionalKey(Conformance),
+    conformance: Schema.optionalKey(Schema.Unknown),
     aggregation: Schema.optionalKey(Aggregation),
     judge: Schema.optionalKey(Judge),
 })

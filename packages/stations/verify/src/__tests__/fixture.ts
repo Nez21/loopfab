@@ -109,6 +109,7 @@ export function repositoryFixture(context: TestContext) {
         acceptance: { command: 'run-acceptance', paths: ['tests/**'], timeoutMs: 1000, resources: {} },
         maxRepairs: 0,
         dependencies: Option.none(),
+        conformance: Option.none(),
     }
 
     return { repository, base, head, git, apply, candidate, input }
@@ -120,7 +121,15 @@ export interface SandboxOptions {
     readonly candidates?: () => Candidate | undefined
     readonly tests?: (label: RunLabel, command: Command) => TestReply
     readonly fetch?: () => { readonly exitCode: number; readonly stderr?: string }
+    readonly conformance?: () => string | void
 }
+
+export const withConformance = (input: VerifyInput): VerifyInput => ({
+    ...input,
+    conformance: Option.some({ directory: 'specs/fixture', prompt: 'Compare the code with specs/fixture' }),
+})
+
+const CONFORMANCE_NAME = 'loopfab-conformance.json'
 
 export const FETCH_COMMAND = 'pnpm fetch --frozen-lockfile'
 
@@ -178,6 +187,7 @@ export function sandboxFixture(options: SandboxOptions = {}) {
             fake.service.create(spec).pipe(
                 Effect.map((vm) => {
                     const label = RUN_LABELS[spec.label]
+                    const report = spec.label === 'verify-conformance' ? options.conformance?.() : undefined
                     let reply: TestReply | undefined
 
                     return {
@@ -199,6 +209,12 @@ export function sandboxFixture(options: SandboxOptions = {}) {
                             })
                         },
                         listDirectory: (path: string) => {
+                            if (path === '/tmp' && report !== undefined) {
+                                return Effect.succeed([
+                                    { name: CONFORMANCE_NAME, size: Buffer.byteLength(report), kind: 'file' as const },
+                                ])
+                            }
+
                             if (path === '/tmp' && reply?.junit !== undefined) {
                                 return Effect.succeed([
                                     { name: JUNIT_NAME, size: Buffer.byteLength(reply.junit), kind: 'file' as const },
@@ -214,6 +230,10 @@ export function sandboxFixture(options: SandboxOptions = {}) {
                                 : vm.listDirectory(path)
                         },
                         readFile: (path: string) => {
+                            if (report !== undefined && path === `/tmp/${CONFORMANCE_NAME}`) {
+                                return Stream.make(new TextEncoder().encode(report))
+                            }
+
                             if (path === `/tmp/${JUNIT_NAME}` && reply?.junit !== undefined) {
                                 return Stream.make(new TextEncoder().encode(reply.junit))
                             }

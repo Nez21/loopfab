@@ -3,6 +3,7 @@ import { AgentErrorReason } from '@loopfab/contracts'
 import type { AgentSession, RunStatus } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
+import { Conformance } from './conformance.ts'
 import { DISPUTE_RULINGS } from './dispute.ts'
 import { CASE_STATES } from './junit.ts'
 import type { VerifyOutcome } from './model.ts'
@@ -64,6 +65,7 @@ const Round = Schema.Struct({
     orphans: Schema.Array(Schema.String),
     regressions: Schema.optionalKey(Schema.Array(Regression)),
     disputes: Schema.optionalKey(Schema.Array(Dispute)),
+    conformance: Schema.optionalKey(Conformance),
     detail: Schema.optionalKey(Schema.String),
 })
 
@@ -83,6 +85,7 @@ const Ended = Schema.Union([
         orphans: Schema.Array(Schema.String),
         regressions: Schema.optionalKey(Schema.Array(Regression)),
         disputes: Schema.optionalKey(Schema.Array(Dispute)),
+        conformance: Schema.optionalKey(Conformance),
         tests: Schema.optionalKey(Published),
         detail: Schema.optionalKey(Schema.String),
     }),

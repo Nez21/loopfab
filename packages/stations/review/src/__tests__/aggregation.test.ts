@@ -23,11 +23,11 @@ const finding = (path: string, severity: 'critical' | 'high' | 'medium' | 'low')
 describe('acceptClusters', () => {
     it('accepts clusters that hold every finding once', () => {
         expect(
-            acceptClusters(['c1', 'c2', 's1'], [cluster(['c1', 's1']), cluster(['c2'], { specConflict: true })]),
+            acceptClusters(['c1', 'c2', 'c3'], [cluster(['c1', 'c3']), cluster(['c2'], { specConflict: true })]),
         ).toEqual({
             status: 'complete',
             clusters: [
-                { title: 'title', cause: 'cause', fix: 'fix', specConflict: false, findings: ['c1', 's1'] },
+                { title: 'title', cause: 'cause', fix: 'fix', specConflict: false, findings: ['c1', 'c3'] },
                 { title: 'title', cause: 'cause', fix: 'fix', specConflict: true, findings: ['c2'] },
             ],
         })
@@ -45,7 +45,7 @@ describe('acceptClusters', () => {
 
 describe('resolveClusters', () => {
     it('takes the highest member severity and sorts clusters by it', () => {
-        const listed = findingIds([finding('a.ts', 'low'), finding('b.ts', 'critical'), finding('c.ts', 'medium')], [])
+        const listed = findingIds([finding('a.ts', 'low'), finding('b.ts', 'critical'), finding('c.ts', 'medium')])
         const resolved = resolveClusters(
             acceptClusters(
                 listed.map(({ id }) => id),
@@ -62,7 +62,7 @@ describe('resolveClusters', () => {
     })
 
     it('puts the larger cluster first among clusters of one severity', () => {
-        const listed = findingIds([finding('a.ts', 'high'), finding('b.ts', 'high'), finding('c.ts', 'high')], [])
+        const listed = findingIds([finding('a.ts', 'high'), finding('b.ts', 'high'), finding('c.ts', 'high')])
         const resolved = resolveClusters(
             acceptClusters(
                 listed.map(({ id }) => id),

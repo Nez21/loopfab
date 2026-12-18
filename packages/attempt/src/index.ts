@@ -49,5 +49,15 @@ export {
     recordWriter,
     summarizeCheck,
 } from './record.ts'
+export {
+    addedRanges,
+    anchorQuote,
+    isOverlapping,
+    locateQuote,
+    prepareHeadWorkspace,
+    prepareTurnInput,
+    reportTurn,
+} from './report.ts'
+export type { LineRange, ReportTurnInput, ReportTurnResult } from './report.ts'
 export { captureCandidate, keepCheckpoint, openSession, runAgentTurn } from './session.ts'
 export type { Session } from './session.ts'

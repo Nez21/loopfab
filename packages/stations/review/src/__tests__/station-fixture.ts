@@ -6,7 +6,7 @@ import { makeAgentFake } from '@loopfab/contracts/testing'
 import { CreateFailed, Sandbox } from '@loopfab/sandbox'
 import type { SandboxSpec, Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
-import { Effect, Layer, Option, Redacted, Stream } from 'effect'
+import { Effect, Layer, Redacted, Stream } from 'effect'
 import type { TestContext } from 'vitest'
 
 import type { ReviewInput } from '../index.ts'
@@ -60,8 +60,6 @@ const encoder = new TextEncoder()
 
 const keepAll = (): Reply => ({ report: { dropped: [] } })
 
-const conforms = (): Reply => ({ report: { findings: [] } })
-
 const reportName = (vm: string) => {
     if (vm.startsWith('review-lead')) {
         return 'loopfab-lead.json'
@@ -69,10 +67,6 @@ const reportName = (vm: string) => {
 
     if (vm.startsWith('review-judge')) {
         return 'loopfab-judge.json'
-    }
-
-    if (vm.startsWith('review-conformance')) {
-        return 'loopfab-conformance.json'
     }
 
     if (vm.startsWith('review-aggregate')) {
@@ -89,7 +83,6 @@ export function stationFixture(
         readonly transcript?: boolean
         readonly reply: (turn: Turn, index: number) => Reply
         readonly filter?: (turn: Turn, index: number) => Reply
-        readonly conformance?: (turn: Turn, index: number) => Reply
         readonly aggregate?: (turn: Turn, index: number) => Reply
         readonly lead?: (turn: Turn, index: number) => Reply
         readonly judge?: (turn: Turn, index: number) => Reply
@@ -99,7 +92,6 @@ export function stationFixture(
     const fixture = repositoryFixture(context, { 'README.md': 'readme\n', ...options.base })
     const turns: Turn[] = []
     const filters: Turn[] = []
-    const conformances: Turn[] = []
     const aggregates: Turn[] = []
     const leads: Turn[] = []
     const judges: Turn[] = []
@@ -139,10 +131,6 @@ export function stationFixture(
     const routeOf = (label: string): [Turn[], (turn: Turn, index: number) => Reply] => {
         if (/^review-g\d+-filter$/.test(label)) {
             return [filters, options.filter ?? keepAll]
-        }
-
-        if (label === 'review-conformance') {
-            return [conformances, options.conformance ?? conforms]
         }
 
         if (label === 'review-aggregate') {
@@ -198,7 +186,6 @@ export function stationFixture(
         ...fixture.input(head),
         id: 'fix-widget',
         rounds: 1,
-        conformance: Option.none(),
         effort: SOLO_PLUS,
         agentVm: AGENT_VM,
         bindAgent,
@@ -209,7 +196,6 @@ export function stationFixture(
         ...fixture,
         turns,
         filters,
-        conformances,
         aggregates,
         leads,
         judges,

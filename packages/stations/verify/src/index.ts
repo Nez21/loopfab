@@ -7,3 +7,5 @@ export type { AcceptanceSettings, PublishedTests, VerifyInput, VerifyOutcome } f
 export { VERDICTS, VERIFY_OUTCOMES } from './verdict.ts'
 export type { DisputeRecord } from './dispute.ts'
 export type { ItemVerdict, Verdict, VerifyVerdict } from './verdict.ts'
+export { isSerious, seriousCount } from './conformance.ts'
+export type { Conformance, ConformanceFinding } from './conformance.ts'

@@ -2,7 +2,6 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect, Option } from 'effect'
 
 import type { ClusterFinding } from '../aggregation.ts'
-import type { ConformanceFinding } from '../conformance.ts'
 import type { Finding } from '../finding.ts'
 import { acceptJudgement, judgePrompt } from '../judge.ts'
 
@@ -17,23 +16,11 @@ const code = (index: number): Finding => ({
     endLine: index + 1,
 })
 
-const spec = {
-    dimension: 'completeness',
-    severity: 'high',
-    requirement: 'Show the name',
-    message: 'missing',
-} as ConformanceFinding
-
 const CONTENTS = Array.from({ length: 13 }, (_value, index) => `const v${index} = ${index}`).join('\n')
 const contentsOf = (path: string) => Effect.succeed(path === 'src/a.ts' ? Option.some(CONTENTS) : Option.none())
 
-const listed = (count: number): ClusterFinding[] => [
-    ...Array.from({ length: count }, (_value, index): ClusterFinding => ({
-        id: `c${index + 1}`,
-        finding: { _tag: 'code', value: code(index) },
-    })),
-    { id: 's1', finding: { _tag: 'conformance', value: spec } },
-]
+const listed = (count: number): ClusterFinding[] =>
+    Array.from({ length: count }, (_value, index): ClusterFinding => ({ id: `c${index + 1}`, value: code(index) }))
 
 const report = (extra: Record<string, unknown> = {}) => ({
     dropped: [],
@@ -51,10 +38,10 @@ describe('judge', () => {
                 report({
                     dropped: [
                         { id: 'c1', path: 'src/a.ts', code: 'const v12 = 12', reason: 'handled' },
-                        { id: 's1', path: 'src/a.ts', code: 'const v12 = 12', reason: 'spec' },
+                        { id: 'c99', path: 'src/a.ts', code: 'const v12 = 12', reason: 'unknown' },
                     ],
                     clusters: [
-                        { title: 'A', cause: 'a', fix: 'f', findings: ['c1', 'c2', 's1'] },
+                        { title: 'A', cause: 'a', fix: 'f', findings: ['c1', 'c2'] },
                         {
                             title: 'B',
                             cause: 'b',
@@ -77,7 +64,7 @@ describe('judge', () => {
                 Option.map(judged.aggregation, (aggregation) =>
                     aggregation.clusters.map((cluster) => cluster.findings),
                 ),
-            ).toEqual(Option.some([['c1', 's1'], Array.from({ length: 10 }, (_v, index) => `c${index + 2}`)]))
+            ).toEqual(Option.some([['c1'], Array.from({ length: 10 }, (_v, index) => `c${index + 2}`)]))
         }),
     )
 
