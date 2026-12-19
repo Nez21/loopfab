@@ -1,4 +1,4 @@
-import { EFFORT_MODES } from '@loopfab/review'
+import { EFFORT_MODES, SEVERITIES } from '@loopfab/review'
 import { Effect, Option, Schema, SchemaIssue } from 'effect'
 import { parseDocument } from 'yaml'
 
@@ -56,6 +56,7 @@ const ReviewConfig = Schema.Struct({
     maxFileLines: Schema.optionalKey(Seconds),
     rounds: Schema.optionalKey(Seconds),
     effort: Schema.optionalKey(Schema.Literals(EFFORT_MODES)),
+    fixSeverity: Schema.optionalKey(Schema.Literals(SEVERITIES)),
     sensitive: Schema.optionalKey(Schema.Array(Text)),
 })
 

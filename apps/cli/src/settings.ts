@@ -15,6 +15,7 @@ export const DEFAULTS = {
     maxRepairs: 2,
     maxQuestionRounds: 3,
     reviewRounds: 2,
+    fixSeverity: 'medium' as const,
     reviewEffort: 'auto',
     acceptanceTimeoutSeconds: 600,
     verifyMaxRepairs: 1,
@@ -184,6 +185,7 @@ export const reviewSettings = Effect.fnUntraced(function* (request: ReviewReques
     return {
         agent: yield* agentSettings(request, config),
         rounds: resolve(request.rounds, config.review?.rounds, DEFAULTS.reviewRounds),
+        fixSeverity: config.review?.fixSeverity ?? DEFAULTS.fixSeverity,
         effort: effortOf(request.effort, config),
     }
 })

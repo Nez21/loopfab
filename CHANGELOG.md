@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Breaking:** a review ends `findings` only when a finding is at or above `review.fixSeverity` (`critical`, `high`, `medium` or `low`; default `medium`). Lower findings are still printed, the review is `clean, N finding(s) below <severity>` and exits 0, and a workflow routes it as clean. Set `low` for the old behaviour.
 - The OpenSpec prompts no longer ask for tasks that change acceptance tests, and the conformance prompt names the acceptance paths and doesn't report tasks about changing them: verify owns those files.
 - Verify also retires earlier acceptance tests of scenarios a change modifies, since they assert the old behaviour; the new tests for those scenarios replace them.
 - Verify retires acceptance tests of scenarios a change removes, renames away or drops from a modified requirement. Earlier test files naming such a scenario are left out of the base, head, regression and published trees, the write prompt lists them so still-valid cases can be written again, `loopfab verify` prints them under `retired tests:`, and archive deletes them in the tests commit. A change that only removes scenarios publishes head without them and passes when nothing regresses. Package `test` scripts now skip `__tests__/acceptance`, so those tests run only in verify.

@@ -152,6 +152,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
             head: scope.head,
             selection: scope.selection,
             rounds: settings.rounds,
+            fixSeverity: settings.fixSeverity,
             effort: settings.effort,
             specDirectory: spec.conformance(request.id).directory,
             ...agentAccess(request, settings.agent, access),
@@ -250,7 +251,9 @@ export const describeReview = (outcome: ReviewOutcome) => {
 
     switch (outcome._tag) {
         case 'clean': {
-            return `clean, ${groups}`
+            return outcome.findings.length === 0
+                ? `clean, ${groups}`
+                : `clean, ${outcome.findings.length} finding(s) below ${outcome.fixSeverity ?? 'the fix severity'}, ${groups}`
         }
 
         case 'findings': {

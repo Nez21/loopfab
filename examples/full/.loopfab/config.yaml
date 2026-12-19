@@ -201,6 +201,11 @@ review:
   # Flag --rounds. Default 2.
   rounds: 2
 
+  # The lowest finding severity that sends a build back for a fix: critical,
+  # high, medium or low. Lower findings are still printed, but the review is
+  # clean. Default medium.
+  fixSeverity: medium
+
   # How much review a change gets. `auto` sizes it from the reviewed files:
   #   solo   up to 200 changed lines, 5 files and 1 area (first two directory
   #          levels): one group, one round, no filter turn.

@@ -4,6 +4,10 @@ import { Schema } from 'effect'
 export const Text = (maxLength: number) => Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(maxLength))
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
+export type Severity = (typeof SEVERITIES)[number]
+
+export const isAtLeast = (severity: Severity, threshold: Severity) =>
+    SEVERITIES.indexOf(severity) <= SEVERITIES.indexOf(threshold)
 export const CATEGORIES = [
     'bug',
     'security',

@@ -186,6 +186,7 @@ export function stationFixture(
         ...fixture.input(head),
         id: 'fix-widget',
         rounds: 1,
+        fixSeverity: 'low',
         effort: SOLO_PLUS,
         agentVm: AGENT_VM,
         bindAgent,

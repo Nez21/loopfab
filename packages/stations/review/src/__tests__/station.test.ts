@@ -676,6 +676,42 @@ describe('review record', () => {
     })
 })
 
+describe('fix severity', () => {
+    it.effect.each([
+        { severity: 'low', fixSeverity: 'medium', result: 'clean' },
+        { severity: 'medium', fixSeverity: 'medium', result: 'findings' },
+        { severity: 'low', fixSeverity: 'low', result: 'findings' },
+    ] as const)('ends $result with a $severity finding at fix severity $fixSeverity', (row, context) => {
+        const { commit, reviewInput, sandbox } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'one', { severity: row.severity })),
+        })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const outcome = yield* runReview(reviewInput(head, { fixSeverity: row.fixSeverity }))
+
+            expect(outcome).toMatchObject({ _tag: row.result, findings: [{ severity: row.severity }] })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
+    it.effect('recomputes a finished review with another fix severity without a VM', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
+            reply: () => report(finding('src/app.ts', 'one', { severity: 'low' })),
+        })
+        const head = commit({ 'src/app.ts': 'one\n' })
+
+        return Effect.gen(function* () {
+            const clean = yield* runReview(reviewInput(head, { fixSeverity: 'medium' }))
+            const strict = yield* runReview(reviewInput(head, { fixSeverity: 'low' }))
+
+            expect(clean._tag).toBe('clean')
+            expect(strict._tag).toBe('findings')
+            expect(turns).toHaveLength(1)
+            expect(Option.map(yield* loadReviewRun('fix-widget'), statusOf)).toEqual(Option.some(['finished', 'clean']))
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+})
+
 const APP = 'const user = load()\nif (user === null) return\nshow(user.name)\n'
 
 const dropReply = (...dropped: unknown[]): Reply => ({ report: { dropped } })

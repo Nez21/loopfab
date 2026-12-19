@@ -354,6 +354,45 @@ describe('loopfab review', () => {
     )
 
     it.effect.each([
+        { $name: 'the default', config: 'version: 1\n', fixSeverity: 'medium' },
+        { $name: 'the config', config: 'version: 1\nreview:\n  fixSeverity: low\n', fixSeverity: 'low' },
+    ] as const)('passes the fix severity from $name', ({ config, fixSeverity }, context) =>
+        Effect.gen(function* () {
+            const { repository, publish } = yield* recordedFixture(context, { '.loopfab/config.yaml': config })
+            publish({ 'src/app.ts': 'one\n' })
+            const { inputs, review } = recordingReview((input) => Effect.succeed(outcomeOf(input, 'clean')))
+
+            yield* reviewWork(reviewRequest(repository), review)
+
+            expect(inputs[0]?.fixSeverity).toBe(fixSeverity)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('reports findings below the fix severity in a clean review', () =>
+        Effect.sync(() => {
+            const input = { base: 'b', head: 'h' } as ReviewInput
+            const low: Finding = {
+                path: 'src/app.ts',
+                startLine: 1,
+                endLine: 1,
+                severity: 'low',
+                category: 'test',
+                message: 'name the case',
+                code: 'one',
+            } as Finding
+            const outcome = {
+                ...outcomeOf(input, 'clean', [low, { ...low, startLine: 2, endLine: 2 }]),
+                fixSeverity: 'medium' as const,
+            }
+            const output = reviewOutputLines('fix-widget', outcome)
+
+            expect(output[0]).toBe('review fix-widget: clean, 2 finding(s) below medium, 2 group(s)')
+            expect(output.join('\n')).toContain('name the case')
+            expect(reviewExitCode(outcome)).toBe(0)
+        }),
+    )
+
+    it.effect.each([
         { $name: 'clean', tag: 'clean', line: 'review fix-widget: clean, 2 group(s)', code: 0 },
         {
             $name: 'incomplete',

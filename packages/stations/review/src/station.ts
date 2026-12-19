@@ -28,8 +28,8 @@ import { roundsFor } from './effort.ts'
 import type { EffortTier } from './effort.ts'
 import { FILTER_FILE, FilterReport, SKIPPED_FILTER, acceptDrops } from './filter.ts'
 import type { Filter } from './filter.ts'
-import { Report, checkCitation, isDuplicate, isOutOfScope, sortFindings } from './finding.ts'
-import type { Finding, ReportedFinding } from './finding.ts'
+import { Report, checkCitation, isAtLeast, isDuplicate, isOutOfScope, sortFindings } from './finding.ts'
+import type { Finding, ReportedFinding, Severity } from './finding.ts'
 import { groupOf, reviewedFiles } from './grouping.ts'
 import { groupFindings, isGroupFinished, loadReview, makeReviewJournal } from './journal.ts'
 import type { GroupProgress, Grouping, Progress, Round } from './journal.ts'
@@ -56,6 +56,7 @@ export const GROUP_CONCURRENCY = 3
 export interface ReviewInput extends ReviewPlanInput, ReportTurnInput {
     readonly id: string
     readonly rounds: number
+    readonly fixSeverity: Severity
 }
 
 export interface DroppedFinding extends Finding {
@@ -67,6 +68,7 @@ export interface ReviewSummary {
     readonly base: string
     readonly head: string
     readonly effort?: EffortTier
+    readonly fixSeverity?: Severity
     readonly grouping: Grouping
     readonly groups: readonly GroupProgress[]
     readonly findings: readonly Finding[]
@@ -160,7 +162,10 @@ const outcomeOf = (progress: Progress): ReviewOutcome => {
         return { _tag: 'incomplete', ...summary }
     }
 
-    return { _tag: summary.findings.length > 0 ? 'findings' : 'clean', ...summary }
+    const fixSeverity = progress.fixSeverity ?? 'low'
+    const isFixNeeded = summary.findings.some((finding) => isAtLeast(finding.severity, fixSeverity))
+
+    return { _tag: isFixNeeded ? 'findings' : 'clean', ...summary, fixSeverity }
 }
 
 export interface ReviewRun {
@@ -264,16 +269,19 @@ export const runReview = Effect.fn('review.run')(function* (input: ReviewInput) 
     )
 
     if (isSameScope && Option.exists(recorded, ({ status }) => status === 'finished')) {
-        return outcomeOf(Option.getOrThrow(recorded).progress)
+        return outcomeOf({ ...Option.getOrThrow(recorded).progress, fixSeverity: input.fixSeverity })
     }
 
     const journal = makeReviewJournal(
         input.id,
         Option.map(recorded, ({ revision }) => revision),
     )
-    const start: Progress = isSameScope
-        ? Option.getOrThrow(recorded).progress
-        : { version: 1, base: plan.base, head: plan.head, effort: plan.effort.tier, groups: [] }
+    const start: Progress = {
+        ...(isSameScope
+            ? Option.getOrThrow(recorded).progress
+            : { version: 1, base: plan.base, head: plan.head, effort: plan.effort.tier, groups: [] }),
+        fixSeverity: input.fixSeverity,
+    }
 
     return yield* Effect.scoped(reviewScope(input, plan, start, journal))
 })

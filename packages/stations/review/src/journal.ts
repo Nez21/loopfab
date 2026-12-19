@@ -4,7 +4,7 @@ import { Effect, Option, Schema } from 'effect'
 import { Aggregation } from './aggregation.ts'
 import { EffortTier } from './effort.ts'
 import { Filter } from './filter.ts'
-import { Finding } from './finding.ts'
+import { Finding, SEVERITIES } from './finding.ts'
 import { Judge } from './judge.ts'
 import { isLedTier } from './lead.ts'
 import { LENSES } from './model.ts'
@@ -44,6 +44,7 @@ export const Progress = Schema.Struct({
     conformance: Schema.optionalKey(Schema.Unknown),
     aggregation: Schema.optionalKey(Aggregation),
     judge: Schema.optionalKey(Judge),
+    fixSeverity: Schema.optionalKey(Schema.Literals(SEVERITIES)),
 })
 export type Progress = typeof Progress.Type
 

@@ -13,7 +13,7 @@ export type {
 export { MAX_RULE_BYTES, MAX_RULES, RULES_DIRECTORY } from './rules.ts'
 export { DEFAULT_MAX_FILE_LINES, MAX_REVIEWED_FILES } from './selection.ts'
 export { CATEGORIES, MAX_REPORT_FINDINGS, SEVERITIES } from './finding.ts'
-export type { Finding } from './finding.ts'
+export type { Finding, Severity } from './finding.ts'
 export type { GroupProgress, Grouping, Round } from './journal.ts'
 export { planReview } from './plan.ts'
 export { EFFORT_MODES } from './effort.ts'

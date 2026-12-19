@@ -368,6 +368,7 @@ const runReviewStep = Effect.fnUntraced(function* (
             head: Option.getOrThrow(latestBuildCommit(steps)),
             selection: selectionOf(prepared.config),
             rounds: settings.rounds,
+            fixSeverity: settings.fixSeverity,
             effort: settings.effort,
             specDirectory: spec.conformance(prepared.workItem.id).directory,
             ...agentAccess(request, settings.agent, prepared),
