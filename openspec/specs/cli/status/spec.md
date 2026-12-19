@@ -121,7 +121,9 @@ For a workflow run, `loopfab status <id>` SHALL show a gate step with its decisi
 
 ### Requirement: Filter recorded runs by stage
 
-`loopfab status --stage <stage>` SHALL list only runs of the specified stage, using the same tab-separated fields and relative order as the unfiltered listing. The accepted stages SHALL be `spec`, `build`, `review`, `verify` and `workflow`. When no matching runs exist, it SHALL print `no <stage> runs recorded` and exit 0.
+`loopfab status --stage <stage>` SHALL list only that stage, with the unfiltered TSV fields and order, or print `no <stage> runs recorded` and exit 0 if empty. Both forms accept `spec`, `build`, `review`, `verify` and `workflow`.
+
+`loopfab status <id> --stage <stage>` SHALL show only the matching top-level section in its usual format and exit 0. A workflow section includes step summaries. If the stage is absent, it SHALL exit 1 with the diagnostic specified below.
 
 #### Scenario: Filter each stage
 
@@ -143,8 +145,29 @@ For a workflow run, `loopfab status <id>` SHALL show a gate step with its decisi
 
 #### Scenario: Stage with an ID
 
+- **GIVEN** work item `a` has a paused top-level build run with no checks, a spec run and a recorded feedback build round 1
 - **WHEN** the user runs `loopfab status a --stage build`
-- **THEN** it exits 2 and refuses the combination
+- **THEN** it exits 0 and stdout equals the top-level build section of `loopfab status a`, including `run: a`, `stage: build`, `status: paused` and `history: git log refs/loopfab/runs/build/a`
+- **AND** stdout omits `stage: spec` and `feedback build 1:`
+
+#### Scenario: Workflow with an ID
+
+- **GIVEN** work item `a` has a `fix` workflow with a build step record in `fix-build-1` and a top-level build run
+- **WHEN** the user runs `loopfab status a --stage workflow`
+- **THEN** it exits 0 and stdout equals the workflow section of `loopfab status a`, including `stage: workflow`, `workflow: fix` and the summary line with `history: git log refs/loopfab/runs/fix-build-1/a`
+- **AND** stdout omits `step build (fix-build-1):` and `stage: build`
+
+#### Scenario: Known ID with no run in the selected stage
+
+- **GIVEN** work item `a` has a build run and no review run
+- **WHEN** the user runs `loopfab status a --stage review`
+- **THEN** it exits 1, writes `no review run recorded for a` to stderr and leaves stdout empty
+
+#### Scenario: Unknown ID with stage selection
+
+- **GIVEN** the repository has a build run for `a` and no runs for `missing`
+- **WHEN** the user runs `loopfab status missing --stage build`
+- **THEN** it exits 1, writes `no run recorded for missing` to stderr and leaves stdout empty
 
 #### Scenario: Unfiltered listing remains unchanged
 
