@@ -571,12 +571,6 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                 ).pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))))
             }
 
-            if (Option.isSome(stage) && Option.isSome(id)) {
-                return yield* writeDiagnostic(write, 'refused: --stage cannot be combined with an ID').pipe(
-                    Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
-                )
-            }
-
             const lines = yield* showStatus(process.cwd(), id, stage).pipe(
                 Effect.catchTags({
                     Refused: (refused) =>
@@ -585,6 +579,10 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         ),
                     UnknownRun: (unknown) =>
                         writeDiagnostic(write, `no run recorded for ${unknown.id}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                        ),
+                    MissingStageRun: (missing) =>
+                        writeDiagnostic(write, `no ${missing.stage} run recorded for ${missing.id}`).pipe(
                             Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
                         ),
                 }),

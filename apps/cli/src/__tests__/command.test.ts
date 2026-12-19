@@ -42,7 +42,7 @@ describe('loopfab status', () => {
     })
 
     it.effect(
-        'filters recorded stages through the command and preserves their order',
+        'filters recorded stage listings and run details through the command',
         (context) =>
             Effect.gen(function* () {
                 const { repository, request, git } = repositoryFixture(context)
@@ -71,27 +71,44 @@ describe('loopfab status', () => {
                 expect(empty.status).toBe(0)
                 expect(empty.stdout).toBe('no review runs recorded\n')
 
-                for (const [stage, file, progress] of [
-                    ['review', 'progress.json', { version: 1, base: 'base', head: 'head', groups: [] }],
+                const buildReference = 'refs/loopfab/runs/build/fix-widget'
+                const childReference = 'refs/loopfab/runs/fix-build-1/fix-widget'
+                const specReference = 'refs/loopfab/runs/spec/fix-widget'
+                git('update-ref', 'refs/loopfab/runs/build-feedback-1/fix-widget', buildReference)
+                git('update-ref', 'refs/loopfab/runs/build-feedback-1/feedback-only', buildReference)
+                git('update-ref', childReference, buildReference)
+
+                for (const [stage, id, file, progress] of [
+                    ['review', 'fix-widget', 'progress.json', { version: 1, base: 'base', head: 'head', groups: [] }],
                     [
                         'verify',
+                        'fix-widget',
                         'progress.json',
                         { version: 1, base: 'base', head: 'head', planDigest: 'd', plan: [], repairs: 0, rounds: [] },
                     ],
                     [
                         'workflow',
+                        'fix-widget',
                         'workflow.json',
-                        { version: 1, workflow: 'feature', base: 'base', issue: 'issue', steps: [] },
+                        {
+                            version: 1,
+                            workflow: 'fix',
+                            base: 'base',
+                            issue: 'issue',
+                            steps: [{ step: 'build', stage: 'build', namespace: 'fix-build-1', outcome: 'quota' }],
+                        },
+                    ],
+                    [
+                        'workflow',
+                        'workflow-only',
+                        'workflow.json',
+                        { version: 1, workflow: 'fix', base: 'base', issue: 'issue', steps: [] },
                     ],
                 ] as const) {
                     yield* Effect.gen(function* () {
                         const state = yield* RunState
                         const files = new Map([[file, new TextEncoder().encode(JSON.stringify(progress))]])
-                        yield* state.save(
-                            'fix-widget',
-                            { status: 'running', checkpoint: Option.none(), files },
-                            Option.none(),
-                        )
+                        yield* state.save(id, { status: 'running', checkpoint: Option.none(), files }, Option.none())
                     }).pipe(Effect.provide(makeGitRunState(repository, stage)))
                 }
 
@@ -101,11 +118,30 @@ describe('loopfab status', () => {
                     'build\tother\tpaused\tquota',
                     'review\tfix-widget\trunning\tin progress',
                     'verify\tfix-widget\trunning\tin progress',
-                    'workflow\tfix-widget\trunning\tstarting',
+                    'workflow\tfix-widget\trunning\tat build',
+                    'workflow\tworkflow-only\trunning\tstarting',
                 ]
                 const all = run([])
                 expect(all.status).toBe(0)
                 expect(all.stdout).toBe(listing.join('\n') + '\n')
+
+                const full = run(['fix-widget'])
+                expect(full.status).toBe(0)
+                expect(full.stdout.endsWith(`history: git log ${childReference}\n`)).toBe(true)
+                const sections = full.stdout.slice(0, -1).split('\n\n')
+                expect(sections.map((section) => section.replace(/^run: fix-widget\n/, '').split('\n', 1)[0])).toEqual([
+                    'stage: spec',
+                    'stage: build',
+                    'feedback build 1:',
+                    'stage: review',
+                    'stage: verify',
+                    'stage: workflow',
+                    'step build (fix-build-1):',
+                ])
+                expect(sections[1]).toContain(`status: paused\n`)
+                expect(sections[1]).toContain(`history: git log ${buildReference}`)
+                expect(sections[5]).toContain('workflow: fix\n')
+                expect(sections[5]).toContain(`step 1: build (build) quota; history: git log ${childReference}`)
 
                 for (const stage of ['spec', 'build', 'review', 'verify', 'workflow']) {
                     const result = run(['--stage', stage])
@@ -114,7 +150,66 @@ describe('loopfab status', () => {
                     expect(result.stdout).toBe(
                         (matching.length === 0 ? `no ${stage} runs recorded` : matching.join('\n')) + '\n',
                     )
+
+                    const section = sections.find((lines) => lines.startsWith(`run: fix-widget\nstage: ${stage}\n`))
+                    expect(section).toBeDefined()
+                    const selected = run(['fix-widget', '--stage', stage])
+                    expect.soft(selected).toMatchObject({
+                        status: 0,
+                        stdout: section + '\n',
+                        stderr: '',
+                    })
+
+                    if (stage !== 'workflow') {
+                        expect
+                            .soft(selected.stdout)
+                            .toContain(`\nhistory: git log refs/loopfab/runs/${stage}/fix-widget\n`)
+                    }
                 }
+
+                expect.soft(run(['other', '--stage', 'review'])).toMatchObject({
+                    status: 1,
+                    stdout: '',
+                    stderr: 'no review run recorded for other\n',
+                })
+                expect.soft(run(['workflow-only', '--stage', 'review'])).toMatchObject({
+                    status: 1,
+                    stdout: '',
+                    stderr: 'no review run recorded for workflow-only\n',
+                })
+                expect.soft(run(['missing', '--stage', 'build'])).toMatchObject({
+                    status: 1,
+                    stdout: '',
+                    stderr: 'no run recorded for missing\n',
+                })
+                expect.soft(run(['feedback-only', '--stage', 'build'])).toMatchObject({
+                    status: 1,
+                    stdout: '',
+                    stderr: 'no build run recorded for feedback-only\n',
+                })
+
+                const specCommit = git('rev-parse', specReference).trim()
+                git('update-ref', specReference, 'HEAD')
+                expect.soft(run(['fix-widget', '--stage', 'build'])).toMatchObject({
+                    status: 0,
+                    stdout: sections[1] + '\n',
+                    stderr: '',
+                })
+
+                git('update-ref', '-d', buildReference)
+                expect.soft(run(['fix-widget', '--stage', 'build'])).toMatchObject({
+                    status: 2,
+                    stdout: '',
+                    stderr: 'refused: cannot read runs: unexpected run tree\n',
+                })
+
+                git('update-ref', specReference, specCommit)
+                git('update-ref', buildReference, 'HEAD')
+                expect.soft(run(['fix-widget', '--stage', 'build'])).toMatchObject({
+                    status: 2,
+                    stdout: '',
+                    stderr: 'refused: cannot read runs: unexpected run tree\n',
+                })
             }).pipe(
                 Effect.provide(
                     makeSandboxFake({
@@ -138,13 +233,6 @@ describe('invalid arguments', () => {
         for (const stage of ['spec', 'build', 'review', 'verify', 'workflow']) {
             expect(result.stderr).toContain(stage)
         }
-    })
-
-    it('refuses a status stage combined with an ID', () => {
-        const result = spawnSync('node', [MAIN, 'status', 'a', '--stage', 'build'], { encoding: 'utf8', env: childEnv })
-
-        expect(result.status).toBe(2)
-        expect(result.stderr).toContain('--stage cannot be combined with an ID')
     })
 
     it('keeps stdout free of help text with --json', () => {

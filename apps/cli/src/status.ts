@@ -16,6 +16,11 @@ export class UnknownRun extends Schema.TaggedError<UnknownRun>()('UnknownRun', {
     id: Schema.String,
 }) {}
 
+class MissingStageRun extends Schema.TaggedError<MissingStageRun>()('MissingStageRun', {
+    id: Schema.String,
+    stage: Schema.String,
+}) {}
+
 export const repositoryOf = (cwd: string) =>
     git(cwd, ['rev-parse', '--show-toplevel']).pipe(
         Effect.flatMap((result) =>
@@ -33,7 +38,7 @@ const stages = Object.values(STAGES)
 const REVIEW_STAGE = 'review'
 const VERIFY_STAGE = 'verify'
 
-const stepLines = (id: string, stage: string, namespace: string) => {
+const stageLines = (id: string, stage: string, namespace: string) => {
     switch (stage) {
         case 'spec': {
             return STAGES.spec.show(id, namespace)
@@ -57,13 +62,50 @@ const stepLines = (id: string, stage: string, namespace: string) => {
     }
 }
 
+const showStage = (repository: string, id: string, stage: string, namespace = stage) =>
+    stageLines(id, stage, namespace).pipe(
+        Effect.mapError(unreadable),
+        Effect.provide(makeGitRunState(repository, namespace)),
+    )
+
+const showWorkflow = (repository: string, id: string) =>
+    showWorkflowRun(id).pipe(
+        Effect.mapError(unreadable),
+        Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)),
+    )
+
+const showSelectedStage = Effect.fnUntraced(function* (repository: string, id: string, selected: string) {
+    const show = (stage: string) =>
+        stage === WORKFLOW_NAMESPACE
+            ? showWorkflow(repository, id).pipe(Effect.map(Option.map((workflow) => workflow.lines)))
+            : showStage(repository, id, stage)
+
+    const shown = yield* show(selected)
+
+    if (Option.isSome(shown)) {
+        return shown.value
+    }
+
+    const known = yield* Effect.findFirst(['spec', 'build', REVIEW_STAGE, VERIFY_STAGE, WORKFLOW_NAMESPACE], (stage) =>
+        stage === selected ? Effect.succeed(false) : show(stage).pipe(Effect.map(Option.isSome)),
+    )
+
+    if (Option.isNone(known)) {
+        const feedback = yield* showStage(repository, id, 'build', feedbackNamespace(1))
+
+        if (Option.isNone(feedback)) {
+            return yield* new UnknownRun({ id })
+        }
+    }
+
+    return yield* new MissingStageRun({ id, stage: selected })
+})
+
 const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
     const sections: string[][] = []
 
     for (const stage of stages) {
-        const shown = yield* stage
-            .show(id)
-            .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, stage.name)))
+        const shown = yield* showStage(repository, id, stage.name)
 
         if (Option.isSome(shown)) {
             sections.push(shown.value)
@@ -71,9 +113,7 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
     }
 
     for (let round = 1; ; round++) {
-        const shown = yield* STAGES.build
-            .show(id, feedbackNamespace(round))
-            .pipe(Effect.mapError(unreadable), Effect.provide(makeGitRunState(repository, feedbackNamespace(round))))
+        const shown = yield* showStage(repository, id, 'build', feedbackNamespace(round))
 
         if (Option.isNone(shown)) {
             break
@@ -82,28 +122,15 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
         sections.push([`feedback build ${round}:`, ...shown.value])
     }
 
-    const review = yield* loadReviewRun(id).pipe(
-        Effect.mapError(unreadable),
-        Effect.provide(makeGitRunState(repository, REVIEW_STAGE)),
-    )
+    for (const stage of [REVIEW_STAGE, VERIFY_STAGE]) {
+        const shown = yield* showStage(repository, id, stage)
 
-    if (Option.isSome(review)) {
-        sections.push(reviewStatusLines(id, review.value))
+        if (Option.isSome(shown)) {
+            sections.push(shown.value)
+        }
     }
 
-    const verify = yield* loadVerify(id).pipe(
-        Effect.mapError(unreadable),
-        Effect.provide(makeGitRunState(repository, VERIFY_STAGE)),
-    )
-
-    if (Option.isSome(verify)) {
-        sections.push(verifyStatusLines(id, verify.value))
-    }
-
-    const workflow = yield* showWorkflowRun(id).pipe(
-        Effect.mapError(unreadable),
-        Effect.provide(makeGitRunState(repository, WORKFLOW_NAMESPACE)),
-    )
+    const workflow = yield* showWorkflow(repository, id)
 
     if (Option.isSome(workflow)) {
         sections.push(workflow.value.lines)
@@ -113,10 +140,7 @@ const showRun = Effect.fnUntraced(function* (repository: string, id: string) {
                 continue
             }
 
-            const shown = yield* stepLines(id, step.stage, step.namespace).pipe(
-                Effect.mapError(unreadable),
-                Effect.provide(makeGitRunState(repository, step.namespace)),
-            )
+            const shown = yield* showStage(repository, id, step.stage, step.namespace)
 
             if (Option.isSome(shown)) {
                 sections.push([`step ${step.step} (${step.namespace}):`, ...shown.value])
@@ -208,6 +232,7 @@ export const showStatus = Effect.fn('cli.status')(function* (
 
     return yield* Option.match(id, {
         onNone: () => listRuns(repository, stage),
-        onSome: (value) => showRun(repository, value),
+        onSome: (value) =>
+            Option.isSome(stage) ? showSelectedStage(repository, value, stage.value) : showRun(repository, value),
     })
 })
