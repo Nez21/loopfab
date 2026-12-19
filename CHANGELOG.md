@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Verify also retires earlier acceptance tests of scenarios a change modifies, since they assert the old behaviour; the new tests for those scenarios replace them.
 - Verify retires acceptance tests of scenarios a change removes, renames away or drops from a modified requirement. Earlier test files naming such a scenario are left out of the base, head, regression and published trees, the write prompt lists them so still-valid cases can be written again, `loopfab verify` prints them under `retired tests:`, and archive deletes them in the tests commit. A change that only removes scenarios publishes head without them and passes when nothing regresses. Package `test` scripts now skip `__tests__/acceptance`, so those tests run only in verify.
 - **Breaking:** Default CLI events show the work item once, use compact stage and turn prefixes, and display agent messages and commands with `>` and `$`. Command results show up to five captured lines, and terminal colors distinguish failures. Use `--json` for machine-readable events and full command output.
 - The verify conformance prompt defines each severity. `critical` and `high` are for behaviour the change describes; a finding about input the change does not describe is `medium` at most, so edge cases no longer fail verify on their own.

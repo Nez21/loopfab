@@ -901,6 +901,31 @@ describe('verify retired tests', () => {
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 
+    it.effect('retires the earlier test of a modified scenario and runs its new test', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const head = fixture.apply({ [RETIRED_FILE]: `it('refuses [${TOKEN}]')\n` })
+            const candidate = fixture.candidate(head, { [TEST_FILE]: 'test\n' })
+            const vm = sandboxFixture({ candidates: () => candidate, tests: failsOnBase })
+            const modified = SCENARIOS.map((entry) => ({ ...entry, operation: 'modified' as const }))
+            const outcome = yield* runVerify({ ...fixture.input, head }).pipe(
+                Effect.provide(
+                    layers(
+                        vm.sandbox,
+                        specLayer(() => Effect.succeed(modified)),
+                    ),
+                ),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'passed',
+                items: [{ id: TOKEN, verdict: 'pass' }],
+                retired: [RETIRED_FILE],
+            })
+            expect(fixture.git('ls-tree', '--name-only', '-r', 'loopfab/verify/fixture')).not.toContain(RETIRED_FILE)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
     it.effect('publishes head without retired files when the change only removes scenarios', (context) =>
         Effect.gen(function* () {
             const { fixture, head, input } = withRetiredTests(context)

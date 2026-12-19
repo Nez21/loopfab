@@ -58,6 +58,19 @@ describe('acceptance plan', () => {
         }),
     )
 
+    it.effect('retires the tokens of removed scenarios and of modified plan items', () =>
+        Effect.gen(function* () {
+            const added = scenario('Say hello', 'Hello')
+            const modified: SpecScenario = { ...scenario('Say farewell', 'Farewell'), operation: 'modified' }
+            const removed: SpecScenario = { ...scenario('Shout', 'Loud'), operation: 'removed' }
+            const readded: SpecScenario = { ...added, operation: 'removed' }
+            const plan = yield* planAcceptance([added, modified, removed, readded])
+
+            expect(plan.items.map((item) => item.id)).toEqual([scenarioToken(added), scenarioToken(modified)])
+            expect(plan.retired).toEqual([scenarioToken(removed), scenarioToken(modified)])
+        }),
+    )
+
     it.effect('plans nothing for no scenarios', () =>
         Effect.gen(function* () {
             expect((yield* planAcceptance([])).items).toEqual([])

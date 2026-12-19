@@ -41,14 +41,12 @@ export const planAcceptance = (
             .filter((scenario) => scenario.operation !== 'removed')
             .map((scenario) => ({ id: scenarioToken(scenario), ...scenario }))
         const planned = new Set(items.map((item) => item.id))
-        const retired = [
-            ...new Set(
-                scenarios
-                    .filter((scenario) => scenario.operation === 'removed')
-                    .map((scenario) => scenarioToken(scenario))
-                    .filter((token) => !planned.has(token)),
-            ),
-        ]
+        const removed = scenarios
+            .filter((scenario) => scenario.operation === 'removed')
+            .map((scenario) => scenarioToken(scenario))
+            .filter((token) => !planned.has(token))
+        const modified = items.filter((item) => item.operation === 'modified').map((item) => item.id)
+        const retired = [...new Set([...removed, ...modified])]
         const clashes = Map.groupBy(items, (item) => item.id)
             .entries()
             .filter(([, shared]) => shared.length > 1)
