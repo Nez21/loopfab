@@ -52,7 +52,7 @@ export interface SpecScenario {
     readonly capability: string
     readonly requirement: string
     readonly scenario: string
-    readonly operation: 'added' | 'modified'
+    readonly operation: 'added' | 'modified' | 'removed'
     readonly text: string
 }
 

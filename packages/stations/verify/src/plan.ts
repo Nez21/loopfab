@@ -9,6 +9,7 @@ export interface AcceptanceItem extends SpecScenario {
 
 export interface AcceptancePlan {
     readonly items: readonly AcceptanceItem[]
+    readonly retired: readonly string[]
     readonly digest: string
 }
 
@@ -36,7 +37,18 @@ export const planAcceptance = (
     scenarios: readonly SpecScenario[],
 ): Effect.Effect<AcceptancePlan, AcceptancePlanError> =>
     Effect.suspend(() => {
-        const items = scenarios.map((scenario) => ({ id: scenarioToken(scenario), ...scenario }))
+        const items = scenarios
+            .filter((scenario) => scenario.operation !== 'removed')
+            .map((scenario) => ({ id: scenarioToken(scenario), ...scenario }))
+        const planned = new Set(items.map((item) => item.id))
+        const retired = [
+            ...new Set(
+                scenarios
+                    .filter((scenario) => scenario.operation === 'removed')
+                    .map((scenario) => scenarioToken(scenario))
+                    .filter((token) => !planned.has(token)),
+            ),
+        ]
         const clashes = Map.groupBy(items, (item) => item.id)
             .entries()
             .filter(([, shared]) => shared.length > 1)
@@ -52,5 +64,5 @@ export const planAcceptance = (
 
         return clashes.length > 0
             ? Effect.fail(new AcceptancePlanError({ clashes }))
-            : Effect.succeed({ items, digest: digestOf(items) })
+            : Effect.succeed({ items, retired, digest: digestOf(items) })
     })

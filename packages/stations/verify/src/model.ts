@@ -47,6 +47,7 @@ type VerifyDisposition =
           readonly items: readonly ItemVerdict[]
           readonly orphans: readonly string[]
           readonly regressions?: readonly Regression[]
+          readonly retired?: readonly string[]
           readonly disputes?: readonly DisputeRecord[]
           readonly conformance?: Conformance
           readonly tests?: PublishedTests

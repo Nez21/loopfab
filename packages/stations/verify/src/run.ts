@@ -32,16 +32,24 @@ export const overlayTree = Effect.fnUntraced(function* (
     source: string,
     commit: string,
     files: readonly AcceptanceFile[],
+    removed: readonly AcceptanceFile[] = [],
 ) {
     const env = { GIT_INDEX_FILE: join(directory, `overlay-${randomUUID()}.index`) }
     yield* git('scratch', source, 'read-overlay-base', ['read-tree', commit], { env })
     yield* git('scratch', source, 'add-acceptance-files', ['update-index', '--add', '-z', '--index-info'], {
         env,
-        input: Buffer.from(files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`).join('')),
+        input: Buffer.from(
+            [
+                ...removed.map((file) => `0 ${NO_BLOB}\t${file.path}\0`),
+                ...files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`),
+            ].join(''),
+        ),
     })
 
     return (yield* git('scratch', source, 'write-overlay-tree', ['write-tree'], { env })).toString('utf8').trim()
 })
+
+const NO_BLOB = '0'.repeat(40)
 
 const TREE_ENTRY = /^(\d+) blob ([\da-f]+)\t(.+)$/su
 
@@ -70,6 +78,32 @@ export const earlierTests = Effect.fnUntraced(function* (
                 ? []
                 : [{ path, mode, blob }]
         })
+})
+
+export const retiredTests = Effect.fnUntraced(function* (
+    source: string,
+    head: string,
+    patterns: readonly string[],
+    tokens: readonly string[],
+) {
+    if (tokens.length === 0) {
+        return []
+    }
+
+    const earlier = yield* earlierTests(source, head, patterns, [])
+    const retired: AcceptanceFile[] = []
+
+    for (const file of earlier) {
+        const text = (yield* git('check', source, 'read-earlier-test', ['cat-file', 'blob', file.blob])).toString(
+            'utf8',
+        )
+
+        if (tokens.some((token) => text.includes(`[${token}]`))) {
+            retired.push(file)
+        }
+    }
+
+    return retired
 })
 
 interface TestRun {

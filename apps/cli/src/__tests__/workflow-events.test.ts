@@ -76,7 +76,8 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                     dropped: [],
                     rejectedDrops: 0,
                 }),
-            archive: (input) => Effect.succeed({ _tag: 'archived', branch: buildBranch, commit: input.base, tests: 0 }),
+            archive: (input) =>
+                Effect.succeed({ _tag: 'archived', branch: buildBranch, commit: input.base, tests: 0, removed: 0 }),
             verify: (input) =>
                 Effect.succeed({
                     _tag: 'passed',

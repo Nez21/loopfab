@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
 import { AgentError, Quota, SpecError } from '@loopfab/contracts'
+import type { SpecScenario } from '@loopfab/contracts'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
 import { Effect, Option } from 'effect'
 import type { TestContext } from 'vitest'
@@ -11,9 +12,11 @@ import type { TestContext } from 'vitest'
 import { DECLARATION, PRESERVED } from '../declaration.ts'
 import { RULINGS } from '../dispute.ts'
 import { runVerify } from '../index.ts'
+import { scenarioToken } from '../plan.ts'
 
 import {
     FETCH_COMMAND,
+    SCENARIOS,
     TOKEN,
     junitOf,
     layers,
@@ -841,6 +844,97 @@ describe('verify conformance', () => {
             expect(resumed).toMatchObject({ _tag: 'passed', conformance: { findings: [{ severity: 'medium' }] } })
             expect(labels.filter((label) => label === 'verify-agent')).toHaveLength(1)
             expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const REMOVED: SpecScenario = {
+    capability: 'cli/greet',
+    requirement: 'Greet loudly',
+    scenario: 'Shouted greeting',
+    operation: 'removed',
+    text: '- WHEN greet is run with --loud\n- THEN it prints HELLO',
+}
+const REMOVED_TOKEN = scenarioToken(REMOVED)
+const RETIRED_FILE = 'tests/loud.test.js'
+
+const withRetiredTests = (context: TestContext) => {
+    const fixture = repositoryFixture(context)
+    const head = fixture.apply({ [RETIRED_FILE]: `it('shouts [${REMOVED_TOKEN}]')\n` })
+
+    return { fixture, head, input: { ...fixture.input, head } }
+}
+
+describe('verify retired tests', () => {
+    it.effect('leaves out a test file of a removed scenario and names it in the prompt', (context) =>
+        Effect.gen(function* () {
+            const { fixture, head, input } = withRetiredTests(context)
+            const candidate = fixture.candidate(head, { [TEST_FILE]: 'test\n' })
+            const prompts: string[] = []
+            const vm = sandboxFixture({ candidates: () => candidate, tests: failsOnBase })
+            const outcome = yield* runVerify({
+                ...input,
+                bindAgent: () =>
+                    makeAgentFake((prompt) =>
+                        Effect.sync(() => {
+                            prompts.push(prompt)
+                        }),
+                    ),
+            }).pipe(
+                Effect.provide(
+                    layers(
+                        vm.sandbox,
+                        specLayer(() => Effect.succeed([...SCENARIOS, REMOVED])),
+                    ),
+                ),
+            )
+
+            expect(outcome).toMatchObject({
+                _tag: 'passed',
+                items: [{ id: TOKEN, verdict: 'pass' }],
+                retired: [RETIRED_FILE],
+            })
+            expect(prompts[0]).toContain(`- ${RETIRED_FILE}`)
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head'])
+            expect(fixture.git('ls-tree', '--name-only', '-r', 'loopfab/verify/fixture')).not.toContain(RETIRED_FILE)
+            expect(fixture.git('show', `loopfab/verify/fixture:${TEST_FILE}`)).toBe('test')
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('publishes head without retired files when the change only removes scenarios', (context) =>
+        Effect.gen(function* () {
+            const { fixture, head, input } = withRetiredTests(context)
+            const vm = sandboxFixture({ tests: failsOnBase })
+            const outcome = yield* runVerify(input).pipe(
+                Effect.provide(
+                    layers(
+                        vm.sandbox,
+                        specLayer(() => Effect.succeed([REMOVED])),
+                    ),
+                ),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'passed', items: [], retired: [RETIRED_FILE] })
+            expect(vm.runs).toEqual([])
+            expect(fixture.git('rev-parse', 'loopfab/verify/fixture^')).toBe(head)
+            expect(fixture.git('ls-tree', '--name-only', '-r', 'loopfab/verify/fixture')).not.toContain(RETIRED_FILE)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('skips a change that removes a scenario no test names', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const vm = sandboxFixture({ tests: failsOnBase })
+            const outcome = yield* runVerify(fixture.input).pipe(
+                Effect.provide(
+                    layers(
+                        vm.sandbox,
+                        specLayer(() => Effect.succeed([REMOVED])),
+                    ),
+                ),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'skipped' })
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 })

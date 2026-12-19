@@ -34,7 +34,7 @@ import { AcceptancePlanError, planAcceptance } from './plan.ts'
 import type { AcceptancePlan } from './plan.ts'
 import { rejectionPrompt, repairPrompt, rewritePrompt, rulingPrompt, writePrompt } from './prompt.ts'
 import type { DisputeEvidence } from './prompt.ts'
-import { earlierTests, overlayTree, runTests } from './run.ts'
+import { earlierTests, overlayTree, retiredTests, runTests } from './run.ts'
 import { judgeItem, NO_DECLARATIONS, requiresRepair, orphansOf, outcomeOf, regressionsOf } from './verdict.ts'
 import type { Declarations, ItemVerdict, RunResults } from './verdict.ts'
 
@@ -255,10 +255,8 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
         }
 
         const { plan } = planned
-
-        if (plan.items.length === 0) {
-            return yield* finish(ended({ _tag: 'skipped' }))
-        }
+        const retired = yield* retiredTests(source, input.head, input.acceptance.paths, plan.retired)
+        const retiredPaths = retired.map((file) => file.path)
 
         const round = progress.rounds.length + 1
 
@@ -269,13 +267,16 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
         }
 
         const runEarlier = Effect.fnUntraced(function* () {
-            const files = yield* earlierTests(source, input.head, input.acceptance.paths, progress.tests?.files ?? [])
+            const files = yield* earlierTests(source, input.head, input.acceptance.paths, [
+                ...(progress.tests?.files ?? []),
+                ...retired,
+            ])
 
             if (files.length === 0) {
                 return
             }
 
-            const tree = yield* overlayTree(directory, source, input.head, [])
+            const tree = yield* overlayTree(directory, source, input.head, [], retired)
             const run = yield* runTests(input, 'regression', directory, source, tree, files)
             record('regression', run.junit)
 
@@ -336,12 +337,14 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 detailOf(base, head) ?? (earlier?._tag === 'blocked' ? `regression run: ${earlier.detail}` : undefined)
             const found = {
                 ...(regressions.length > 0 && { regressions }),
+                ...(retired.length > 0 && { retired: retiredPaths }),
                 ...(disputes.length > 0 && { disputes }),
                 ...(conformance !== undefined && { conformance }),
             }
-            const { pending: _pending, ...settled } = progress
+            const { pending: _pending, retired: _retired, ...settled } = progress
             progress = {
                 ...settled,
+                ...(retired.length > 0 && { retired }),
                 rounds: [
                     ...progress.rounds,
                     { head: input.head, outcome, ...verdicts, ...found, ...(detail !== undefined && { detail }) },
@@ -358,6 +361,42 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 }),
             )
         })
+
+        const retireOnly = Effect.fnUntraced(function* () {
+            const tree = yield* overlayTree(directory, source, input.head, [], retired)
+            const published = yield* publishTree(
+                { ...input, base: input.head },
+                repository,
+                source,
+                tree,
+                `loopfab/verify/${input.id}`,
+                Option.flatMap(recorded, (stored) => Option.fromNullishOr(stored.progress.published)),
+            )
+
+            if (published._tag !== 'published') {
+                return yield* finish(ended({ _tag: 'branch-conflict' }))
+            }
+
+            progress = {
+                ...progress,
+                planDigest: plan.digest,
+                plan: [],
+                tests: { candidate: input.head, files: [] },
+                published: published.commit,
+            }
+            const empty: RunResults = { _tag: 'ran', results: new Map() }
+
+            return yield* conclude(
+                empty,
+                empty,
+                judge(plan, empty, empty, NO_DECLARATIONS),
+                Option.some({ branch: published.branch, commit: published.commit }),
+            )
+        })
+
+        if (plan.items.length === 0) {
+            return yield* retired.length === 0 ? finish(ended({ _tag: 'skipped' })) : retireOnly()
+        }
 
         const frozen = Option.filter(
             previous,
@@ -476,7 +515,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 rewrite = ruled.rulings.filter((ruling) => ruling.ruling === 'test-wrong')
             }
 
-            const tree = yield* overlayTree(directory, source, input.head, files)
+            const tree = yield* overlayTree(directory, source, input.head, files, retired)
 
             if (rewrite.length === 0) {
                 const headRun = yield* runTests(input, 'head', directory, source, tree, files)
@@ -505,7 +544,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 checkpoint: Option.some(start),
                 session: Option.none(),
                 pending: rewritePrompt(
-                    writePrompt(plan.items, input.acceptance.paths, input.acceptance.command),
+                    writePrompt(plan.items, input.acceptance.paths, input.acceptance.command, retiredPaths),
                     plan.items,
                     rewrite,
                 ),
@@ -608,8 +647,8 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                     }
 
                     const files: readonly AcceptanceFile[] = intake.files
-                    const baseTree = yield* overlayTree(turnDirectory, turnSource, input.base, files)
-                    const headTree = yield* overlayTree(turnDirectory, turnSource, input.head, files)
+                    const baseTree = yield* overlayTree(turnDirectory, turnSource, input.base, files, retired)
+                    const headTree = yield* overlayTree(turnDirectory, turnSource, input.head, files, retired)
                     const baseRun = yield* runTests(input, 'base', turnDirectory, turnSource, baseTree, files)
                     const headRun = yield* runTests(input, 'head', turnDirectory, turnSource, headTree, files)
                     const declared = declaration._tag === 'declared' ? declaration.value : NO_DECLARATIONS
@@ -660,7 +699,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             )
 
         let step = yield* attempt(
-            progress.pending ?? writePrompt(plan.items, input.acceptance.paths, input.acceptance.command),
+            progress.pending ?? writePrompt(plan.items, input.acceptance.paths, input.acceptance.command, retiredPaths),
         )
 
         while (step._tag === 'repair') {

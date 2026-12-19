@@ -150,9 +150,22 @@ function sandboxFixture(
     return { layer: Layer.merge(sandbox, makeSpecFake()), events: fake.events, commands }
 }
 
+const OLD_TEST = 'tests/acceptance/old.test.js'
 const TEST_FILES: Files = { 'tests/acceptance/a.test.js': 'a\n', 'tests/acceptance/b.test.js': 'b\n' }
 
-function testsFixture(fixture: ReturnType<typeof repositoryFixture>, files: Files = TEST_FILES) {
+function blobOf(fixture: ReturnType<typeof repositoryFixture>, contents: string) {
+    const path = join(fixture.repository, '.blob')
+    writeFileSync(path, contents)
+    const blob = fixture.git('hash-object', path)
+    rmSync(path)
+
+    return blob
+}
+
+function testsFixture(
+    fixture: ReturnType<typeof repositoryFixture>,
+    { files = TEST_FILES, retired = {} }: { readonly files?: Files; readonly retired?: Record<string, string> } = {},
+) {
     const { git, base } = fixture
     git('checkout', '--quiet', '-b', 'tests', base)
 
@@ -171,7 +184,13 @@ function testsFixture(fixture: ReturnType<typeof repositoryFixture>, files: File
         return { path, mode, blob }
     })
 
-    return Option.some({ commit, files: listed, message: 'loopfab tests: fixture' })
+    const removed = Object.entries(retired).map(([path, contents]) => ({
+        path,
+        mode: '100644',
+        blob: blobOf(fixture, contents),
+    }))
+
+    return Option.some({ commit, files: listed, retired: removed, message: 'loopfab tests: fixture' })
 }
 
 describe('archive station', () => {
@@ -191,7 +210,7 @@ describe('archive station', () => {
                 { type: 'check.ended', data: { name: 'archive', outcome: 'succeeded', exitCode: 0 } },
             ])
             const head = git('rev-parse', BRANCH)
-            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 0 })
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 0, removed: 0 })
             expect(git('rev-parse', `${head}^`)).toBe(base)
             expect(git('log', '-1', '--format=%an <%ae>|%s', head)).toBe(
                 'Loopfab <loopfab@example.test>|loopfab archive: fixture',
@@ -373,7 +392,7 @@ describe('acceptance tests at archive', () => {
             const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
             const head = fixture.git('rev-parse', BRANCH)
 
-            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 2 })
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 2, removed: 0 })
             expect(fixture.git('log', '-1', '--format=%s', head)).toBe('loopfab tests: fixture')
             expect(fixture.git('log', '-1', '--format=%s', `${head}^`)).toBe('loopfab archive: fixture')
             expect(fixture.git('show', `${head}:tests/acceptance/b.test.js`)).toBe('b')
@@ -384,12 +403,12 @@ describe('acceptance tests at archive', () => {
     it.effect('adds the tests on the build commit when there is no change folder', (context) =>
         Effect.gen(function* () {
             const fixture = repositoryFixture(context, {})
-            const tests = testsFixture(fixture, { 'tests/acceptance/a.test.js': 'a\n' })
+            const tests = testsFixture(fixture, { files: { 'tests/acceptance/a.test.js': 'a\n' } })
             const sandbox = sandboxFixture(fixture.base)
             const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
             const head = fixture.git('rev-parse', BRANCH)
 
-            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 1 })
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 1, removed: 0 })
             expect(fixture.git('rev-parse', `${head}^`)).toBe(fixture.base)
             expect(sandbox.events).toEqual([])
         }),
@@ -398,7 +417,7 @@ describe('acceptance tests at archive', () => {
     it.effect('skips a test file the build commit already holds', (context) =>
         Effect.gen(function* () {
             const fixture = repositoryFixture(context, { 'tests/acceptance/a.test.js': 'a\n' })
-            const tests = testsFixture(fixture, { 'tests/acceptance/a.test.js': 'a\n' })
+            const tests = testsFixture(fixture, { files: { 'tests/acceptance/a.test.js': 'a\n' } })
             const sandbox = sandboxFixture(fixture.base)
             const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
 
@@ -413,13 +432,54 @@ describe('acceptance tests at archive', () => {
                 ...FIXTURE_FILES,
                 'tests/acceptance/a.test.js': 'other\n',
             })
-            const tests = testsFixture(fixture, { 'tests/acceptance/a.test.js': 'a\n' })
+            const tests = testsFixture(fixture, { files: { 'tests/acceptance/a.test.js': 'a\n' } })
             const sandbox = sandboxFixture(fixture.base)
             const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
 
             expect(outcome).toEqual({ _tag: 'invalid-candidate', path: 'tests/acceptance/a.test.js' })
             expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
             expect(sandbox.events).toEqual([])
+        }),
+    )
+
+    it.effect('removes a retired test file in the tests commit', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, { [OLD_TEST]: 'old\n' })
+            const tests = testsFixture(fixture, {
+                files: { 'tests/acceptance/a.test.js': 'a\n' },
+                retired: { [OLD_TEST]: 'old\n' },
+            })
+            const sandbox = sandboxFixture(fixture.base)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+            const head = fixture.git('rev-parse', BRANCH)
+
+            expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 1, removed: 1 })
+            expect(fixture.git('ls-tree', '-r', '--name-only', head)).not.toContain(OLD_TEST)
+            expect(fixture.git('show', `${head}:tests/acceptance/a.test.js`)).toBe('a')
+        }),
+    )
+
+    it.effect('skips a retired test file the build commit no longer holds', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, {})
+            const tests = testsFixture(fixture, { files: {}, retired: { [OLD_TEST]: 'old\n' } })
+            const sandbox = sandboxFixture(fixture.base)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+
+            expect(outcome).toEqual({ _tag: 'skipped' })
+            expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
+        }),
+    )
+
+    it.effect('refuses a retired test file the build commit holds with other content', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, { [OLD_TEST]: 'changed\n' })
+            const tests = testsFixture(fixture, { files: {}, retired: { [OLD_TEST]: 'old\n' } })
+            const sandbox = sandboxFixture(fixture.base)
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+
+            expect(outcome).toEqual({ _tag: 'invalid-candidate', path: OLD_TEST })
+            expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
         }),
     )
 })

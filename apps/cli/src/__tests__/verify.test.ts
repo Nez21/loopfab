@@ -505,6 +505,14 @@ describe('verify in a workflow', () => {
         expect(describeVerify(outcome)).toBe('failed, 2 of 2 scenario(s) passed, 2 regression(s)')
     })
 
+    it('lists retired test files', () => {
+        const outcome: VerifyOutcome = { ...FAILED, retired: ['tests/acceptance/old.test.ts'] }
+
+        expect(verifyResultLines(outcome, PLAN)).toEqual(
+            expect.arrayContaining(['retired tests:', '- tests/acceptance/old.test.ts']),
+        )
+    })
+
     it('describes a step by its outcome and passed scenarios', () => {
         expect(describeVerify(FAILED)).toBe('failed, 1 of 2 scenario(s) passed')
         expect(describeVerify({ _tag: 'skipped', id: 'fix-widget', base: 'b', head: 'h' })).toBe('skipped')

@@ -140,7 +140,7 @@ describe('outcomeOf', () => {
         [verdicts('pass', 'not-testable'), 'passed'],
         [verdicts('not-testable'), 'inconclusive'],
         [verdicts('pass', 'inconclusive'), 'inconclusive'],
-        [verdicts(), 'inconclusive'],
+        [verdicts(), 'passed'],
         [verdicts('pass', 'pass'), 'passed'],
     ] as const)('%j is %s', (items, expected) => {
         expect(outcomeOf(items)).toBe(expected)

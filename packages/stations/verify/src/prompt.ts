@@ -7,7 +7,24 @@ import type { ItemVerdict } from './verdict.ts'
 const itemBlock = (item: AcceptanceItem) =>
     [`### [${item.id}] ${item.capability}: ${item.requirement} / ${item.scenario}`, '', item.text.trim()].join('\n')
 
-export const writePrompt = (items: readonly AcceptanceItem[], paths: readonly string[], command: string) =>
+const retiredNote = (retired: readonly string[]) =>
+    retired.length === 0
+        ? []
+        : [
+              '',
+              '## Retired test files',
+              '',
+              'These earlier test files test scenarios that the change removes, so they are deleted from the tests. If one of them also tests a scenario that still exists, write that test again in a new file; do not edit or restore the old file.',
+              '',
+              ...retired.map((path) => `- ${path}`),
+          ]
+
+export const writePrompt = (
+    items: readonly AcceptanceItem[],
+    paths: readonly string[],
+    command: string,
+    retired: readonly string[] = [],
+) =>
     [
         'Write acceptance tests for the scenarios below. The code that should satisfy them is already in the workspace; do not change it.',
         '',
@@ -23,6 +40,7 @@ export const writePrompt = (items: readonly AcceptanceItem[], paths: readonly st
         '## Scenarios',
         '',
         items.map((item) => itemBlock(item)).join('\n\n'),
+        ...retiredNote(retired),
     ].join('\n')
 
 const REASONS: Readonly<Record<string, string>> = {

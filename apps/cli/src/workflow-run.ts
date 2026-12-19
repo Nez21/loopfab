@@ -433,6 +433,7 @@ const verifiedTests = Effect.fnUntraced(function* (context: WorkflowContext, ste
             : Option.some({
                   commit: progress.published,
                   files: progress.tests.files,
+                  retired: progress.retired ?? [],
                   message: commitMessage(prepared.config, 'tests', prepared.workItem.id),
               }),
     )

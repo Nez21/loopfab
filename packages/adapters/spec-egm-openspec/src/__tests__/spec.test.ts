@@ -358,6 +358,32 @@ const shown = (deltas: readonly object[], exitCode = 0) => ({
     stderr: '',
 })
 
+const RENAMED = {
+    spec: 'cli/greet',
+    operation: 'RENAMED',
+    description: 'Rename requirement from "Wave" to "Wave twice"',
+    rename: { from: 'Wave', to: 'Wave twice' },
+}
+
+const mainSpec = (id: string, requirements: readonly (readonly [string, readonly string[]])[]) =>
+    JSON.stringify({
+        id,
+        title: id,
+        requirements: requirements.map(([name, scenarios]) => ({
+            name,
+            text: `${name} SHALL hold.`,
+            scenarios: scenarios.map((scenario) => ({
+                name: scenario,
+                rawText: `- **WHEN** ${scenario}\n- **THEN** it holds`,
+            })),
+        })),
+    })
+
+const withMainSpecs = (output: { exitCode: number; stdout: string; stderr: string }, ...specs: readonly string[]) => ({
+    ...output,
+    stdout: [output.stdout, ...specs].join('\n\u{1E}\n'),
+})
+
 const scenarios = (output: { exitCode: number; stdout: string; stderr: string }) =>
     Effect.gen(function* () {
         const spec = yield* Spec
@@ -366,13 +392,17 @@ const scenarios = (output: { exitCode: number; stdout: string; stderr: string })
     }).pipe(Effect.provide(makeOpenSpec()))
 
 describe('OpenSpec scenarios', () => {
-    it.effect('shows only the deltas of the change in the guest', () =>
+    it.effect('shows the deltas of the change and the main specs they touch in the guest', () =>
         Effect.gen(function* () {
             const spec = yield* Spec
+            const { command } = spec.scenarios('add-farewell')
 
-            expect(spec.scenarios('add-farewell').command).toBe(
+            expect(command).toContain(
                 "openspec show 'add-farewell' --type change --json --deltas-only --no-interactive --no-color",
             )
+            expect(command).toContain("find 'openspec/changes/add-farewell/specs' -name spec.md")
+            expect(command).toContain('openspec show "$capability" --type spec --json')
+            expect(command).toMatch(/exit "\$shown"$/u)
         }).pipe(Effect.provide(makeOpenSpec())),
     )
 
@@ -409,16 +439,44 @@ describe('OpenSpec scenarios', () => {
         }),
     )
 
-    it.effect('lists nothing for removed and renamed requirements', () =>
+    it.effect('lists nothing removed when the main spec is not printed', () =>
         Effect.gen(function* () {
-            const renamed = {
-                spec: 'cli/greet',
-                operation: 'RENAMED',
-                description: 'Rename requirement from "Wave" to "Wave twice"',
-                rename: { from: 'Wave', to: 'Wave twice' },
-            }
+            expect(yield* scenarios(shown([delta('cli/greet', 'REMOVED', 'Bow', []), RENAMED]))).toEqual([])
+        }),
+    )
 
-            expect(yield* scenarios(shown([delta('cli/greet', 'REMOVED', 'Bow', []), renamed]))).toEqual([])
+    it.effect('lists the main-spec scenarios of removed, renamed and modified requirements as removed', () =>
+        Effect.gen(function* () {
+            const listed = yield* scenarios(
+                withMainSpecs(
+                    shown([
+                        delta('cli/greet', 'REMOVED', 'Bow', []),
+                        RENAMED,
+                        delta('cli/greet', 'MODIFIED', 'Say hello', ['Hello']),
+                    ]),
+                    mainSpec('cli/greet', [
+                        ['Bow', ['Deep bow', 'Short bow']],
+                        ['Wave', ['Wave once']],
+                        ['Say hello', ['Hello', 'Loud']],
+                        ['Untouched', ['Stays']],
+                    ]),
+                ),
+            )
+
+            expect(listed.map(({ requirement, scenario, operation }) => [requirement, scenario, operation])).toEqual([
+                ['Say hello', 'Hello', 'modified'],
+                ['Bow', 'Deep bow', 'removed'],
+                ['Bow', 'Short bow', 'removed'],
+                ['Wave', 'Wave once', 'removed'],
+                ['Say hello', 'Loud', 'removed'],
+            ])
+            expect(listed.at(-1)).toEqual({
+                capability: 'cli/greet',
+                requirement: 'Say hello',
+                scenario: 'Loud',
+                operation: 'removed',
+                text: '- **WHEN** Loud\n- **THEN** it holds',
+            })
         }),
     )
 
@@ -438,6 +496,11 @@ describe('OpenSpec scenarios', () => {
         {
             name: 'unreadable output',
             output: { exitCode: 0, stdout: 'not json', stderr: '' },
+            detail: 'no readable deltas',
+        },
+        {
+            name: 'an unreadable main spec',
+            output: withMainSpecs(shown([]), 'not json'),
             detail: 'no readable deltas',
         },
     ])('fails on $name', ({ output: printed, detail }) =>

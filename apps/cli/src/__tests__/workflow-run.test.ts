@@ -42,7 +42,8 @@ const mark = (id: string) =>
 
 type Reply = object | ((call: number) => object | StageFailure | ReviewRefused)
 
-const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT, tests: 0 }
+const RETIRED_FILE = { path: 'tests/acceptance/old.test.ts', mode: '100644', blob: 'f'.repeat(40) }
+const archived = { _tag: 'archived', branch: 'loopfab/build/fix-widget', commit: ARCHIVE_COMMIT, tests: 0, removed: 0 }
 const reviewClean = { _tag: 'clean' }
 const verifyPassed = { _tag: 'passed', items: [], orphans: [] }
 const verifyFailed = {
@@ -873,6 +874,9 @@ describe('archive steps', () => {
         expect(archiveStep(archived)).toBe(
             `step archive (archive): archived loopfab/build/fix-widget at ${ARCHIVE_COMMIT}`,
         )
+        expect(archiveStep({ ...archived, tests: 1, removed: 2 })).toBe(
+            `step archive (archive): archived loopfab/build/fix-widget at ${ARCHIVE_COMMIT}; merged 1 acceptance test file(s); removed 2 acceptance test file(s)`,
+        )
         expect(archiveStep({ _tag: 'skipped' })).toBe(
             'step archive (archive): skipped: the build has no change folder to archive',
         )
@@ -1438,6 +1442,7 @@ describe('review steps', () => {
             const verify = recordingVerify(fake.stations.verify, {
                 published: 't'.repeat(40),
                 tests: { candidate: 'c'.repeat(40), files: [TEST_FILE] },
+                retired: [RETIRED_FILE],
             })
 
             yield* runAll(request, { ...fake.stations, verify }, none)
@@ -1446,6 +1451,7 @@ describe('review steps', () => {
                 Option.some({
                     commit: 't'.repeat(40),
                     files: [TEST_FILE],
+                    retired: [RETIRED_FILE],
                     message: 'loopfab acceptance tests for fix-widget',
                 }),
             ])

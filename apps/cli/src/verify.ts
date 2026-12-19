@@ -134,6 +134,11 @@ const itemLines = (plan: readonly AcceptanceItem[], items: readonly ItemVerdict[
         ...(item.message === undefined ? [] : indented(protect(item.message))),
     ])
 
+const retiredLines = (retired: readonly string[] | undefined, protect: Protect) =>
+    retired === undefined || retired.length === 0
+        ? []
+        : ['retired tests:', ...retired.map((path) => `- ${protect(path)}`)]
+
 const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], protect: Protect): string[] => {
     switch (outcome._tag) {
         case 'skipped': {
@@ -172,6 +177,7 @@ const verdictLines = (outcome: VerifyOutcome, plan: readonly AcceptanceItem[], p
                     `[regression] ${protect(regression.id)}`,
                     ...(regression.message === undefined ? [] : indented(protect(regression.message))),
                 ]),
+                ...retiredLines(outcome.retired, protect),
                 ...disputeLines(outcome.disputes ?? [], protect),
                 ...conformanceLines(outcome.conformance, protect),
                 ...(outcome.tests === undefined
@@ -330,6 +336,7 @@ export const verifyEvidenceLines = (run: RecordedVerify): string[] => {
             `[regression] ${regression.id}`,
             ...(regression.message === undefined ? [] : indented(regression.message)),
         ]),
+        ...retiredLines(last?.retired, identity),
         ...disputeLines(disputesOf(run), identity),
         ...conformanceLines(last?.conformance, identity),
     ]

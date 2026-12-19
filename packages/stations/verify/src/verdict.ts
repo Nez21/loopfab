@@ -130,7 +130,9 @@ export const outcomeOf = (
         return 'blocked'
     }
 
-    return hasVerdict('missing') || hasVerdict('inconclusive') || !hasVerdict('pass') ? 'inconclusive' : 'passed'
+    return hasVerdict('missing') || hasVerdict('inconclusive') || (verdicts.length > 0 && !hasVerdict('pass'))
+        ? 'inconclusive'
+        : 'passed'
 }
 
 export const requiresRepair = (verdict: ItemVerdict) =>

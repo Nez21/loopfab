@@ -25,6 +25,7 @@ export { StageFailure } from '@loopfab/attempt'
 
 const MAX_OUTPUT_BYTES = 64 * 1024
 const LITERAL = { GIT_LITERAL_PATHSPECS: '1' }
+const NO_BLOB = '0'.repeat(40)
 
 export interface AcceptanceTestFile {
     readonly path: string
@@ -35,6 +36,7 @@ export interface AcceptanceTestFile {
 export interface AcceptanceTests {
     readonly commit: string
     readonly files: readonly AcceptanceTestFile[]
+    readonly retired: readonly AcceptanceTestFile[]
     readonly message: string
 }
 
@@ -48,7 +50,13 @@ export interface ArchiveInput extends CommitInput {
 }
 
 export type ArchiveOutcome =
-    | { readonly _tag: 'archived'; readonly branch: string; readonly commit: string; readonly tests: number }
+    | {
+          readonly _tag: 'archived'
+          readonly branch: string
+          readonly commit: string
+          readonly tests: number
+          readonly removed: number
+      }
     | { readonly _tag: 'skipped' }
     | { readonly _tag: 'archive-failed'; readonly check: CheckResult }
     | { readonly _tag: 'invalid-candidate'; readonly path?: string }
@@ -191,27 +199,28 @@ const archiveFolder = Effect.fnUntraced(function* (
         : ended({ _tag: 'branch-conflict' })
 })
 
+const entryOf = (file: AcceptanceTestFile) => `${file.mode} blob ${file.blob}\t${file.path}`
+
+const listedAt = Effect.fnUntraced(function* (commit: string, source: string, file: AcceptanceTestFile) {
+    const listed = yield* git('intake', source, 'find-test', ['ls-tree', '--full-tree', commit, '--', file.path], {
+        env: LITERAL,
+    })
+
+    return listed.toString('utf8').trim()
+})
+
 const pendingTests = Effect.fnUntraced(function* (input: ArchiveInput, repository: string, source: string) {
     if (Option.isNone(input.tests)) {
-        return { _tag: 'pending', files: [], message: input.message } as const
+        return { _tag: 'pending', files: [], removed: [], message: input.message } as const
     }
 
     const tests = input.tests.value
     yield* git('intake', source, 'seed-tests', fetchArgs(repository, tests.commit))
     const files: AcceptanceTestFile[] = []
+    const removed: AcceptanceTestFile[] = []
 
     for (const file of tests.files) {
-        const listed = (yield* git(
-            'intake',
-            source,
-            'find-test',
-            ['ls-tree', '--full-tree', input.base, '--', file.path],
-            {
-                env: LITERAL,
-            },
-        ))
-            .toString('utf8')
-            .trim()
+        const listed = yield* listedAt(input.base, source, file)
 
         if (listed === '') {
             files.push(file)
@@ -219,12 +228,26 @@ const pendingTests = Effect.fnUntraced(function* (input: ArchiveInput, repositor
             continue
         }
 
-        if (listed !== `${file.mode} blob ${file.blob}\t${file.path}`) {
+        if (listed !== entryOf(file)) {
             return { _tag: 'conflict', path: file.path } as const
         }
     }
 
-    return { _tag: 'pending', files, message: tests.message } as const
+    for (const file of tests.retired) {
+        const listed = yield* listedAt(input.base, source, file)
+
+        if (listed === '') {
+            continue
+        }
+
+        if (listed !== entryOf(file)) {
+            return { _tag: 'conflict', path: file.path } as const
+        }
+
+        removed.push(file)
+    }
+
+    return { _tag: 'pending', files, removed, message: tests.message } as const
 })
 
 const overlayTests = Effect.fnUntraced(function* (
@@ -232,12 +255,18 @@ const overlayTests = Effect.fnUntraced(function* (
     source: string,
     commit: string,
     files: readonly AcceptanceTestFile[],
+    removed: readonly AcceptanceTestFile[],
 ) {
     const env = { GIT_INDEX_FILE: join(scratch, `tests-${randomUUID()}.index`) }
     yield* git('publish', source, 'read-tests-base', ['read-tree', commit], { env })
     yield* git('publish', source, 'add-tests', ['update-index', '--add', '-z', '--index-info'], {
         env,
-        input: Buffer.from(files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`).join('')),
+        input: Buffer.from(
+            [
+                ...files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`),
+                ...removed.map((file) => `0 ${NO_BLOB}\t${file.path}\0`),
+            ].join(''),
+        ),
     })
 
     return (yield* git('publish', source, 'write-tests-tree', ['write-tree'], { env })).toString('utf8').trim()
@@ -279,13 +308,13 @@ const archiveChange = Effect.fnUntraced(function* (input: ArchiveInput) {
 
     const head = Option.getOrElse(archived.commit, () => input.base)
 
-    if (tests.files.length === 0) {
+    if (tests.files.length === 0 && tests.removed.length === 0) {
         return Option.isSome(archived.commit)
-            ? ({ _tag: 'archived', branch: input.branch, commit: head, tests: 0 } satisfies ArchiveOutcome)
+            ? ({ _tag: 'archived', branch: input.branch, commit: head, tests: 0, removed: 0 } satisfies ArchiveOutcome)
             : ({ _tag: 'skipped' } satisfies ArchiveOutcome as ArchiveOutcome)
     }
 
-    const tree = yield* overlayTests(scratch, source, head, tests.files)
+    const tree = yield* overlayTests(scratch, source, head, tests.files, tests.removed)
     const published = yield* publishTree(
         { ...input, base: head, message: tests.message },
         repository,
@@ -301,6 +330,7 @@ const archiveChange = Effect.fnUntraced(function* (input: ArchiveInput) {
               branch: published.branch,
               commit: published.commit,
               tests: tests.files.length,
+              removed: tests.removed.length,
           } satisfies ArchiveOutcome)
         : ({ _tag: 'branch-conflict' } satisfies ArchiveOutcome as ArchiveOutcome)
 })

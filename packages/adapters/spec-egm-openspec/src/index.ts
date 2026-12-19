@@ -53,11 +53,24 @@ const DeltaReport = Schema.Struct({
                     scenarios: Schema.Array(Schema.Struct({ name: Schema.String, rawText: Schema.String })),
                 }),
             ),
+            rename: Schema.optionalKey(Schema.Struct({ from: Schema.String, to: Schema.String })),
         }),
     ),
 })
 
 const readDeltas = decodeJson(DeltaReport)
+
+const MainSpec = Schema.Struct({
+    id: Schema.String,
+    requirements: Schema.Array(
+        Schema.Struct({
+            name: Schema.String,
+            scenarios: Schema.Array(Schema.Struct({ name: Schema.String, rawText: Schema.String })),
+        }),
+    ),
+})
+
+const readMainSpec = decodeJson(MainSpec)
 
 const broken = (detail: string) => Effect.fail(new SpecError({ detail }))
 
@@ -145,9 +158,74 @@ const operationOf = (operation: string): SpecScenario['operation'] | undefined =
     return undefined
 }
 
+type Delta = (typeof DeltaReport.Type)['deltas'][number]
+type MainSpecReport = typeof MainSpec.Type
+
+const changedScenarios = (deltas: readonly Delta[]): SpecScenario[] =>
+    deltas.flatMap((delta) => {
+        const operation = operationOf(delta.operation)
+
+        if (operation === undefined || delta.requirement === undefined) {
+            return []
+        }
+
+        const requirement = delta.requirement.name
+
+        return delta.requirement.scenarios.map((scenario) => ({
+            capability: delta.spec,
+            requirement,
+            scenario: scenario.name,
+            operation,
+            text: scenario.rawText,
+        }))
+    })
+
+const retiredRequirement = (delta: Delta): { name: string; kept: ReadonlySet<string> } | undefined => {
+    if (delta.operation === 'REMOVED' && delta.requirement !== undefined) {
+        return { name: delta.requirement.name, kept: new Set() }
+    }
+
+    if (delta.operation === 'RENAMED' && delta.rename !== undefined) {
+        return { name: delta.rename.from, kept: new Set() }
+    }
+
+    if (delta.operation === 'MODIFIED' && delta.requirement !== undefined) {
+        return {
+            name: delta.requirement.name,
+            kept: new Set(delta.requirement.scenarios.map((scenario) => scenario.name)),
+        }
+    }
+
+    return undefined
+}
+
+const removedScenarios = (deltas: readonly Delta[], specs: readonly MainSpecReport[]): SpecScenario[] =>
+    deltas.flatMap((delta) => {
+        const retired = retiredRequirement(delta)
+        const requirement = specs
+            .find((spec) => spec.id === delta.spec)
+            ?.requirements.find((candidate) => candidate.name === retired?.name)
+
+        if (retired === undefined || requirement === undefined) {
+            return []
+        }
+
+        return requirement.scenarios
+            .filter((scenario) => !retired.kept.has(scenario.name))
+            .map((scenario) => ({
+                capability: delta.spec,
+                requirement: requirement.name,
+                scenario: scenario.name,
+                operation: 'removed' as const,
+                text: scenario.rawText,
+            }))
+    })
+
 const scenariosOf = (id: string, output: CheckOutput) =>
     Effect.suspend((): Effect.Effect<readonly SpecScenario[], SpecError> => {
-        if (Option.isSome(readMissing(output.stdout))) {
+        const [shown = '', ...mainSpecs] = output.stdout.split(`\n${SEPARATOR}\n`)
+
+        if (Option.isSome(readMissing(shown))) {
             return broken(`the change ${id} was not found`)
         }
 
@@ -155,32 +233,31 @@ const scenariosOf = (id: string, output: CheckOutput) =>
             return broken(`openspec show exited ${output.exitCode}`)
         }
 
-        const report = readDeltas(output.stdout)
+        const report = readDeltas(shown)
+        const specs = mainSpecs.map((text) => readMainSpec(text))
 
-        if (Option.isNone(report)) {
+        if (Option.isNone(report) || specs.some((spec) => Option.isNone(spec))) {
             return broken('openspec show printed no readable deltas')
         }
 
-        return Effect.succeed(
-            report.value.deltas.flatMap((delta) => {
-                const operation = operationOf(delta.operation)
-
-                if (operation === undefined || delta.requirement === undefined) {
-                    return []
-                }
-
-                const requirement = delta.requirement.name
-
-                return delta.requirement.scenarios.map((scenario) => ({
-                    capability: delta.spec,
-                    requirement,
-                    scenario: scenario.name,
-                    operation,
-                    text: scenario.rawText,
-                }))
-            }),
-        )
+        return Effect.succeed([
+            ...changedScenarios(report.value.deltas),
+            ...removedScenarios(
+                report.value.deltas,
+                specs.flatMap((spec) => Option.toArray(spec)),
+            ),
+        ])
     })
+
+const scenariosCommand = (id: string) => {
+    const deltas = `openspec/changes/${id}/specs`
+
+    return [
+        `openspec show '${id}' --type change --json --deltas-only --no-interactive --no-color; shown=$?`,
+        `find '${deltas}' -name spec.md 2>/dev/null | sort | while IFS= read -r file; do capability=\${file#'${deltas}/'}; capability=\${capability%/spec.md}; if [ -f "openspec/specs/$capability/spec.md" ]; then printf '\\n\\036\\n'; openspec show "$capability" --type spec --json --no-interactive --no-color; fi; done`,
+        'exit "$shown"',
+    ].join('; ')
+}
 
 const planningGuidance = `Read the issue and relevant specs and code before deciding whether to brainstorm. Draft directly if the problem, in/out scope, observable behavior, and success criteria are settled and no consequential tradeoff remains. Brainstorm only when a missing answer or competing option could change requirements, scope, compatibility, risk, or design direction. Look up facts before asking; leave reversible implementation details to the draft.
 
@@ -376,7 +453,7 @@ export const makeOpenSpec = (): Layer.Layer<Spec> =>
             paths: ['openspec/'],
         }),
         scenarios: (id) => ({
-            command: `openspec show '${id}' --type change --json --deltas-only --no-interactive --no-color`,
+            command: scenariosCommand(id),
             read: (output) => scenariosOf(id, output),
         }),
     })
