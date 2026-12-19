@@ -254,6 +254,7 @@ describe('OpenSpec archive', () => {
             for (const prompt of prompts) {
                 expect(prompt).toContain('an outcome an automated acceptance test can observe')
                 expect(prompt).toContain('Name concrete values')
+                expect(prompt).toContain('Do not add tasks that write, update or delete acceptance tests')
             }
         }).pipe(Effect.provide(makeOpenSpec())),
     )

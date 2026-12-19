@@ -267,6 +267,8 @@ const NEW_CAPABILITY = `- A spec delta that creates a capability starts with a \
 
 const TESTABLE_SCENARIOS = `- Every scenario states its trigger and an outcome an automated acceptance test can observe through a public interface, such as command output, an exit code, a file, a Git ref or an API response. Name concrete values; do not describe qualities such as "correctly", "properly" or "quickly". Verify turns each ADDED or MODIFIED scenario into a test, and a scenario it cannot test costs a verify run.`
 
+const ACCEPTANCE_TESTS = `- Do not add tasks that write, update or delete acceptance tests for the change's scenarios. Verify writes them for ADDED and MODIFIED scenarios and retires earlier ones for modified and removed scenarios, and the build may not change them.`
+
 const draftPrompt = (item: WorkItem) => {
     const directory = directoryOf(item)
 
@@ -282,6 +284,7 @@ Loopfab integration:
 - Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
 ${NEW_CAPABILITY}
 ${TESTABLE_SCENARIOS}
+${ACCEPTANCE_TESTS}
 - Before handing the draft back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Issue:
@@ -303,6 +306,7 @@ Loopfab integration:
 - Do not spawn reviewers yourself; Loopfab dispatches Goldfish when required. Do not implement, approve, apply, or archive the change.
 ${NEW_CAPABILITY}
 ${TESTABLE_SCENARIOS}
+${ACCEPTANCE_TESTS}
 - Before handing the revision back, run \`openspec validate ${item.id} --strict\` and check \`openspec status --change ${item.id}\` for missing artifacts.
 
 Feedback:

@@ -301,6 +301,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 base: input.base,
                 head: input.head,
                 check,
+                acceptance: input.acceptance.paths,
                 scenarios: plan.items.map((item) => ({
                     id: item.id,
                     capability: item.capability,

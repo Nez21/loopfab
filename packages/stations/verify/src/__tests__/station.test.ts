@@ -754,6 +754,7 @@ describe('verify conformance', () => {
             expect(prompts[0]).toContain('- "low": naming, clarity or style.')
             expect(prompts[0]).toContain('A finding about input the change does not describe is "medium" at most.')
             expect(prompts[0]).toContain('When unsure between two levels, use the lower one.')
+            expect(prompts[0]).toContain('verify writes, rewrites and retires the files matching tests/**')
         }).pipe(Effect.provide(makeRunStateFake())),
     )
 
