@@ -87,11 +87,11 @@ A workflow step `{ tool: archive }` SHALL run the archive station on the latest 
 
 ### Requirement: Built-in workflows archive
 
-The built-in `feature` and `fix` workflows SHALL review a published build, revise the build from the findings with a feedback build step and review again, and archive once the review is `clean` or `incomplete`. `feature` SHALL end `done` when archived; `fix` SHALL end `done` when archived or skipped.
+The built-in `feature` and `fix` workflows SHALL review a published build, revise the build from the findings with a feedback build step and review again. `fix` SHALL archive once the review is `clean` or `incomplete`; `feature` SHALL verify such a build first and archive once verify ends `passed`, `skipped` or `inconclusive`. `feature` SHALL end `done` when archived; `fix` SHALL end `done` when archived or skipped.
 
 #### Scenario: Feature archives
 
-- **WHEN** the build step of `feature` publishes, verify passes, the review is clean, and the archive succeeds
+- **WHEN** the build step of `feature` publishes, the review is clean, verify passes, and the archive succeeds
 - **THEN** `loopfab/build/<id>` points at the archive commit, the workflow ends `done`, and the command exits 0
 
 #### Scenario: Fix without a change folder
@@ -153,15 +153,6 @@ Every run of the same verify step SHALL use one record at `refs/loopfab/runs/<wo
 
 - **WHEN** a verify step ends `failed`, a feedback build publishes, and the verify step runs again
 - **THEN** the same acceptance tests run on the new build and no verify agent turn runs
-
-### Requirement: Verify before review in feature
-
-The built-in `feature` SHALL verify each published build before its review. `passed`, `skipped` and `inconclusive` SHALL go on to the review; `failed` SHALL go to a `repair` feedback build step with `maxRuns: 2` that returns to verify. A build fixed after review findings SHALL also return to verify.
-
-#### Scenario: Acceptance fails in feature
-
-- **WHEN** the verify step of `feature` ends `failed`
-- **THEN** the `repair` step builds with the failed scenarios as feedback and the verify step runs again on the new commit
 
 ### Requirement: Send failed scenarios to the build
 
@@ -302,12 +293,24 @@ The feedback of a verify step that ends `failed` SHALL list each dispute ruling 
 
 ### Requirement: Pass build disputes to verify
 
-A build step record SHALL keep the disputes text of its published outcome. A verify step SHALL receive the disputes text of the latest build step, if any.
+A build step record SHALL keep the disputes text of its published outcome. A verify step SHALL receive the disputes text of the latest build step since the previous verify step that kept one, if any.
 
 #### Scenario: Repair disputes a scenario
 
-- **WHEN** a repair build publishes with a disputes file and routes to verify
+- **WHEN** a repair build publishes with a disputes file, the review ends `clean`, and the verify step runs
 - **THEN** the verify step receives that file's text
+
+#### Scenario: Fix after a disputing repair
+
+- **GIVEN** a repair build that published with a disputes file
+- **WHEN** the review ends `findings`, a fix build publishes without a disputes file, and the verify step runs
+- **THEN** the verify step receives the repair build's disputes text
+
+#### Scenario: Disputes already ruled
+
+- **GIVEN** a build that published with a disputes file and a verify step after it
+- **WHEN** a later build publishes without a disputes file and the verify step runs again
+- **THEN** the verify step receives no disputes
 
 ### Requirement: Clarify a disputed plan
 
@@ -326,3 +329,27 @@ The feedback of a verify step that ends `failed` SHALL list every conformance fi
 
 - **WHEN** a verify step ends `failed` with a `high` conformance finding about an unfinished task
 - **THEN** that build's prompt names the task with the finding's message
+
+### Requirement: Review before verify in feature
+
+The built-in `feature` SHALL review each published build before it verifies it. Review `clean` and `incomplete` SHALL go to verify, and `findings` to a `fix` feedback build step that returns to the review. Verify `passed`, `skipped` and `inconclusive` SHALL go to archive; `failed` SHALL go to a `repair` feedback build step with `maxRuns: 2` that returns to the review. `feature` SHALL allow 12 stage runs.
+
+#### Scenario: Clean review goes to verify
+
+- **WHEN** the review step of `feature` ends `clean`
+- **THEN** the verify step runs on the reviewed build commit
+
+#### Scenario: Review findings in feature
+
+- **WHEN** the review step of `feature` ends `findings`
+- **THEN** the `fix` step builds with the findings as feedback and the review runs again on the new commit, with no verify step in between
+
+#### Scenario: Acceptance fails in feature
+
+- **WHEN** the verify step of `feature` ends `failed`
+- **THEN** the `repair` step builds with the failed scenarios as feedback, and the review runs on the new commit before verify runs again
+
+#### Scenario: Feature step budget
+
+- **WHEN** a `feature` run without a `feature` workflow in the config has used 12 stage runs and another step is due
+- **THEN** the workflow ends `budget-exhausted` and exits 4
