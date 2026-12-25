@@ -7,6 +7,7 @@ import type { FixedDirectory } from '@loopfab/build'
 import { Spec, WorkItemId, decodeWorkItem } from '@loopfab/contracts'
 import type { WorkItem } from '@loopfab/contracts'
 import { Sandbox } from '@loopfab/sandbox'
+import { isOpenSpecProject } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { Effect, Option, Schema } from 'effect'
 import type { Redacted } from 'effect'
@@ -205,6 +206,20 @@ export const checkSubmodules = Effect.fnUntraced(function* (repository: string, 
     }
 })
 
+export const checkSpecProject = Effect.fnUntraced(function* (repository: string, base: string) {
+    const files = yield* output(
+        repository,
+        ['ls-tree', '-r', '-z', '--name-only', '--full-tree', base, '--', 'openspec'],
+        'cannot list the openspec folder of the base commit',
+    )
+
+    if (!isOpenSpecProject(files.split('\0'))) {
+        return yield* refuse(
+            `the base commit ${base} has no OpenSpec project, which the spec stage needs; run \`openspec init\` and commit openspec/`,
+        )
+    }
+})
+
 export const refuseExistingBranch = Effect.fnUntraced(function* (repository: string, branch: string) {
     const found = yield* git(repository, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
 
@@ -332,6 +347,10 @@ export const preflight = Effect.fn('cli.preflight')(function* (
         yield* checkChangeFolder(repository, issuePath, base, fixed)
 
         if (Option.isNone(recorded)) {
+            if (stage.name === 'spec') {
+                yield* checkSpecProject(repository, base)
+            }
+
             yield* cleanWorktree(repository, issuePath)
         }
 

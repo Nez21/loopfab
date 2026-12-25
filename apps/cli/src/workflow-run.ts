@@ -27,6 +27,7 @@ import {
     authorOf,
     checkHost,
     checkSandbox,
+    checkSpecProject,
     checkSubmodules,
     cleanWorktree,
     readIssueFile,
@@ -288,6 +289,10 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
         yield* noteRun({ workflow: request.workflow })
 
         if (Option.isNone(recorded)) {
+            if (Object.values(workflow.steps).some((step) => kindOf(step) === 'spec')) {
+                yield* checkSpecProject(repository, base)
+            }
+
             yield* cleanWorktree(repository, issuePath)
             yield* refuseExistingBranch(repository, branchOf('spec', id))
             yield* refuseExistingBranch(repository, branchOf('build', id))

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `loopfab spec` and workflows with a spec step exit 2 before any VM starts when the base commit has no OpenSpec project, and say to run `openspec init`. Before, the run spent an agent turn and ended `planning-failed`.
+- `loopfab stats` shows zero tokens for steps without agent turns, such as `archive`; `tokens ?` now only means that turns ran without reporting usage.
+- The spec prompts say where the EGM skills' shared resources are, so the agent no longer looks for them in the skill folder.
 - An approval gate can set `when: { paths: [...] }` with globs and `@name` groups. It then waits only when a file changed since the workflow base matches, and names the matching files; otherwise it is recorded as `skipped` and the run follows its `approved` route. An empty list or an unknown group exits 2.
 - **Breaking:** a workflow in which archive steps and gates with `when` can loop without running a stage exits 2, because `maxSteps` would never end it. In practice this affects an `archive` step that routes back to itself.
 - `loopfab workflow check` checks `.loopfab/config.yaml` in the worktree before it is committed, and warns about unreachable steps, workflows that cannot reach `done`, verify steps without an acceptance command and gates on protected paths. `loopfab workflow show` lists the workflows; `loopfab workflow show <name>` prints one with its inherited steps, and `--mermaid` draws it. Neither needs a VM, a model or an API key.

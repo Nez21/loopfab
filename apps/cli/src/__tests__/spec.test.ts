@@ -56,6 +56,20 @@ function specFixture(context: Parameters<typeof repositoryFixture>[0]) {
 }
 
 describe('interviewSpec', () => {
+    it.effect('refuses a new run without an OpenSpec project before the station', (context) =>
+        Effect.gen(function* () {
+            const { git, request } = specFixture(context)
+            git('rm', '--quiet', '-r', 'openspec')
+            git('commit', '-m', 'remove openspec')
+            const { station, inputs } = stationFake(() => published)
+
+            const error = yield* interviewSpec(request, station, Option.none<Ask>()).pipe(Effect.flip)
+
+            expect(error).toMatchObject({ _tag: 'Refused', reason: expect.stringContaining('openspec init') })
+            expect(inputs).toEqual([])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('drafts a spec from HEAD and reports the published branch', (context) =>
         Effect.gen(function* () {
             const { request, base } = specFixture(context)

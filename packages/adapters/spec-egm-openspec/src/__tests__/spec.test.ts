@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { PROBLEM_LIMIT, Spec, SpecError } from '@loopfab/contracts'
 import { Effect } from 'effect'
 
-import { makeOpenSpec } from '../index.ts'
+import { isOpenSpecProject, makeOpenSpec } from '../index.ts'
 
 const item = { id: 'fix-widget', body: 'Make the widget blue.\n' }
 
@@ -512,4 +512,19 @@ describe('OpenSpec scenarios', () => {
             expect(error.detail).toContain(detail)
         }),
     )
+})
+
+describe('isOpenSpecProject', () => {
+    it.each([
+        ['openspec/config.yaml', true],
+        ['openspec/config.yml', true],
+        ['openspec/project.md', true],
+        ['openspec/specs/.gitkeep', true],
+        ['openspec/changes/archive/.gitkeep', true],
+        ['openspec', false],
+        ['openspec/README.md', false],
+        ['docs/openspec/config.yaml', false],
+    ])('reads %s as %s', (path, isProject) => {
+        expect(isOpenSpecProject([path])).toBe(isProject)
+    })
 })

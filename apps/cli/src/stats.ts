@@ -47,7 +47,7 @@ const sum = (values: readonly number[]) => values.reduce((total, value) => total
 const tokens = (turns: readonly Turn[]) => {
     const reported = turns.flatMap((turn) => (turn.usage === undefined ? [] : [turn.usage]))
 
-    if (reported.length === 0) {
+    if (turns.length > 0 && reported.length === 0) {
         return 'tokens ?'
     }
 

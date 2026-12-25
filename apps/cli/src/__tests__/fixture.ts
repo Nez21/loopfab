@@ -32,6 +32,7 @@ export function repositoryFixture(context: TestContext) {
     git('config', 'user.email', 'author@example.test')
     git('config', 'commit.gpgSign', 'false')
     write(repository, 'tracked.txt', 'base\n')
+    write(repository, 'openspec/config.yaml', 'schema: spec-driven\n')
     git('add', '.')
     git('commit', '-m', 'base')
     write(repository, 'issues/fix-widget.md', 'Fix the widget.\n')

@@ -131,6 +131,25 @@ describe('loopfab stats', () => {
         }),
     )
 
+    it.effect('shows zero tokens for a step without agent turns', (context) =>
+        Effect.gen(function* () {
+            const archived = entry({
+                checks: [
+                    { stage: 'archive', step: 'archive', name: 'archive', durationMs: 1000, outcome: 'succeeded' },
+                ],
+            })
+            const { lines } = yield* stats(
+                context,
+                { 'fix-widget': { at: 1, lines: [encodeEntry(archived)] } },
+                'fix-widget',
+            )
+
+            expect(lines.find((line) => line.startsWith('  archive'))).toBe(
+                '  archive\tarchive\tmodels -\t0 turns\tin 0\tcached 0\tout 0\tturn time 0ms\t1 checks\tcheck time 1s',
+            )
+        }),
+    )
+
     it.effect('skips entries it cannot decode with a warning', (context) =>
         Effect.gen(function* () {
             const { lines, warnings } = yield* stats(

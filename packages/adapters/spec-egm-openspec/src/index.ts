@@ -11,6 +11,11 @@ const REVIEW_TARGET = '/tmp/loopfab-review-input/target.md'
 const IMPLEMENTATION_HEADING = 'Detailed Implementation Plan'
 const EGM_RESOLVE = `${EGM}/skills/egm-resolve/SKILL.md`
 
+const PROJECT_FILE = /^openspec\/(?:config\.ya?ml|project\.md|specs\/.+|changes\/.+)$/s
+
+// The propose skill stops without drafting when OpenSpec finds no project; an `openspec/` folder alone is not one.
+export const isOpenSpecProject = (paths: readonly string[]) => paths.some((path) => PROJECT_FILE.test(path))
+
 const directoryOf = (item: WorkItem) => `openspec/changes/${item.id}`
 
 const ValidateReport = Schema.Struct({
@@ -259,7 +264,9 @@ const scenariosCommand = (id: string) => {
     ].join('; ')
 }
 
-const planningGuidance = `Read the issue and relevant specs and code before deciding whether to brainstorm. Draft directly if the problem, in/out scope, observable behavior, and success criteria are settled and no consequential tradeoff remains. Brainstorm only when a missing answer or competing option could change requirements, scope, compatibility, risk, or design direction. Look up facts before asking; leave reversible implementation details to the draft.
+const planningGuidance = `The EGM skills share the files in \`${EGM}/resources/\`; the skill folders have no \`resources/\` of their own.
+
+Read the issue and relevant specs and code before deciding whether to brainstorm. Draft directly if the problem, in/out scope, observable behavior, and success criteria are settled and no consequential tradeoff remains. Brainstorm only when a missing answer or competing option could change requirements, scope, compatibility, risk, or design direction. Look up facts before asking; leave reversible implementation details to the draft.
 
 When brainstorming is necessary, follow \`${EGM}/skills/egm-brainstorm/SKILL.md\`. Use the Loopfab interview for decision-changing questions, explicit readiness on an anchored hypothesis before fresh Goldfish, and explicit alignment on the synthesized brief. Stop brainstorming once the brief states the problem, scope, observable success, and agreed direction, and the user has resolved or explicitly accepted all consequential objections. Reopen only if new evidence changes the direction. Exhausting the interview budget is not approval. Keep the working brief private; carry its settled decisions into the native OpenSpec artifacts.`
 

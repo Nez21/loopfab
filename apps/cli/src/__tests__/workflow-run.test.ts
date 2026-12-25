@@ -540,6 +540,24 @@ describe('runWorkflow refusals', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 
+    it.effect('needs an OpenSpec project only for a workflow with a spec step', (context) =>
+        Effect.gen(function* () {
+            const { git, request, references } = workflowFixture(context)
+            git('rm', '--quiet', '-r', 'openspec')
+            git('commit', '-m', 'remove openspec')
+            const fake = stations(specPublished(1), buildPublished)
+
+            const error = yield* runWorkflow(request, fake.stations, none).pipe(Effect.flip)
+
+            expect(error).toMatchObject({ _tag: 'Refused', reason: expect.stringContaining('openspec init') })
+            expect(references()).toEqual([])
+
+            yield* runAll({ ...request, workflow: 'fix' }, fake.stations)
+
+            expect(references()).toContain('refs/loopfab/runs/workflow/fix-widget')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
     it.effect('refuses an unknown workflow and an existing stage branch', (context) =>
         Effect.gen(function* () {
             const { request, git } = workflowFixture(context)
