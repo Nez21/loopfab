@@ -70,6 +70,17 @@ const OUTCOMES = {
     archive: Object.keys(ARCHIVE_ROUTES),
 } as const satisfies Record<string, readonly string[]>
 
+export type StepKind = keyof typeof OUTCOMES
+
+export const KIND_TRAITS: Record<StepKind, { readonly success: string; readonly canAsk: boolean }> = {
+    spec: { success: 'published' satisfies Routable<SpecOutcome>, canAsk: true },
+    build: { success: 'published' satisfies Routable<BuildOutcome>, canAsk: false },
+    review: { success: 'clean' satisfies Routable<ReviewOutcome>, canAsk: false },
+    verify: { success: 'passed' satisfies Routable<VerifyOutcome>, canAsk: false },
+    approval: { success: 'approved' satisfies (typeof GATE_OUTCOMES)[number], canAsk: false },
+    archive: { success: 'archived' satisfies ArchiveOutcome['_tag'], canAsk: false },
+}
+
 export const DONE = 'done'
 export const STOP = 'stop'
 export const DEFAULT_MAX_STEPS = 10
@@ -112,7 +123,7 @@ export const isTool = (step: WorkflowStep): step is typeof ToolStep.Type => 'too
 
 const isStage = (step: WorkflowStep): step is StageStep => 'stage' in step
 
-export const kindOf = (step: WorkflowStep) => {
+export const kindOf = (step: WorkflowStep): StepKind => {
     if (isGate(step)) {
         return step.gate
     }

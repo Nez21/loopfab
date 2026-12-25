@@ -165,7 +165,7 @@ describe('loopfab workflow show', () => {
     it.effect('shows an extended workflow with its inherited steps in order', (context) =>
         Effect.gen(function* () {
             const { repository, warn, warnings } = toolsFixture(context, GATED)
-            const lines = yield* showWorkflow(repository, warn, 'gated', false)
+            const lines = yield* showWorkflow(repository, warn, 'gated')
 
             expect(lines.slice(0, 3)).toEqual(['workflow: gated', 'start: spec', 'max steps: 12'])
             expect(lines).toContain('repair: stage build, feedback, max runs 2')
@@ -187,7 +187,7 @@ describe('loopfab workflow show', () => {
                 '      audit: { stage: review }\n      a: { stage: build, on: { published: done } }\n',
             )
             const { repository, warn } = toolsFixture(context, text)
-            const lines = yield* showWorkflow(repository, warn, 'w', false)
+            const lines = yield* showWorkflow(repository, warn, 'w')
 
             expect(lines.indexOf('audit: stage review (not reachable)')).toBeGreaterThan(
                 lines.indexOf('a: stage build'),
@@ -199,31 +199,24 @@ describe('loopfab workflow show', () => {
         Effect.gen(function* () {
             const { repository, warn } = toolsFixture(context)
 
-            expect((yield* showWorkflow(repository, warn, 'constructor', false).pipe(Effect.flip)).reason).toBe(
+            expect((yield* showWorkflow(repository, warn, 'constructor').pipe(Effect.flip)).reason).toBe(
                 'no workflow named constructor (known: feature, fix)',
             )
         }),
     )
 
-    it.effect('draws a workflow as a Mermaid flowchart', (context) =>
+    it.effect('draws a configured workflow with the question limit of the config', (context) =>
         Effect.gen(function* () {
-            const { repository, warn } = toolsFixture(context)
+            const { repository, warn } = toolsFixture(context, GATED)
+            const drawn = yield* showWorkflow(repository, warn, 'gated', 'auto')
 
-            expect(yield* showWorkflow(repository, warn, 'fix', true)).toEqual([
-                'flowchart TD',
-                '    step_build["build: stage build"]',
-                '    step_review["review: stage review"]',
-                '    step_archive["archive: tool archive"]',
-                '    step_repair["repair: stage build, feedback"]',
-                '    done(["done"])',
-                '    step_build -->|"published"| step_review',
-                '    step_review -->|"clean"| step_archive',
-                '    step_review -->|"incomplete"| step_archive',
-                '    step_review -->|"findings"| step_repair',
-                '    step_archive -->|"archived"| done',
-                '    step_archive -->|"skipped"| done',
-                '    step_repair -->|"published"| step_review',
-            ])
+            expect(drawn[0]).toBe('flowchart TD')
+            expect(drawn).toContain('    step_look{{"<b>look</b><br/>approval<br/>only for db/"}}')
+            expect(drawn).toContain('    step_spec <-.->|"questions / answers"| user_1')
+
+            write(repository, CONFIG, `${GATED}spec: { maxQuestionRounds: 0 }\n`)
+
+            expect((yield* showWorkflow(repository, warn, 'gated', 'auto')).join('\n')).not.toMatch(/you|questions/u)
         }),
     )
 
@@ -236,5 +229,27 @@ describe('loopfab workflow show', () => {
 
         expect(result.status).toBe(2)
         expect(result.stderr).toContain('--mermaid needs a workflow name')
+    })
+
+    it('needs --mermaid for a theme', (context) => {
+        const { repository } = toolsFixture(context)
+        const result = spawnSync(process.execPath, [MAIN, 'workflow', 'show', 'feature', '--theme', 'dark'], {
+            cwd: repository,
+            encoding: 'utf8',
+        })
+
+        expect(result.status).toBe(2)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('--theme needs --mermaid')
+    })
+
+    it('rejects an unknown theme', (context) => {
+        const { repository } = toolsFixture(context)
+        const args = ['workflow', 'show', 'feature', '--mermaid', '--theme', 'neon']
+        const result = spawnSync(process.execPath, [MAIN, ...args], { cwd: repository, encoding: 'utf8' })
+
+        expect(result.status).toBe(1)
+        expect(result.stdout).not.toContain('flowchart TD')
+        expect(result.stderr).toContain('"auto" | "light" | "dark"')
     })
 })

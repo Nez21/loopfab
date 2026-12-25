@@ -42,6 +42,7 @@ import {
 } from './summary.ts'
 import { verifyResultLines, verifyExitCode, verifyOutputLines, verifyWork } from './verify.ts'
 import type { Verify } from './verify.ts'
+import { DIAGRAM_THEMES } from './workflow-diagram.ts'
 import { runWorkflow } from './workflow-run.ts'
 import type { Archive, WorkflowResult } from './workflow-run.ts'
 import { checkWorkflows, listWorkflows, showWorkflow } from './workflow-tools.ts'
@@ -653,17 +654,34 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         Flag.withDescription('Print the workflow as a Mermaid flowchart'),
                         Flag.withDefault(false),
                     ),
+                    theme: Flag.Literals('theme', DIAGRAM_THEMES).pipe(
+                        Flag.withDescription(
+                            'Colours of the --mermaid diagram: auto leaves arrows and background to the page, dark needs a dark page (default auto)',
+                        ),
+                        Flag.optional,
+                    ),
                 },
-                ({ name, mermaid }) =>
-                    printWorkflows(
+                ({ name, mermaid, theme }) => {
+                    if (!mermaid && Option.isSome(theme)) {
+                        return printWorkflows(Effect.fail(new Refused({ reason: '--theme needs --mermaid' })))
+                    }
+
+                    return printWorkflows(
                         Option.match(name, {
                             onNone: () =>
                                 mermaid
                                     ? Effect.fail(new Refused({ reason: '--mermaid needs a workflow name' }))
                                     : listWorkflows(process.cwd(), warn),
-                            onSome: (selected) => showWorkflow(process.cwd(), warn, selected, mermaid),
+                            onSome: (selected) =>
+                                showWorkflow(
+                                    process.cwd(),
+                                    warn,
+                                    selected,
+                                    mermaid ? Option.getOrElse(theme, () => 'auto' as const) : undefined,
+                                ),
                         }),
-                    ),
+                    )
+                },
             ).pipe(Command.withDescription('List the workflows or show one with its inherited steps')),
         ]),
     )

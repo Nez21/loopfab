@@ -423,7 +423,7 @@ commits:
 #
 # `loopfab workflow check` checks this file before you commit it, and
 # `loopfab workflow show <name>` prints a workflow with its inherited steps
-# (`--mermaid` for a diagram).
+# (`--mermaid` for a diagram, with `--theme light` or `dark` for its colours).
 #
 # `on` maps an outcome of the step to the next step, `done` or `stop`. An
 # outcome with no route stops the workflow. `quota` and `questions` always

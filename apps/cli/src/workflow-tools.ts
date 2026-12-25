@@ -16,7 +16,10 @@ import {
 import type { RepositoryConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { DEFAULTS } from './settings.ts'
 import { repositoryOf } from './status.ts'
+import { diagramLines } from './workflow-diagram.ts'
+import type { DiagramTheme } from './workflow-diagram.ts'
 import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, reachableFrom } from './workflow.ts'
 import type { Workflow, WorkflowStep } from './workflow.ts'
 
@@ -179,34 +182,11 @@ const textLines = (name: string, workflow: Workflow) => [
     `outcomes without a route -> ${STOP}`,
 ]
 
-// Step names have no underscore, and the prefix keeps words such as `end`, which Mermaid reserves, out of the IDs.
-const nodeOf = (target: string) => (target === DONE || target === STOP ? target : `step_${target.replaceAll('-', '_')}`)
-
-const mermaidLines = (workflow: Workflow) => {
-    const steps = stepsInOrder(workflow)
-    const targets = new Set(steps.flatMap(({ step }) => Object.values(step.on ?? {})))
-
-    return [
-        'flowchart TD',
-        ...steps.map(({ name, step }) => {
-            const label = `"${name}: ${describeStep(step)}${isGate(step) && step.when !== undefined ? ' for some paths' : ''}"`
-
-            return `    ${nodeOf(name)}${isGate(step) ? `{{${label}}}` : `[${label}]`}`
-        }),
-        ...[DONE, STOP].filter((end) => targets.has(end)).map((end) => `    ${end}(["${end}"])`),
-        ...steps.flatMap(({ name, step }) =>
-            Object.entries(step.on ?? {}).map(
-                ([outcome, target]) => `    ${nodeOf(name)} -->|"${outcome}"| ${nodeOf(target)}`,
-            ),
-        ),
-    ]
-}
-
 export const showWorkflow = Effect.fn('cli.workflow.show')(function* (
     cwd: string,
     warn: Warn,
     name: string,
-    isMermaid: boolean,
+    theme?: DiagramTheme,
 ) {
     const { config } = yield* loadWorktreeConfig(cwd, warn)
     const workflows = workflowsOf(config)
@@ -218,5 +198,10 @@ export const showWorkflow = Effect.fn('cli.workflow.show')(function* (
         })
     }
 
-    return isMermaid ? mermaidLines(workflow) : textLines(name, workflow)
+    return theme === undefined
+        ? textLines(name, workflow)
+        : diagramLines(workflow, {
+              theme,
+              maxQuestionRounds: config.spec?.maxQuestionRounds ?? DEFAULTS.maxQuestionRounds,
+          })
 })

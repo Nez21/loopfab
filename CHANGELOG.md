@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `loopfab workflow show <name> --mermaid` draws an easier diagram: the main path has thick arrows, routes back to an earlier step end in a `↩ <step>` node, routes to the same step share one arrow, steps are coloured by kind, and it shows the start and where spec steps ask you questions. `--theme light` and `--theme dark` also set the arrow and text colours; the default `auto` leaves them to the page that shows the diagram.
 - `loopfab spec` and workflows with a spec step exit 2 before any VM starts when the base commit has no OpenSpec project, and say to run `openspec init`. Before, the run spent an agent turn and ended `planning-failed`.
 - `loopfab stats` shows zero tokens for steps without agent turns, such as `archive`; `tokens ?` now only means that turns ran without reporting usage.
 - The spec prompts say where the EGM skills' shared resources are, so the agent no longer looks for them in the skill folder.
