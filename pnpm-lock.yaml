@@ -293,6 +293,9 @@ importers:
       '@loopfab/sandbox':
         specifier: workspace:*
         version: link:../../packages/sandbox
+      '@loopfab/script':
+        specifier: workspace:*
+        version: link:../../packages/stations/script
       '@loopfab/spec':
         specifier: workspace:*
         version: link:../../packages/stations/spec
@@ -402,6 +405,9 @@ importers:
       '@loopfab/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@loopfab/dependencies':
+        specifier: workspace:*
+        version: link:../dependencies
       '@loopfab/sandbox':
         specifier: workspace:*
         version: link:../sandbox
@@ -565,6 +571,37 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.5(effect@4.1.5)(vitest@5.1.1(@types/node@26.6.11)(vite@8.3.8(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1)))
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@26.6.11)(vite@8.3.8(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/stations/script:
+    dependencies:
+      '@loopfab/attempt':
+        specifier: workspace:*
+        version: link:../../attempt
+      '@loopfab/dependencies':
+        specifier: workspace:*
+        version: link:../../dependencies
+      '@loopfab/sandbox':
+        specifier: workspace:*
+        version: link:../../sandbox
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.5
+    devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1(@types/node@26.6.11)(vite@8.3.8(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1)))
+      '@loopfab/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11

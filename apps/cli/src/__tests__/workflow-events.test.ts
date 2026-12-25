@@ -76,6 +76,7 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
                     dropped: [],
                     rejectedDrops: 0,
                 }),
+            script: () => Effect.die('unexpected script'),
             archive: (input) =>
                 Effect.succeed({ _tag: 'archived', branch: buildBranch, commit: input.base, tests: 0, removed: 0 }),
             verify: (input) =>
@@ -158,6 +159,7 @@ it.effect('reports the real step record saved by the build station', (context) =
                 review: () => Effect.die('unexpected review'),
                 verify: () => Effect.die('unexpected verify'),
                 archive: () => Effect.die('unexpected archive'),
+                script: () => Effect.die('unexpected script'),
                 build: (input) =>
                     runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.fail(new Quota())) }),
             },

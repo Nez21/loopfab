@@ -324,6 +324,7 @@ describe('loopfab spec', () => {
                         {
                             build: () => Effect.die('not a build'),
                             archive: () => Effect.die('not an archive'),
+                            script: () => Effect.die('unexpected script'),
                             verify: () => Effect.die('not a verify'),
                             review: () => Effect.die('not a review'),
                             spec: (input) => {
@@ -441,6 +442,7 @@ describe('loopfab spec', () => {
 const NO_STATION = {
     spec: () => Effect.die('not a spec'),
     archive: () => Effect.die('not an archive'),
+    script: () => Effect.die('unexpected script'),
     verify: () => Effect.die('not a verify'),
     review: () => Effect.die('not a review'),
     ask: Option.none(),

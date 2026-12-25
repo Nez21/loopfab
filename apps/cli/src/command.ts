@@ -7,7 +7,7 @@ import type { Prompt } from 'effect/cli'
 
 import { redirectAsk } from './ask.ts'
 import type { Ask } from './ask.ts'
-import { Count, Seconds } from './config.ts'
+import { Count, Seconds } from './config-fields.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { showEvidence } from './evidence.ts'
 import { MAX_FEEDBACK_BYTES } from './feedback.ts'
@@ -26,7 +26,7 @@ import type { SpecStation } from './spec.ts'
 import { showStats } from './stats.ts'
 import { showStatus } from './status.ts'
 import {
-    archiveOutputLines,
+    failedOutputLines,
     candidateLines,
     describeSpecOutcome,
     describeStepRun,
@@ -44,7 +44,7 @@ import { verifyResultLines, verifyExitCode, verifyOutputLines, verifyWork } from
 import type { Verify } from './verify.ts'
 import { DIAGRAM_THEMES } from './workflow-diagram.ts'
 import { runWorkflow } from './workflow-run.ts'
-import type { Archive, WorkflowResult } from './workflow-run.ts'
+import type { Archive, Script, WorkflowResult } from './workflow-run.ts'
 import { checkWorkflows, listWorkflows, showWorkflow } from './workflow-tools.ts'
 
 export interface Stations {
@@ -52,6 +52,7 @@ export interface Stations {
     readonly build: Build
     readonly review: Review
     readonly archive: Archive
+    readonly script: Script
     readonly verify: Verify
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
@@ -215,8 +216,8 @@ const stepDetails = (result: WorkflowResult, answerArgs: readonly string[]) => {
     const last = found.value
     const description = (protect: Protect) => describeStepRun(last, protect)
 
-    if (last.stage === 'archive') {
-        return [description, ...archiveOutputLines(last.outcome).map((line) => labelLines(line, last.step))]
+    if (last.stage === 'archive' || last.stage === 'script') {
+        return [description, ...failedOutputLines(last.outcome).map((line) => labelLines(line, last.step))]
     }
 
     if (last.stage === 'review') {
@@ -485,6 +486,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                             build: stations.build,
                             spec: stations.spec,
                             archive: stations.archive,
+                            script: stations.script,
                             review: stations.review,
                             verify: stations.verify,
                         },

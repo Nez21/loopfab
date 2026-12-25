@@ -447,3 +447,51 @@ describe('gates with paths', () => {
         ],
     ])('accepts %s', ([, steps]) => decodeConfig(config(`  w:\n    start: a\n    steps:\n${steps}`)))
 })
+
+const AUDIT_STEP =
+    '{ script: pnpm audit, image: node, timeoutSeconds: 60, allow: ["registry.npmjs.org:443"], cpus: 2, memoryMib: 512, maxRuns: 2, on: { passed: verify, failed: repair } }'
+
+describe('script steps in the config', () => {
+    it.effect('accepts every key, in a step added to an extended workflow', () =>
+        Effect.gen(function* () {
+            const workflow = yield* workflowOf(
+                `  audited:\n    extends: feature\n    steps:\n      review: { on: { clean: audit } }\n      audit: ${AUDIT_STEP}\n`,
+                'audited',
+            )
+
+            expect(workflow!.steps['audit']).toEqual({
+                script: 'pnpm audit',
+                image: 'node',
+                timeoutSeconds: 60,
+                allow: ['registry.npmjs.org:443'],
+                cpus: 2,
+                memoryMib: 512,
+                maxRuns: 2,
+                on: { passed: 'verify', failed: 'repair' },
+            })
+        }),
+    )
+
+    it.effect.each([
+        ['an unknown outcome', '{ script: ls, on: { published: done } }', 'steps.s.on.published: not an outcome of'],
+        ['an empty script', '{ script: "  " }', 'workflows.w.steps.s'],
+        ['feedback', '{ script: ls, feedback: true }', 'workflows.w.steps.s'],
+        ['a second kind', '{ script: ls, stage: build }', 'workflows.w.steps.s'],
+        ['a host without a port', '{ script: ls, allow: [example.com] }', 'workflows.w.steps.s'],
+    ])('refuses %s', ([, step, reason]) =>
+        Effect.gen(function* () {
+            const text = config(
+                `  w:\n    start: a\n    steps:\n      a: { stage: build, on: { published: s } }\n      s: ${step}\n`,
+            )
+            expect(yield* reasonOf(text)).toContain(reason)
+        }),
+    )
+
+    it.effect('refuses a script as the start step', () =>
+        Effect.gen(function* () {
+            expect(yield* reasonOf(config('  w:\n    start: s\n    steps:\n      s: { script: ls }\n'))).toContain(
+                'workflows.w.start: a script needs an earlier build',
+            )
+        }),
+    )
+})

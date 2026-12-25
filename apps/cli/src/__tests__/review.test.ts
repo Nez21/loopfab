@@ -646,6 +646,7 @@ describe('loopfab review', () => {
                             build: () => Effect.die('unexpected build'),
                             spec: () => Effect.die('unexpected spec'),
                             archive: () => Effect.die('unexpected archive'),
+                            script: () => Effect.die('unexpected script'),
                             verify: () => Effect.die('unexpected verify'),
                             review:
                                 mode === 'quota'

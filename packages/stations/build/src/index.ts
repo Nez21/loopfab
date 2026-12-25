@@ -4,6 +4,7 @@ import {
     COMMIT_ID,
     StageFailure,
     captureCandidate,
+    checkDependencies,
     fetchArgs,
     fetchCandidate,
     git,
@@ -20,7 +21,7 @@ import type { Session } from '@loopfab/attempt'
 import { WorkItem } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
-import { agentDependencies, checkDependencies } from './dependencies.ts'
+import { agentDependencies } from './dependencies.ts'
 import { isValidFixed, validateCandidate } from './intake.ts'
 import { candidateReference, loadRun, makeJournal } from './journal.ts'
 import type { RunProgress } from './journal.ts'

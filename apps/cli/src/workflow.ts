@@ -2,10 +2,12 @@ import type { ArchiveOutcome } from '@loopfab/archive'
 import type { BuildOutcome } from '@loopfab/build'
 import { WorkItemId } from '@loopfab/contracts'
 import type { ReviewOutcome } from '@loopfab/review'
+import type { ScriptOutcome } from '@loopfab/script'
 import type { SpecOutcome } from '@loopfab/spec'
 import type { VerifyOutcome } from '@loopfab/verify'
 import { Schema } from 'effect'
 
+import { HostPort, Seconds, VmSize } from './config-fields.ts'
 import { resolvePaths } from './paths.ts'
 import type { PathGroups } from './paths.ts'
 
@@ -59,6 +61,11 @@ const VERIFY_ROUTES: Record<Routable<VerifyOutcome>, true> = {
     'branch-conflict': true,
 }
 
+const SCRIPT_ROUTES: Record<ScriptOutcome['_tag'], true> = {
+    passed: true,
+    failed: true,
+}
+
 const GATE_OUTCOMES = ['approved', 'rejected'] as const
 
 const OUTCOMES = {
@@ -68,6 +75,7 @@ const OUTCOMES = {
     verify: Object.keys(VERIFY_ROUTES),
     approval: GATE_OUTCOMES,
     archive: Object.keys(ARCHIVE_ROUTES),
+    script: Object.keys(SCRIPT_ROUTES),
 } as const satisfies Record<string, readonly string[]>
 
 export type StepKind = keyof typeof OUTCOMES
@@ -79,6 +87,7 @@ export const KIND_TRAITS: Record<StepKind, { readonly success: string; readonly 
     verify: { success: 'passed' satisfies Routable<VerifyOutcome>, canAsk: false },
     approval: { success: 'approved' satisfies (typeof GATE_OUTCOMES)[number], canAsk: false },
     archive: { success: 'archived' satisfies ArchiveOutcome['_tag'], canAsk: false },
+    script: { success: 'passed' satisfies ScriptOutcome['_tag'], canAsk: false },
 }
 
 export const DONE = 'done'
@@ -105,7 +114,17 @@ const ToolStep = Schema.Struct({
     on: Schema.optionalKey(Routes),
 })
 
-const Step = Schema.Union([StageStep, GateStep, ToolStep])
+const ScriptStep = Schema.Struct({
+    script: Schema.String.check(Schema.isPattern(/\S/)),
+    image: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+    timeoutSeconds: Schema.optionalKey(Seconds),
+    allow: Schema.optionalKey(Schema.Array(HostPort)),
+    ...VmSize,
+    maxRuns: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+    on: Schema.optionalKey(Routes),
+})
+
+const Step = Schema.Union([StageStep, GateStep, ToolStep, ScriptStep])
 
 export const Workflow = Schema.Struct({
     start: Schema.String,
@@ -116,10 +135,13 @@ export const Workflow = Schema.Struct({
 export type Workflow = typeof Workflow.Type
 export type WorkflowStep = typeof Step.Type
 export type StageStep = typeof StageStep.Type
+export type ScriptStep = typeof ScriptStep.Type
 
 export const isGate = (step: WorkflowStep): step is typeof GateStep.Type => 'gate' in step
 
 export const isTool = (step: WorkflowStep): step is typeof ToolStep.Type => 'tool' in step
+
+export const isScript = (step: WorkflowStep): step is ScriptStep => 'script' in step
 
 const isStage = (step: WorkflowStep): step is StageStep => 'stage' in step
 
@@ -128,12 +150,20 @@ export const kindOf = (step: WorkflowStep): StepKind => {
         return step.gate
     }
 
+    if (isScript(step)) {
+        return 'script'
+    }
+
     return isTool(step) ? step.tool : step.stage
 }
 
 const describeKind = (step: WorkflowStep) => {
     if (isGate(step)) {
         return 'an approval gate'
+    }
+
+    if (isScript(step)) {
+        return 'a script step'
     }
 
     return isTool(step) ? `the ${step.tool} step` : `the ${step.stage} stage`
@@ -197,7 +227,7 @@ export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
 const isName = Schema.is(WorkItemId)
 
 const isFullStep = (step: WorkflowStep | typeof StepPatch.Type): step is WorkflowStep =>
-    'stage' in step || 'gate' in step || 'tool' in step
+    'stage' in step || 'gate' in step || 'tool' in step || 'script' in step
 
 const patchStep = (
     path: string,
@@ -419,6 +449,8 @@ export const workflowProblems = (workflows: Readonly<Record<string, Workflow>>):
             problems.push(`${path}.start: an approval gate needs an earlier step to approve`)
         } else if (isTool(start)) {
             problems.push(`${path}.start: an archive step needs an earlier build`)
+        } else if (isScript(start)) {
+            problems.push(`${path}.start: a script needs an earlier build`)
         } else if (start.stage === 'review' || start.stage === 'verify') {
             problems.push(`${path}.start: a ${start.stage} needs an earlier build`)
         }

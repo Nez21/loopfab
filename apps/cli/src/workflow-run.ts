@@ -7,6 +7,7 @@ import { RunState, Spec, reportSaved, withEventSource } from '@loopfab/contracts
 import type { WorkItem } from '@loopfab/contracts'
 import type { ReviewOutcome } from '@loopfab/review'
 import type { Sandbox } from '@loopfab/sandbox'
+import type { ScriptInput, ScriptOutcome } from '@loopfab/script'
 import type { SpecOutcome } from '@loopfab/spec'
 import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
@@ -41,16 +42,16 @@ import type { AgentRequest } from './request.ts'
 import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
-import { buildSettings, reviewSettings, specSettings, verifySettings } from './settings.ts'
+import { buildSettings, reviewSettings, scriptSettings, specSettings, verifySettings } from './settings.ts'
 import { loadSkills } from './skills.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
-import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
+import { describeFailedCommand, describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
 import { noteRun } from './telemetry.ts'
 import { clarifyFeedback, verifyFeedback } from './verify.ts'
 import type { Verify } from './verify.ts'
-import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, kindOf, routeOf } from './workflow.ts'
-import type { StageStep, Workflow, WorkflowStep } from './workflow.ts'
+import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isScript, isTool, kindOf, routeOf } from './workflow.ts'
+import type { ScriptStep, StageStep, Workflow, WorkflowStep } from './workflow.ts'
 
 export const WORKFLOW_NAMESPACE = 'workflow'
 const RECORD_FILE = 'workflow.json'
@@ -70,17 +71,20 @@ export interface WorkflowRequest extends AgentRequest {
 
 export type Archive = (input: ArchiveInput) => Effect.Effect<ArchiveOutcome, StageFailure, Sandbox | Spec>
 
+export type Script = (input: ScriptInput) => Effect.Effect<ScriptOutcome, StageFailure, Sandbox>
+
 export interface WorkflowStations {
     readonly build: Build
     readonly spec: SpecStation
     readonly archive: Archive
+    readonly script: Script
     readonly review: Review
     readonly verify: Verify
 }
 
 const StepRecord = Schema.Struct({
     step: Schema.String,
-    stage: Schema.Literals(['spec', 'build', 'review', 'verify', 'approval', 'archive']),
+    stage: Schema.Literals(['spec', 'build', 'review', 'verify', 'approval', 'archive', 'script']),
     namespace: Schema.optionalKey(Schema.String),
     outcome: Schema.optionalKey(Schema.String),
     branch: Schema.optionalKey(Schema.String),
@@ -88,6 +92,7 @@ const StepRecord = Schema.Struct({
     dependencies: Schema.optionalKey(Schema.Array(Schema.String)),
     matching: Schema.optionalKey(Schema.Array(Schema.String)),
     failing: Schema.optionalKey(Schema.Int),
+    exitCode: Schema.optionalKey(Schema.Int),
     disputes: Schema.optionalKey(Schema.String),
 })
 
@@ -119,6 +124,7 @@ export type StepRun =
     | { readonly step: string; readonly stage: 'approval'; readonly outcome: Decision }
     | { readonly step: string; readonly stage: 'archive'; readonly outcome: ArchiveOutcome }
     | { readonly step: string; readonly stage: 'review'; readonly outcome: ReviewOutcome }
+    | { readonly step: string; readonly stage: 'script'; readonly outcome: ScriptOutcome }
     | {
           readonly step: string
           readonly stage: 'verify'
@@ -200,6 +206,23 @@ const tail = (text: string) => {
 
     return bytes.length <= FEEDBACK_TAIL_BYTES ? text : bytes.subarray(-FEEDBACK_TAIL_BYTES).toString('utf8')
 }
+
+const outputTails = (check: { readonly stdout: string; readonly stderr: string }) => [
+    'stdout (tail):',
+    tail(check.stdout),
+    '',
+    'stderr (tail):',
+    tail(check.stderr),
+]
+
+const scriptFeedback = (step: string, outcome: Extract<ScriptOutcome, { readonly _tag: 'failed' }>) =>
+    [
+        `The script step ${step} failed on this build: ${describeFailedCommand(outcome.check)}. Command:`,
+        '',
+        outcome.command,
+        '',
+        ...outputTails(outcome.check),
+    ].join('\n')
 
 const buildFeedback = (outcome: BuildOutcome): string => {
     const check = 'check' in outcome ? outcome.check : outcome.checks.at(-1)
@@ -511,6 +534,19 @@ const runSpecStep = Effect.fnUntraced(function* (
         .pipe(Effect.provide(Layer.merge(makeGitRunState(prepared.repository, namespace), makeOpenSpec())))
 }, Effect.scoped)
 
+const runScriptStep = Effect.fnUntraced(function* (
+    context: WorkflowContext,
+    stations: WorkflowStations,
+    steps: readonly StepRecord[],
+    step: ScriptStep,
+) {
+    return yield* stations.script({
+        repository: context.prepared.repository,
+        commit: Option.getOrThrow(latestBuildCommit(steps)),
+        ...scriptSettings(step, Option.getOrThrow(context.build)),
+    })
+})
+
 const isDependencyWait = (step: StepRecord | undefined) => step?.stage === 'approval' && step.dependencies !== undefined
 
 const runsOf = (steps: readonly StepRecord[], step: string) =>
@@ -539,7 +575,7 @@ type Next =
 
 const ending = (end: WorkflowEnd, note?: string): Next => ({ _tag: 'end', end, ...(note !== undefined && { note }) })
 
-const COUNTED_STAGES: ReadonlySet<string> = new Set(['spec', 'build', 'review', 'verify'])
+const COUNTED_STAGES: ReadonlySet<string> = new Set(['spec', 'build', 'review', 'verify', 'script'])
 
 const stageRuns = (steps: readonly StepRecord[]) => steps.filter((step) => COUNTED_STAGES.has(step.stage)).length
 
@@ -576,6 +612,12 @@ const nextStep = (name: string, id: string, workflow: Workflow, record: Workflow
 
     if (stageRuns(record.steps) >= (workflow.maxSteps ?? DEFAULT_MAX_STEPS)) {
         return ending('budget-exhausted', `next step: ${target}`)
+    }
+
+    if (isScript(definition)) {
+        return Option.isNone(latestBuildCommit(record.steps))
+            ? ending('stop', `step ${target} has no published build to run on`)
+            : { _tag: 'step', step: { step: target, stage: 'script' } }
     }
 
     if (
@@ -615,6 +657,10 @@ const feedbackOf = (run: StepRun, reply: string): Option.Option<string> => {
         return run.outcome._tag === 'findings' ? Option.some(reviewFeedback(run.outcome)) : Option.none()
     }
 
+    if (run.stage === 'script') {
+        return run.outcome._tag === 'failed' ? Option.some(scriptFeedback(run.step, run.outcome)) : Option.none()
+    }
+
     if (run.stage === 'verify') {
         if (run.outcome._tag === 'plan-disputed') {
             return Option.some(clarifyFeedback(run.outcome.disputes, run.plan))
@@ -636,6 +682,9 @@ const completeStep = (record: WorkflowRecord, run: StepRun, reply = ''): Workflo
         ...((run.outcome._tag === 'published' || run.outcome._tag === 'archived') &&
             run.stage !== 'approval' && { commit: run.outcome.commit }),
         ...(run.stage === 'verify' && { failing: failingOf(run.outcome) }),
+        ...(run.stage === 'script' &&
+            run.outcome._tag === 'failed' &&
+            run.outcome.check._tag === 'exited' && { exitCode: run.outcome.check.exitCode }),
         ...(run.stage === 'build' &&
             run.outcome._tag === 'published' &&
             run.outcome.disputes !== undefined && { disputes: run.outcome.disputes }),
@@ -754,6 +803,12 @@ const runStep = (
         )
     }
 
+    if (isScript(definition)) {
+        return runScriptStep(context, stations, record.steps, definition).pipe(
+            Effect.map((outcome): StepRun => ({ step: current.step, stage: 'script', outcome })),
+        )
+    }
+
     if (current.stage === 'build') {
         return runBuildStep(context, stations, record, definition, current.namespace!).pipe(
             Effect.map((outcome): StepRun => ({ step: current.step, stage: 'build', outcome })),
@@ -793,7 +848,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             workflow,
             name: request.workflow,
             build:
-                stages.has('build') || stages.has('archive')
+                stages.has('build') || stages.has('archive') || stages.has('script')
                     ? Option.some(
                           yield* buildSettings(
                               { ...request, maxRepairs: Option.none(), feedback: Option.none() },
@@ -1063,6 +1118,10 @@ export const describeStepRecord = (step: StepRecord) => {
 
     if (step.outcome === undefined) {
         return 'in progress'
+    }
+
+    if (step.stage === 'script' && step.outcome === 'failed') {
+        return `failed; ${step.exitCode === undefined ? 'timed out' : `exit code: ${step.exitCode}`}`
     }
 
     const failing = step.failing === undefined ? '' : `; failing: ${step.failing}`

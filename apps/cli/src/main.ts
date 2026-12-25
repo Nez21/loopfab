@@ -4,6 +4,7 @@ import { runArchive } from '@loopfab/archive'
 import { runBuild } from '@loopfab/build'
 import { runReview } from '@loopfab/review'
 import { SandboxLive } from '@loopfab/sandbox'
+import { runScript } from '@loopfab/script'
 import { runSpec } from '@loopfab/spec'
 import { runVerify } from '@loopfab/verify'
 import { Cause, Effect, Layer, Option, Runtime } from 'effect'
@@ -24,6 +25,7 @@ makeCli(
         review: runReview,
         verify: runVerify,
         archive: runArchive,
+        script: runScript,
         ask: interactive ? Option.some(askInTerminal) : Option.none(),
     },
     write,

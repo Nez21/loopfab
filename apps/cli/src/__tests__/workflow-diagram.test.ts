@@ -184,3 +184,29 @@ describe('workflow diagram', () => {
         expect(lines.find((line) => line.includes('classDef build'))).toContain(`fill:${fill}`)
     })
 })
+
+const auditWith = (script: string): Workflow => ({
+    start: 'build',
+    steps: {
+        build: { stage: 'build', on: { published: 'audit' } },
+        audit: { script, maxRuns: 2, on: { failed: 'build', passed: 'done' } },
+    },
+})
+
+describe('script steps in the diagram', () => {
+    it('puts a passed script on the main path in its own colour', () => {
+        const lines = draw(auditWith('pnpm audit'))
+
+        expect(mainPathOf(lines)).toEqual(['step_build', 'step_audit', 'done'])
+        expect(lines).toContain('step_audit["<b>audit</b><br/>script<br/>pnpm audit<br/>max runs 2"]')
+        expect(lines).toContain('class step_audit script')
+    })
+
+    it.each([
+        ['a long command', 'x'.repeat(41), `${'x'.repeat(40)} …`],
+        ['a command of several lines', '\nset -e\npnpm audit\n', 'set -e …'],
+        ['special characters', 'a "b" <c> | #', 'a #34;b#34; #60;c#62; #124; #35;'],
+    ])('shows %s', (_name, script, shown) => {
+        expect(draw(auditWith(script)).join('\n')).toContain(`<br/>${shown}<br/>`)
+    })
+})

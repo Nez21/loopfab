@@ -57,6 +57,7 @@ const loopLines = (steps: readonly StepRecord[]) => {
     const builds = countOf(steps, (step) => step.stage === 'build')
     const verifies = steps.filter((step) => step.stage === 'verify')
     const reviews = steps.filter((step) => step.stage === 'review')
+    const scripts = steps.filter((step) => step.stage === 'script')
 
     return [
         ...steps.map((step, index) => `${index + 1}. ${step.step} (${step.stage}) ${describeStepRecord(step)}`),
@@ -64,6 +65,9 @@ const loopLines = (steps: readonly StepRecord[]) => {
         `builds: ${builds} (${Math.max(builds - 1, 0)} after feedback)`,
         `verify runs: ${verifies.length} (${countOf(verifies, (step) => step.outcome === 'failed')} failed)`,
         `review runs: ${reviews.length} (${countOf(reviews, (step) => step.outcome === 'findings')} with findings)`,
+        ...(scripts.length === 0
+            ? []
+            : [`script runs: ${scripts.length} (${countOf(scripts, (step) => step.outcome === 'failed')} failed)`]),
         `approvals: ${countOf(steps, (step) => step.stage === 'approval' && step.outcome === 'approved')} approved, ${countOf(steps, (step) => step.stage === 'approval' && step.outcome === 'rejected')} rejected`,
         `branch conflicts: ${countOf(steps, (step) => step.outcome === 'branch-conflict')}`,
     ]

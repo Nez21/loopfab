@@ -1,5 +1,6 @@
 import type { ArchiveOutcome } from '@loopfab/archive'
-import type { BuildCandidate, BuildOutcome, StageFailure } from '@loopfab/build'
+import type { BuildCandidate, BuildOutcome, CheckResult, StageFailure } from '@loopfab/build'
+import type { ScriptOutcome } from '@loopfab/script'
 import { blockingFindings } from '@loopfab/spec'
 import type { SpecOutcome } from '@loopfab/spec'
 
@@ -203,7 +204,10 @@ export const formatAnswers = (questions: readonly SpecQuestion[], replies: reado
         .map((question, index) => `${index + 1}. ${question.question}\nAnswer: ${replies[index] ?? ''}`)
         .join('\n\n')
 
-const ARCHIVE_OUTPUT_LINES = 20
+const OUTPUT_LINES = 20
+
+export const describeFailedCommand = (check: CheckResult) =>
+    check._tag === 'exited' ? `exited ${check.exitCode}` : `timed out after ${check.timeoutMs} ms`
 
 const describeArchiveOutcome = (outcome: ArchiveOutcome, protect: Protect): string => {
     switch (outcome._tag) {
@@ -221,9 +225,7 @@ const describeArchiveOutcome = (outcome: ArchiveOutcome, protect: Protect): stri
         }
 
         case 'archive-failed': {
-            return outcome.check._tag === 'exited'
-                ? `archive-failed: the archive command exited ${outcome.check.exitCode}`
-                : `archive-failed: the archive command timed out after ${outcome.check.timeoutMs} ms`
+            return `archive-failed: the archive command ${describeFailedCommand(outcome.check)}`
         }
 
         case 'invalid-candidate': {
@@ -236,14 +238,19 @@ const describeArchiveOutcome = (outcome: ArchiveOutcome, protect: Protect): stri
     }
 }
 
-export const archiveOutputLines = (outcome: ArchiveOutcome): string[] =>
-    outcome._tag === 'archive-failed'
+const describeScriptOutcome = (outcome: ScriptOutcome, protect: Protect) =>
+    outcome._tag === 'passed'
+        ? 'passed'
+        : `failed: ${describeFailedCommand(outcome.check)}: ${protect(outcome.command.trim().split('\n', 1)[0]!)}`
+
+export const failedOutputLines = (outcome: ArchiveOutcome | ScriptOutcome): string[] =>
+    outcome._tag === 'archive-failed' || outcome._tag === 'failed'
         ? [outcome.check.stderr, outcome.check.stdout]
               .join('\n')
               .trim()
               .split('\n')
               .filter((line) => line !== '')
-              .slice(-ARCHIVE_OUTPUT_LINES)
+              .slice(-OUTPUT_LINES)
               .map((line) => `  ${line}`)
         : []
 
@@ -263,6 +270,10 @@ const describeRun = (run: StepRun, protect: Protect): string => {
 
         case 'archive': {
             return describeArchiveOutcome(run.outcome, protect)
+        }
+
+        case 'script': {
+            return describeScriptOutcome(run.outcome, protect)
         }
 
         case 'review': {

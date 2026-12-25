@@ -468,6 +468,35 @@ workflows:
           approved: verify
           rejected: fix
 
+  # The built-in feature workflow with a script step after the review. A step
+  # with `script:` runs that shell command on the latest build commit in a fresh
+  # VM and ends `passed` (exit 0) or `failed`; a failure is the feedback of the
+  # next `feedback: true` build. Optional keys: `image` (default: the image of
+  # the build check), `timeoutSeconds` (600), `cpus`, `memoryMib`, `maxRuns` and
+  # `allow`, the hosts the VM may reach (none by default). `pnpm audit` needs the
+  # registry. The VM holds no secret, and changes the command makes are dropped.
+  #
+  # The command comes from the base commit, but a script file it calls comes from
+  # the build: list such files in `build.protected`. A failure that no code change
+  # can fix, such as a registry outage, also follows the `failed` route.
+  # Script steps count toward `maxSteps`, so the limit is higher here.
+  audited:
+    extends: feature
+    maxSteps: 16
+    steps:
+      review:
+        on:
+          clean: audit
+          incomplete: audit
+      audit:
+        script: pnpm audit --audit-level high
+        allow:
+          - "registry.npmjs.org:443"
+        timeoutSeconds: 120
+        on:
+          passed: verify
+          failed: repair
+
   # A feature workflow where a person approves the spec before it is built.
   reviewed:
     start: spec

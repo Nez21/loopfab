@@ -1,4 +1,4 @@
-import { DONE, KIND_TRAITS, STOP, isGate, isTool, kindOf } from './workflow.ts'
+import { DONE, KIND_TRAITS, STOP, isGate, isScript, isTool, kindOf } from './workflow.ts'
 import type { StepKind, Workflow, WorkflowStep } from './workflow.ts'
 
 export const DIAGRAM_THEMES = ['auto', 'light', 'dark'] as const
@@ -20,6 +20,7 @@ const LIGHT: Record<Look, Colours> = {
     verify: { fill: '#ccfbf1', stroke: '#0d9488', text: '#042f2e' },
     approval: { fill: '#fef3c7', stroke: '#d97706', text: '#451a03' },
     archive: { fill: '#dcfce7', stroke: '#16a34a', text: '#052e16' },
+    script: { fill: '#ffe4e6', stroke: '#e11d48', text: '#4c0519' },
     terminal: { fill: '#e2e8f0', stroke: '#475569', text: '#0f172a' },
     back: { fill: '#f8fafc', stroke: '#94a3b8', text: '#334155' },
     user: { fill: '#fef3c7', stroke: '#d97706', text: '#451a03' },
@@ -32,6 +33,7 @@ const DARK: Record<Look, Colours> = {
     verify: { fill: '#134e4a', stroke: '#2dd4bf', text: '#ccfbf1' },
     approval: { fill: '#78350f', stroke: '#fbbf24', text: '#fef3c7' },
     archive: { fill: '#14532d', stroke: '#4ade80', text: '#dcfce7' },
+    script: { fill: '#881337', stroke: '#fb7185', text: '#ffe4e6' },
     terminal: { fill: '#334155', stroke: '#cbd5e1', text: '#f8fafc' },
     back: { fill: '#1e293b', stroke: '#64748b', text: '#cbd5e1' },
     user: { fill: '#78350f', stroke: '#fbbf24', text: '#fef3c7' },
@@ -151,6 +153,15 @@ const walk = (workflow: Workflow, main: readonly string[]) => {
 const escapeText = (text: string) => text.replaceAll(/[^\w ./*-]/gu, (character) => `#${character.codePointAt(0)};`)
 
 const SHOWN_PATHS = 2
+const SHOWN_COMMAND = 40
+
+const commandLabel = (command: string) => {
+    const [first = '', ...rest] = command.trim().split('\n')
+    const characters = [...first.trim()]
+    const isLong = characters.length > SHOWN_COMMAND
+
+    return `${escapeText(characters.slice(0, SHOWN_COMMAND).join(''))}${isLong || rest.length > 0 ? ' …' : ''}`
+}
 
 const detailsOf = (name: string, step: WorkflowStep, canAsk: boolean): readonly string[] => {
     const kind = kindOf(step)
@@ -167,11 +178,17 @@ const detailsOf = (name: string, step: WorkflowStep, canAsk: boolean): readonly 
         return name === kind ? [] : [kind]
     }
 
+    const limit = step.maxRuns === undefined ? [] : [`max runs ${step.maxRuns}`]
+
+    if (isScript(step)) {
+        return [...(name === kind ? [] : [kind]), commandLabel(step.script), ...limit]
+    }
+
     const isRevision = step.feedback === true
 
     return [
         ...(name === kind && !isRevision ? [] : [isRevision ? `${kind} + feedback` : kind]),
-        ...(step.maxRuns === undefined ? [] : [`max runs ${step.maxRuns}`]),
+        ...limit,
         ...(canAsk && isRevision ? ['may ask you'] : []),
     ]
 }

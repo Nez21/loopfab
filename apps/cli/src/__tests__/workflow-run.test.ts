@@ -10,6 +10,7 @@ import { ReviewRefused } from '@loopfab/review'
 import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
 import type { Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
+import type { ScriptInput, ScriptOutcome } from '@loopfab/script'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
 import type { VerifyInput, VerifyOutcome } from '@loopfab/verify'
 import { Effect, Option, Terminal } from 'effect'
@@ -21,7 +22,7 @@ import type { Review } from '../review.ts'
 import type { Build } from '../run.ts'
 import type { SpecStation } from '../spec.ts'
 import { showStatus } from '../status.ts'
-import { archiveOutputLines, describeStepRun, workflowExitCode } from '../summary.ts'
+import { failedOutputLines, describeStepRun, workflowExitCode } from '../summary.ts'
 import { runWorkflow } from '../workflow-run.ts'
 import type { StepRecord, WorkflowRequest, WorkflowStations } from '../workflow-run.ts'
 
@@ -68,6 +69,7 @@ const verifyFailing = (count: number) => ({
 })
 
 interface FakeOptions {
+    readonly script?: Reply
     readonly shouldMark?: boolean
     readonly archive?: Reply
     readonly review?: Reply
@@ -114,13 +116,20 @@ function recordingVerify(
 function stations(
     spec: Reply,
     build: Reply,
-    { shouldMark = true, archive = archived, review = reviewClean, verify = verifyPassed }: FakeOptions = {},
+    {
+        shouldMark = true,
+        archive = archived,
+        review = reviewClean,
+        verify = verifyPassed,
+        script = { _tag: 'passed' },
+    }: FakeOptions = {},
 ) {
     const reviewInputs: ReviewInput[] = []
     const specInputs: SpecInput[] = []
     const buildInputs: BuildInput[] = []
     const archiveInputs: ArchiveInput[] = []
     const verifyInputs: VerifyInput[] = []
+    const scriptInputs: ScriptInput[] = []
     const reply = (respond: Reply, call: number) => (typeof respond === 'function' ? respond(call) : respond)
 
     const specStation: SpecStation = (input) =>
@@ -182,6 +191,18 @@ function stations(
             return answer as ArchiveOutcome
         })
 
+    const scriptStation: WorkflowStations['script'] = (input) =>
+        Effect.gen(function* () {
+            scriptInputs.push(input)
+            const answer = reply(script, scriptInputs.length)
+
+            if (answer instanceof StageFailure) {
+                return yield* answer
+            }
+
+            return answer as ScriptOutcome
+        })
+
     const reviewStation: Review = (input) =>
         Effect.gen(function* () {
             reviewInputs.push(input)
@@ -225,7 +246,9 @@ function stations(
             archive: archiveStation,
             review: reviewStation,
             verify: verifyStation,
+            script: scriptStation,
         },
+        scriptInputs,
         reviewInputs,
         verifyInputs,
         specInputs,
@@ -907,11 +930,11 @@ describe('archive steps', () => {
         expect(archiveStep({ _tag: 'invalid-candidate', path: 'src/app.js' })).toBe(
             'step archive (archive): invalid-candidate: src/app.js',
         )
-        expect(archiveOutputLines(archiveFailed as ArchiveOutcome)).toEqual([
+        expect(failedOutputLines(archiveFailed as ArchiveOutcome)).toEqual([
             '  1 of 2 tasks are not done',
             '  Task status: 1/2 tasks',
         ])
-        expect(archiveOutputLines(archived as ArchiveOutcome)).toEqual([])
+        expect(failedOutputLines(archived as ArchiveOutcome)).toEqual([])
     })
 })
 
@@ -1462,6 +1485,7 @@ describe('review steps', () => {
             yield* runAll(request, { ...fake.stations, verify }, none)
 
             const packet = yield* showEvidence(repository, 'fix-widget')
+            expect(packet.join('\n')).not.toContain('script runs')
 
             expect(packet.slice(0, 7)).toEqual([
                 '# Evidence for fix-widget',
@@ -2035,6 +2059,199 @@ describe('gates with paths', () => {
                 failure: { operation: 'list-changed-files' },
             })
             expect(record().steps).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+const scriptFailed = (check: object, command = 'pnpm audit') => ({ _tag: 'failed', command, check })
+const auditFailed = scriptFailed({ _tag: 'exited', exitCode: 1, stdout: 'lodash: high', stderr: 'found 1' })
+
+const AUDITED = (audit: string, maxSteps = 10) =>
+    `  audited:\n    start: build\n    maxSteps: ${maxSteps}\n    steps:\n` +
+    '      build: { stage: build, on: { published: audit } }\n' +
+    `      audit: { script: pnpm audit, ${audit} }\n` +
+    '      repair: { stage: build, feedback: true, on: { published: audit } }\n' +
+    '      verify: { stage: verify, on: { passed: done } }\n'
+
+function auditedFixture(context: Parameters<typeof repositoryFixture>[0], audit: string, maxSteps?: number) {
+    const fixture = workflowFixture(context, 'audited')
+    customWorkflow(fixture, AUDITED(audit, maxSteps))
+
+    return fixture
+}
+
+const ROUTED = 'on: { passed: verify, failed: repair }'
+
+describe('script steps', () => {
+    it.effect('runs the script on the latest build and routes passed', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, record } = auditedFixture(context, ROUTED)
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(request, fake.stations)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.scriptInputs).toMatchObject([
+                { repository, commit: BUILD_COMMIT, command: 'pnpm audit', timeoutMs: 600_000, allow: [] },
+            ])
+            expect(fake.scriptInputs[0]!.image).toBe(fake.buildInputs[0]!.checkImage)
+            expect(fake.verifyInputs[0]!.head).toBe(BUILD_COMMIT)
+            expect(record().steps[1]).toEqual({ step: 'audit', stage: 'script', outcome: 'passed' })
+            expect(record()).not.toHaveProperty('feedback')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('uses the settings of the step, and --check-image when it sets no image', (context) =>
+        Effect.gen(function* () {
+            const own = `other@sha256:${'1'.repeat(64)}`
+            const check = `check@sha256:${'2'.repeat(64)}`
+            const keys = 'timeoutSeconds: 5, cpus: 2, memoryMib: 512, allow: ["registry.npmjs.org:443"]'
+            const first = auditedFixture(context, `image: "${own}", ${keys}, ${ROUTED}`)
+            const second = auditedFixture(context, ROUTED)
+            const fake = stations(specPublished(1), buildPublished)
+            yield* runAll({ ...first.request, checkImage: Option.some(check) }, fake.stations)
+            yield* runAll({ ...second.request, checkImage: Option.some(check) }, fake.stations)
+
+            expect(fake.scriptInputs).toMatchObject([
+                {
+                    image: own,
+                    timeoutMs: 5000,
+                    resources: { cpus: 2, memoryMib: 512 },
+                    allow: [{ host: 'registry.npmjs.org', port: 443 }],
+                },
+                { image: check },
+            ])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('sends a failure to the feedback build and keeps it when the script passes', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, record } = auditedFixture(context, ROUTED)
+            const fake = stations(specPublished(1), buildThenFix, {
+                script: (call) => (call === 1 ? auditFailed : { _tag: 'passed' }),
+            })
+
+            expect(yield* runAll(request, fake.stations)).toMatchObject({ _tag: 'ended', end: 'done' })
+            const prompt = fake.buildInputs[1]!.workItem.body
+
+            for (const part of ['script step audit', 'exited 1', 'pnpm audit', 'lodash: high', 'found 1']) {
+                expect(prompt).toContain(part)
+            }
+
+            expect(fake.scriptInputs.map(({ commit }) => commit)).toEqual([BUILD_COMMIT, FIX_COMMIT])
+            expect(record().feedback).toContain('script step audit')
+            expect(record().steps[1]).toEqual({ step: 'audit', stage: 'script', outcome: 'failed', exitCode: 1 })
+            expect(yield* showStatus(repository, Option.some('fix-widget'), Option.some('workflow'))).toContain(
+                'step 2: audit (script) failed; exit code: 1',
+            )
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each([
+        [
+            'a timeout',
+            scriptFailed({ _tag: 'timed-out', timeoutMs: 600_000, stdout: 'waiting', stderr: '' }),
+            ['timed out after 600000 ms', 'waiting'],
+        ],
+        [
+            'a failed fetch',
+            scriptFailed({ _tag: 'exited', exitCode: 7, stdout: '', stderr: 'no registry' }, 'pnpm fetch'),
+            ['exited 7', 'pnpm fetch', 'no registry'],
+        ],
+    ] as const)('describes %s to the build', ([, failed, parts], context) =>
+        Effect.gen(function* () {
+            const { request } = auditedFixture(context, ROUTED)
+            const fake = stations(specPublished(1), buildThenFix, {
+                script: (call) => (call === 1 ? failed : { _tag: 'passed' }),
+            })
+            yield* runAll(request, fake.stations)
+
+            for (const part of parts) {
+                expect(fake.buildInputs[1]!.workItem.body).toContain(part)
+            }
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops at an unrouted failure and shows its output', (context) =>
+        Effect.gen(function* () {
+            const { request, repository } = auditedFixture(context, 'on: { passed: verify }')
+            const failed = scriptFailed({ _tag: 'timed-out', timeoutMs: 1000, stdout: 'waiting', stderr: '' })
+            const fake = stations(specPublished(1), buildPublished, { script: failed })
+            const result = yield* runAll(request, fake.stations)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'stop', last: Option.some({ step: 'audit' }) })
+            expect(workflowExitCode(result)).toBe(4)
+            expect(yield* showStatus(repository, Option.some('fix-widget'), Option.some('workflow'))).toContain(
+                'step 2: audit (script) failed; timed out',
+            )
+            const outcome = failed as ScriptOutcome
+            expect(describeStepRun({ step: 'audit', stage: 'script', outcome })).toBe(
+                'step audit (script): failed: timed out after 1000 ms: pnpm audit',
+            )
+            expect(failedOutputLines(outcome)).toEqual(['  waiting'])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each([
+        ['maxRuns', `maxRuns: 2, ${ROUTED}`, 10, 'step audit already ran 2 time(s)', 2],
+        ['maxSteps, which counts scripts', ROUTED, 2, 'next step: repair', 1],
+        ['maxSteps before a script', ROUTED, 3, 'next step: audit', 1],
+    ] as const)('ends budget-exhausted by %s', ([, audit, maxSteps, note, runs], context) =>
+        Effect.gen(function* () {
+            const { request } = auditedFixture(context, audit, maxSteps)
+            const fake = stations(specPublished(1), buildThenFix, { script: auditFailed })
+            const result = yield* runAll(request, fake.stations)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'budget-exhausted', note })
+            expect(workflowExitCode(result)).toBe(4)
+            expect(fake.scriptInputs).toHaveLength(runs)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('stops when nothing was built', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context, 'early')
+            customWorkflow(
+                fixture,
+                '  early:\n    start: spec\n    steps:\n      spec: { stage: spec, on: { published: audit } }\n      audit: { script: pnpm audit }\n',
+            )
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(fixture.request, fake.stations)).toMatchObject({
+                _tag: 'ended',
+                end: 'stop',
+                note: 'step audit has no published build to run on',
+            })
+            expect(fake.scriptInputs).toEqual([])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('runs the step again after a station failure', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = auditedFixture(context, ROUTED)
+            const failure = new StageFailure({ phase: 'check', operation: 'create-vm' })
+            const fake = stations(specPublished(1), buildPublished, {
+                script: (call) => (call === 1 ? failure : { _tag: 'passed' }),
+            })
+            const failed = yield* runAll(request, fake.stations)
+
+            expect(failed).toMatchObject({ _tag: 'failed', step: 'audit' })
+            expect(workflowExitCode(failed)).toBe(1)
+            expect(yield* runAll(request, fake.stations)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.buildInputs).toHaveLength(1)
+            expect(record().steps.map(({ step }: StepRecord) => step)).toEqual(['build', 'audit', 'verify'])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('counts script runs in the evidence packet', (context) =>
+        Effect.gen(function* () {
+            const { request, repository } = auditedFixture(context, 'on: { passed: done, failed: repair }')
+            const fake = stations(specPublished(1), buildThenFix, {
+                script: (call) => (call === 1 ? auditFailed : { _tag: 'passed' }),
+            })
+            yield* runAll(request, fake.stations)
+            const packet = yield* showEvidence(repository, 'fix-widget')
+
+            expect(packet).toContain('script runs: 2 (1 failed)')
+            expect(packet).toContain('2. audit (script) failed; exit code: 1')
         }).pipe(Effect.provide(sandbox)),
     )
 })

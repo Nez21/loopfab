@@ -20,8 +20,8 @@ import { DEFAULTS } from './settings.ts'
 import { repositoryOf } from './status.ts'
 import { diagramLines } from './workflow-diagram.ts'
 import type { DiagramTheme } from './workflow-diagram.ts'
-import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, reachableFrom } from './workflow.ts'
-import type { Workflow, WorkflowStep } from './workflow.ts'
+import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isScript, isTool, reachableFrom } from './workflow.ts'
+import type { ScriptStep, Workflow, WorkflowStep } from './workflow.ts'
 
 type Warn = (line: string) => Effect.Effect<void>
 
@@ -149,6 +149,10 @@ const describeStep = (step: WorkflowStep) => {
         return `tool ${step.tool}`
     }
 
+    if (isScript(step)) {
+        return ['script', ...(step.maxRuns === undefined ? [] : [`max runs ${step.maxRuns}`])].join(', ')
+    }
+
     return [
         `stage ${step.stage}`,
         ...(step.feedback === true ? ['feedback'] : []),
@@ -166,6 +170,14 @@ const stepsInOrder = (workflow: Workflow) => {
         .map((name) => ({ name, step: workflow.steps[name]!, isReached: names.has(name) }))
 }
 
+const scriptLines = (step: ScriptStep) => [
+    ...step.script
+        .trim()
+        .split('\n')
+        .map((line) => `  $ ${line}`),
+    `  network: ${step.allow === undefined || step.allow.length === 0 ? 'none' : step.allow.join(', ')}`,
+]
+
 const textLines = (name: string, workflow: Workflow) => [
     `workflow: ${name}`,
     `start: ${workflow.start}`,
@@ -176,6 +188,7 @@ const textLines = (name: string, workflow: Workflow) => [
         ...(isGate(step) && step.when !== undefined
             ? [`  waits only for: ${step.when.paths.map((path) => JSON.stringify(path)).join(', ')}`]
             : []),
+        ...(isScript(step) ? scriptLines(step) : []),
         ...Object.entries(step.on ?? {}).map(([outcome, target]) => `  ${outcome} -> ${target}`),
     ]),
     '',

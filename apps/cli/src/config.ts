@@ -2,6 +2,7 @@ import { EFFORT_MODES, SEVERITIES } from '@loopfab/review'
 import { Effect, Option, Schema, SchemaIssue } from 'effect'
 import { parseDocument } from 'yaml'
 
+import { Count, HostPort, Seconds, Text, VmSize } from './config-fields.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { agentSkillPaths, pathGroupProblems, resolvePaths } from './paths.ts'
@@ -18,19 +19,6 @@ import type { Workflow } from './workflow.ts'
 
 export const CONFIG_PATH = '.loopfab/config.yaml'
 export const MAX_CONFIG_BYTES = 64 * 1024
-
-export const Seconds = Schema.Int.check(Schema.isGreaterThan(0))
-export const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
-const Text = Schema.String.check(Schema.isMinLength(1))
-const Positive = Schema.Int.check(Schema.isGreaterThan(0))
-const VmSize = {
-    cpus: Schema.optionalKey(Positive),
-    memoryMib: Schema.optionalKey(Positive),
-}
-
-const HostPort = Schema.String.check(
-    Schema.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*:([1-9]\d{0,4})$/),
-)
 
 const AgentConfig = Schema.Struct({
     model: Schema.optionalKey(Text),

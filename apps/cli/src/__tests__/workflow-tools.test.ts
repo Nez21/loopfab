@@ -253,3 +253,22 @@ describe('loopfab workflow show', () => {
         expect(result.stderr).toContain('"auto" | "light" | "dark"')
     })
 })
+
+describe('script steps in loopfab workflow show', () => {
+    it.effect('prints the command, limit and hosts', (context) =>
+        Effect.gen(function* () {
+            const text = workflow(
+                '      a: { stage: build, on: { published: s } }\n' +
+                    '      s: { script: "set -e\\npnpm audit", maxRuns: 2, allow: ["registry.npmjs.org:443"], on: { passed: t } }\n' +
+                    '      t: { script: ls, on: { passed: done } }\n',
+            )
+            const { repository, warn } = toolsFixture(context, text)
+            const shown = (yield* showWorkflow(repository, warn, 'w')).join('\n')
+
+            expect(shown).toContain(
+                's: script, max runs 2\n  $ set -e\n  $ pnpm audit\n  network: registry.npmjs.org:443\n  passed -> t',
+            )
+            expect(shown).toContain('t: script\n  $ ls\n  network: none')
+        }),
+    )
+})

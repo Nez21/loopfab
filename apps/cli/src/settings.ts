@@ -10,6 +10,7 @@ import type { AgentStage, StageInstructions } from './instructions.ts'
 import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
 import type { SkillFile, StageSkills } from './skills.ts'
 import { noteModel } from './telemetry.ts'
+import type { ScriptStep } from './workflow.ts'
 
 export const DEFAULTS = {
     agentTimeoutSeconds: 1800,
@@ -21,6 +22,7 @@ export const DEFAULTS = {
     fixSeverity: 'medium' as const,
     reviewEffort: 'auto',
     acceptanceTimeoutSeconds: 600,
+    scriptTimeoutSeconds: 600,
     verifyMaxRepairs: 1,
     acceptancePaths: [
         '**/__tests__/**',
@@ -196,6 +198,15 @@ export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, s
         paths: pathRulesOf(config),
         dependencies: dependencyInputOf(config),
     } satisfies BuildSettings
+})
+
+export const scriptSettings = (step: ScriptStep, build: BuildSettings) => ({
+    command: step.script,
+    image: step.image ?? build.agent.checkImage,
+    timeoutMs: (step.timeoutSeconds ?? DEFAULTS.scriptTimeoutSeconds) * 1000,
+    resources: resourcesOf(step),
+    allow: allowOf(step.allow ?? []),
+    dependencies: build.dependencies,
 })
 
 export const effortOf = (effort: Option.Option<EffortMode>, config: RepositoryConfig): EffortSettings => ({
