@@ -173,8 +173,10 @@ const latestBuildCommit = (steps: readonly StepRecord[]) =>
             ?.commit,
     )
 
+// A review fix can sit between the disputing build and verify, so look back to the previous verify, which already ruled on anything older.
 const latestDisputes = (steps: readonly StepRecord[]) => {
-    const disputes = steps.findLast((step) => step.stage === 'build')?.disputes
+    const since = steps.slice(steps.findLastIndex((step) => step.stage === 'verify' && step.outcome !== undefined) + 1)
+    const disputes = since.findLast((step) => step.stage === 'build' && step.disputes !== undefined)?.disputes
 
     return disputes === undefined ? {} : { disputes }
 }

@@ -190,13 +190,15 @@ describe('workflow config', () => {
     )
 
     it('reviews and archives in the built-in workflows', () => {
-        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'verify' })
+        expect(BUILT_IN_WORKFLOWS['feature']!.maxSteps).toBe(12)
+        expect(BUILT_IN_WORKFLOWS['fix']!.maxSteps).toBeUndefined()
+        expect(BUILT_IN_WORKFLOWS['feature']!.steps['build']!.on).toMatchObject({ published: 'review' })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['verify']).toEqual({
             stage: 'verify',
             on: {
-                passed: 'review',
-                skipped: 'review',
-                inconclusive: 'review',
+                passed: 'archive',
+                skipped: 'archive',
+                inconclusive: 'archive',
                 failed: 'repair',
                 'plan-disputed': 'clarify',
             },
@@ -211,16 +213,16 @@ describe('workflow config', () => {
             stage: 'build',
             feedback: true,
             maxRuns: 2,
-            on: { published: 'verify' },
+            on: { published: 'review' },
         })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['review']).toEqual({
             stage: 'review',
-            on: { clean: 'archive', incomplete: 'archive', findings: 'fix' },
+            on: { clean: 'verify', incomplete: 'verify', findings: 'fix' },
         })
         expect(BUILT_IN_WORKFLOWS['feature']!.steps['fix']).toEqual({
             stage: 'build',
             feedback: true,
-            on: { published: 'verify' },
+            on: { published: 'review' },
         })
         expect(BUILT_IN_WORKFLOWS['fix']!.steps['build']!.on).toEqual({ published: 'review' })
         expect(BUILT_IN_WORKFLOWS['fix']!.steps['repair']).toEqual({

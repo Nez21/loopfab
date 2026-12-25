@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Breaking:** the built-in `feature` workflow reviews before it verifies: spec → build → review → verify → archive. Review findings go to `fix` and are reviewed again; failed scenarios go to `repair` (at most 2 runs), which is reviewed and then verified again. Its `maxSteps` is now 12; other workflows still default to 10. A verify step gets the disputes of the latest build since the previous verify, so a dispute from `repair` survives a review fix. To keep the old order, define `feature` under `workflows:` in `.loopfab/config.yaml` with verify after build.
 - **Breaking:** a review ends `findings` only when a finding is at or above `review.fixSeverity` (`critical`, `high`, `medium` or `low`; default `medium`). Lower findings are still printed, the review is `clean, N finding(s) below <severity>` and exits 0, and a workflow routes it as clean. Set `low` for the old behaviour.
 - The OpenSpec prompts no longer ask for tasks that change acceptance tests, and the conformance prompt names the acceptance paths and doesn't report tasks about changing them: verify owns those files.
 - Verify also retires earlier acceptance tests of scenarios a change modifies, since they assert the old behaviour; the new tests for those scenarios replace them.

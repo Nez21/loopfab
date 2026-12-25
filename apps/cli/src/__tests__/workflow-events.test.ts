@@ -122,7 +122,7 @@ it.effect('reports workflow pauses, resumes, and archive boundaries', (context) 
         })
         const milestones = events.filter(({ event }) => event.type === 'stage.started' || event.type === 'stage.ended')
         expect(milestones.map(({ source, event }) => [source.stage, event.type])).toEqual(
-            ['spec', 'spec', 'build', 'verify', 'review', 'archive'].flatMap((stage) => [
+            ['spec', 'spec', 'build', 'review', 'verify', 'archive'].flatMap((stage) => [
                 [stage, 'stage.started'],
                 [stage, 'stage.ended'],
             ]),

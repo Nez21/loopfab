@@ -129,22 +129,23 @@ export const Workflows = Schema.Record(Schema.String, Workflow)
 export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
     feature: {
         start: 'spec',
+        maxSteps: 12,
         steps: {
             spec: { stage: 'spec', on: { published: 'build' } },
-            build: { stage: 'build', on: { published: 'verify', 'check-failed': 'revise' } },
+            build: { stage: 'build', on: { published: 'review', 'check-failed': 'revise' } },
+            review: { stage: 'review', on: { clean: 'verify', incomplete: 'verify', findings: 'fix' } },
+            fix: { stage: 'build', feedback: true, on: { published: 'review' } },
             verify: {
                 stage: 'verify',
                 on: {
-                    passed: 'review',
-                    skipped: 'review',
-                    inconclusive: 'review',
+                    passed: 'archive',
+                    skipped: 'archive',
+                    inconclusive: 'archive',
                     failed: 'repair',
                     'plan-disputed': 'clarify',
                 },
             },
-            repair: { stage: 'build', feedback: true, maxRuns: 2, on: { published: 'verify' } },
-            review: { stage: 'review', on: { clean: 'archive', incomplete: 'archive', findings: 'fix' } },
-            fix: { stage: 'build', feedback: true, on: { published: 'verify' } },
+            repair: { stage: 'build', feedback: true, maxRuns: 2, on: { published: 'review' } },
             revise: { stage: 'spec', feedback: true, on: { published: 'build' } },
             clarify: { stage: 'spec', feedback: true, maxRuns: 1, on: { published: 'build' } },
             archive: { tool: 'archive', on: { archived: DONE } },

@@ -317,8 +317,8 @@ describe('runWorkflow', () => {
                         outcome: 'published',
                         commit: BUILD_COMMIT,
                     },
-                    { step: 'verify', stage: 'verify', namespace: 'feature-verify', outcome: 'passed' },
                     { step: 'review', stage: 'review', namespace: 'feature-review-1', outcome: 'clean' },
+                    { step: 'verify', stage: 'verify', namespace: 'feature-verify', outcome: 'passed' },
                     { step: 'archive', stage: 'archive', outcome: 'archived', commit: ARCHIVE_COMMIT },
                 ],
             })
@@ -379,7 +379,7 @@ describe('runWorkflow', () => {
             const result = yield* runAll(request, fake.stations, none)
 
             expect(result).toMatchObject({ _tag: 'ended', end: 'budget-exhausted', note: 'next step: revise' })
-            expect(fake.specInputs.length + fake.buildInputs.length).toBe(10)
+            expect(fake.specInputs.length + fake.buildInputs.length).toBe(12)
             expect(record().end).toBe('budget-exhausted')
         }).pipe(Effect.provide(sandbox)),
     )
@@ -462,8 +462,8 @@ describe('runWorkflow', () => {
             expect(record().steps.map((step: { namespace: string }) => step.namespace)).toEqual([
                 'feature-spec-1',
                 'feature-build-1',
-                'feature-verify',
                 'feature-review-1',
+                'feature-verify',
                 undefined,
             ])
         }).pipe(Effect.provide(sandbox)),
@@ -915,6 +915,16 @@ const CONFORMANCE = {
         },
     ],
 }
+const VERIFY_FIRST =
+    'version: 1\nworkflows:\n  feature:\n    start: spec\n    steps:\n' +
+    '      spec: { stage: spec, on: { published: build } }\n' +
+    '      build: { stage: build, on: { published: verify } }\n' +
+    '      verify: { stage: verify, on: { passed: review, failed: repair } }\n' +
+    '      repair: { stage: build, feedback: true, maxRuns: 2, on: { published: verify } }\n' +
+    '      review: { stage: review, on: { clean: archive, findings: fix } }\n' +
+    '      fix: { stage: build, feedback: true, on: { published: verify } }\n' +
+    '      archive: { tool: archive, on: { archived: done } }\n'
+
 const buildThenFix = (call: number) => (call === 1 ? buildPublished : { ...buildPublished, commit: FIX_COMMIT })
 
 const customWorkflow = (fixture: ReturnType<typeof workflowFixture>, yaml: string) => {
@@ -1106,21 +1116,21 @@ describe('review steps', () => {
                 [SPEC_COMMIT(1), FIX_COMMIT],
             ])
             expect(fake.archiveInputs[0]).toMatchObject({ base: FIX_COMMIT })
+            expect(fake.verifyInputs.map((input) => input.head)).toEqual([FIX_COMMIT])
             expect(record().steps.map((step: { step: string }) => step.step)).toEqual([
                 'spec',
                 'build',
-                'verify',
                 'review',
                 'fix',
-                'verify',
                 'review',
+                'verify',
                 'archive',
             ])
             expect(record().feedback).toContain(`The code review of the build at ${BUILD_COMMIT} found these problems:`)
         }).pipe(Effect.provide(sandbox)),
     )
 
-    it.effect('sends failed scenarios to a repair build and verifies again', (context) =>
+    it.effect('sends failed scenarios to a repair build and reviews it before verifying again', (context) =>
         Effect.gen(function* () {
             const { request, base, record } = workflowFixture(context)
             const fake = stations(specPublished(1), buildThenFix, {
@@ -1145,12 +1155,14 @@ describe('review steps', () => {
             ).toEqual([
                 ['spec', 'feature-spec-1'],
                 ['build', 'feature-build-1'],
+                ['review', 'feature-review-1'],
                 ['verify', 'feature-verify'],
                 ['repair', 'feature-repair-1'],
+                ['review', 'feature-review-2'],
                 ['verify', 'feature-verify'],
-                ['review', 'feature-review-1'],
                 ['archive', undefined],
             ])
+            expect(fake.reviewInputs.map((input) => input.head)).toEqual([BUILD_COMMIT, FIX_COMMIT])
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -1170,7 +1182,7 @@ describe('review steps', () => {
             expect(fake.buildInputs[1]?.workItem.body).toContain(
                 'A check of the code against the spec change found:\n\n- [high completeness] Show the name: The name is never shown.',
             )
-            expect(record().steps[2]).toMatchObject({ step: 'verify', failing: 1 })
+            expect(record().steps[3]).toMatchObject({ step: 'verify', failing: 1 })
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -1192,6 +1204,72 @@ describe('review steps', () => {
             expect(fake.verifyInputs[0]?.disputes).toBeUndefined()
             expect(fake.verifyInputs[1]?.disputes).toBe(disputes)
             expect(fake.buildInputs[1]?.workItem.body ?? '').toContain('.loopfab-build/disputes.md')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('keeps the disputes of a repair through a review fix', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const disputes = '- [sc:0badf00d] "it greets by name" the test reads stderr\n'
+            const fake = stations(
+                specPublished(1),
+                (call) => (call === 2 ? { ...buildPublished, commit: FIX_COMMIT, disputes } : buildThenFix(call)),
+                {
+                    verify: (call) => (call === 1 ? verifyFailed : verifyPassed),
+                    review: (call) => (call === 2 ? reviewFindings : reviewClean),
+                },
+            )
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.buildInputs).toHaveLength(3)
+            expect(fake.verifyInputs[1]?.disputes).toBe(disputes)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('keeps the disputes of a repair when a paused verify step continues', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const disputes = '- [sc:0badf00d] "it greets by name" the test reads stderr\n'
+            const fake = stations(
+                specPublished(1),
+                (call) => (call === 1 ? buildPublished : { ...buildPublished, commit: FIX_COMMIT, disputes }),
+                {
+                    verify: (call) => {
+                        if (call === 1) {
+                            return verifyFailed
+                        }
+
+                        return call === 2 ? { _tag: 'quota' } : verifyPassed
+                    },
+                },
+            )
+
+            yield* runAll(request, fake.stations, none)
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.verifyInputs[2]?.disputes).toBe(disputes)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('does not pass disputes that an earlier verify step ruled on', (context) =>
+        Effect.gen(function* () {
+            const { request } = workflowFixture(context)
+            const disputes = '- [sc:0badf00d] "it greets by name" the test reads stderr\n'
+            const fake = stations(
+                specPublished(1),
+                (call) => (call === 2 ? { ...buildPublished, commit: FIX_COMMIT, disputes } : buildThenFix(call)),
+                {
+                    verify: (call) => (call === 3 ? verifyPassed : verifyFailing(3 - call)),
+                },
+            )
+
+            const result = yield* runAll(request, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(fake.verifyInputs.map((input) => input.disputes)).toEqual([undefined, disputes, undefined])
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -1224,11 +1302,12 @@ describe('review steps', () => {
             expect(record().steps.map((step: StepRecord) => step.step)).toEqual([
                 'spec',
                 'build',
+                'review',
                 'verify',
                 'clarify',
                 'build',
-                'verify',
                 'review',
+                'verify',
                 'archive',
             ])
         }).pipe(Effect.provide(sandbox)),
@@ -1249,8 +1328,10 @@ describe('review steps', () => {
             expect(record().steps.map((step: StepRecord) => [step.step, step.failing])).toEqual([
                 ['spec', undefined],
                 ['build', undefined],
+                ['review', undefined],
                 ['verify', 1],
                 ['repair', undefined],
+                ['review', undefined],
                 ['verify', 1],
             ])
             expect(record().end).toBe('stalled')
@@ -1279,7 +1360,10 @@ describe('review steps', () => {
 
     it.effect('starts a new verify loop after a passed verify step', (context) =>
         Effect.gen(function* () {
-            const { request, record } = workflowFixture(context)
+            const { request, record, repository, git } = workflowFixture(context)
+            write(repository, '.loopfab/config.yaml', VERIFY_FIRST)
+            git('add', '.loopfab')
+            git('commit', '-m', 'config')
             const fake = stations(specPublished(1), buildThenFix, {
                 verify: (call) => (call === 1 ? verifyPassed : verifyFailed),
                 review: (call) => (call === 1 ? reviewFindings : reviewClean),
@@ -1521,7 +1605,7 @@ describe('review steps', () => {
             })
             expect(fake.buildInputs).toHaveLength(3)
             expect(fake.verifyInputs).toHaveLength(3)
-            expect(fake.reviewInputs).toHaveLength(0)
+            expect(fake.reviewInputs).toHaveLength(3)
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -1537,7 +1621,8 @@ describe('review steps', () => {
                 end: 'stop',
                 last: Option.some({ step: 'verify' }),
             })
-            expect(fake.reviewInputs).toHaveLength(0)
+            expect(fake.reviewInputs).toHaveLength(1)
+            expect(fake.archiveInputs).toHaveLength(0)
         }).pipe(Effect.provide(sandbox)),
     )
 

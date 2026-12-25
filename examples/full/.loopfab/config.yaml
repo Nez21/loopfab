@@ -279,13 +279,14 @@ commits:
 # Two workflows are built in. Writing a workflow with the same name here
 # replaces the built-in one.
 #
-#   feature: spec -> build -> verify -> review -> archive. A build whose check
-#            fails goes back to a `revise` spec step with the failure as
-#            feedback, then builds again. Failed acceptance scenarios go to a
-#            `repair` build step (at most 2 runs), then verify runs again.
-#            Review findings go to a `fix` build step, which is verified and
-#            reviewed again. An inconclusive or skipped verify still reviews,
-#            a blocked verify stops, and an incomplete review still archives.
+#   feature: spec -> build -> review -> verify -> archive, with up to 12
+#            steps. A build whose check fails goes back to a `revise` spec
+#            step with the failure as feedback, then builds again. Review
+#            findings go to a `fix` build step, which is reviewed again.
+#            Failed acceptance scenarios go to a `repair` build step (at most
+#            2 runs), which is reviewed, then verified again. An incomplete
+#            review still verifies, an inconclusive or skipped verify still
+#            archives, and a blocked verify stops.
 #            Needs an acceptance command (`verify.acceptance.command` or
 #            `--acceptance`).
 #   fix:     build -> review -> archive (archive is skipped when there is no
