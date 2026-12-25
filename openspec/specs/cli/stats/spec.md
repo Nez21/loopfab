@@ -8,7 +8,7 @@ Record what each loopfab command spent on a work item, in turns, tokens and time
 
 ### Requirement: Record one telemetry entry per invocation
 
-When `loopfab run`, `spec`, `build`, `review` or `verify` starts at least one stage for a work item, the CLI SHALL append one telemetry entry for that invocation to the work item's log after the command reaches a result, including failures, quota pauses and interrupts. The entry SHALL hold the command, the workflow when there is one, the base commit, the config digest, the model, the start time, `durationMs`, the exit code and the outcome.
+When `loopfab run`, `spec`, `build`, `review` or `verify` starts at least one stage for a work item, the CLI SHALL append one telemetry entry for that invocation to the work item's log after the command reaches a result, including failures, quota pauses and interrupts. The entry SHALL hold the command, the workflow when there is one, the base commit, the config digest, the start time, `durationMs`, the exit code and the outcome.
 
 #### Scenario: Finished workflow run
 
@@ -28,7 +28,7 @@ When `loopfab run`, `spec`, `build`, `review` or `verify` starts at least one st
 
 ### Requirement: Record turns and checks in the entry
 
-Each entry SHALL list every agent turn of the invocation with its stage, workflow step and turn label when known, start time, `durationMs`, outcome, and token usage when the turn reported one, and every check with its stage, step, name, `durationMs` and outcome. The config digest SHALL be the Git blob ID of `.loopfab/config.yaml` at the base commit, or null when the base has no config.
+Each entry SHALL list every agent turn of the invocation with its stage, workflow step and turn label when known, model, start time, `durationMs`, outcome, and token usage when the turn reported one, and every check with its stage, step, name, `durationMs` and outcome. The config digest SHALL be the Git blob ID of `.loopfab/config.yaml` at the base commit, or null when the base has no config.
 
 #### Scenario: Repaired build
 
@@ -39,6 +39,11 @@ Each entry SHALL list every agent turn of the invocation with its stage, workflo
 
 - **WHEN** a review runs two reviewer turns at the same time
 - **THEN** the entry lists both turns, each with its own turn label and usage
+
+#### Scenario: Stages with different models
+
+- **WHEN** a workflow builds with `model-a` and reviews with `model-b`
+- **THEN** each build turn in the entry has model `model-a` and each review turn has `model-b`
 
 ### Requirement: Keep run content out of telemetry
 
@@ -71,7 +76,7 @@ A telemetry append that fails SHALL print one warning on stderr naming the work 
 
 ### Requirement: Show the telemetry of a work item
 
-`loopfab stats <id>` SHALL show each invocation of the work item with its time, command, workflow, model, exit code and duration, then one line per stage and step with its turns, token totals, turn time, checks and check time, then the totals and every model and config digest seen. An ID without a log SHALL print `no telemetry recorded for <id>` and exit 1.
+`loopfab stats <id>` SHALL show each invocation of the work item with its time, command, workflow, exit code and duration, then one line per stage and step with its models, turns, token totals, turn time, checks and check time, then the totals and every model and config digest seen. An ID without a log SHALL print `no telemetry recorded for <id>` and exit 1.
 
 #### Scenario: Run with a repair
 
@@ -89,6 +94,12 @@ A telemetry append that fails SHALL print one warning on stderr naming the work 
 - **GIVEN** a work item whose turns reported no usage
 - **WHEN** the user runs `loopfab stats <id>`
 - **THEN** its token totals show as unknown, not as zero
+
+#### Scenario: Compare models
+
+- **GIVEN** a work item whose review step ran once with `model-a` and once with `model-b`
+- **WHEN** the user runs `loopfab stats <id>`
+- **THEN** the review line names both models
 
 ### Requirement: Print telemetry entries as JSON Lines
 
