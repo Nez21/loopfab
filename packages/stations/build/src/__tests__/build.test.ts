@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -252,6 +252,55 @@ describe('candidate intake', () => {
 
             expect(outcome).toMatchObject({ _tag: 'gate-changed', path: '.loopfab/config.yaml' })
         }),
+    )
+
+    const skillFolders = ['.agents', '.agents/skills/', '.codex', '.codex/skills/']
+
+    it.effect.each([
+        ['add', '.agents/skills/approve/SKILL.md'],
+        ['add', '.agents/skills/.x/SKILL.md'],
+        ['modify', '.codex/skills/approve/SKILL.md'],
+        ['delete', '.agents/skills/approve/SKILL.md'],
+        ['link', '.agents'],
+        ['link', '.codex/skills'],
+    ])('rejects a protected folder %s of %s before checking', ([change, path], context) =>
+        Effect.gen(function* () {
+            const isInBase = change === 'modify' || change === 'delete'
+            const repository = fixture(context, isInBase ? { [path]: 'old\n' } : {})
+
+            if (change === 'delete') {
+                repository.git('rm', path)
+                repository.git('commit', '-m', 'remove skill')
+            } else if (change === 'link') {
+                mkdirSync(dirname(join(repository.repository, path)), { recursive: true })
+                symlinkSync('tools', join(repository.repository, path))
+                repository.git('add', '-f', '--', path)
+                repository.git('commit', '-m', 'link skills')
+            } else {
+                writeCommit(repository, path, 'new\n')
+            }
+
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(protecting(repository.input, skillFolders)).pipe(Effect.provide(vm.layer))
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path })
+            expect(vm.events.filter((event) => event._tag === 'Created')).toHaveLength(1)
+        }),
+    )
+
+    it.effect.each(['.codex/notes.md', '.agents/skills-notes.md', 'packages/app/.agents/skills/testing/SKILL.md'])(
+        'publishes a candidate that adds %s outside the protected folders',
+        (path, context) =>
+            Effect.gen(function* () {
+                const repository = fixture(context)
+                writeCommit(repository, path, 'notes\n')
+                const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+                const outcome = yield* runBuild(protecting(repository.input, skillFolders)).pipe(
+                    Effect.provide(vm.layer),
+                )
+
+                expect(outcome._tag).toBe('published')
+            }),
     )
 
     it.effect.each([

@@ -15,8 +15,19 @@ export const MAX_DISPUTES_BYTES = 16 * 1024
 
 const utf8 = (path: string) => Buffer.from(path, 'latin1').toString('utf8')
 
-const matcher = (globs: readonly string[]) => (path: string) =>
-    globs.some((glob) => posix.matchesGlob(utf8(path), glob))
+const withParents = (path: string) => {
+    const segments = path.split('/')
+
+    return segments.map((_, index) => segments.slice(0, index + 1).join('/'))
+}
+
+// `**` skips names that start with a dot, so only `folder/` covers everything in a folder.
+const matchesRule = (path: string, glob: string) =>
+    glob.endsWith('/')
+        ? withParents(path).some((parent) => posix.matchesGlob(parent, glob.slice(0, -1)))
+        : posix.matchesGlob(path, glob)
+
+const matcher = (globs: readonly string[]) => (path: string) => globs.some((glob) => matchesRule(utf8(path), glob))
 const isTest = (path: string) => TEST_DIRECTORY.test(path) || TEST_FILE.test(posix.basename(path))
 
 const latin1 = (text: string) => Buffer.from(text, 'utf8').toString('latin1')

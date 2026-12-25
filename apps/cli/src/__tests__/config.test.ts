@@ -27,6 +27,8 @@ import type { SpecStation } from '../spec.ts'
 
 import { IMAGE, buildFake, repositoryFixture, write } from './fixture.ts'
 
+const AGENT_SKILLS = ['.agents', '.agents/skills/', '.codex', '.codex/skills/']
+
 const FULL = `version: 1
 agent:
   model: model-config
@@ -130,12 +132,33 @@ dependencies:
         }),
     )
 
-    it.effect('decodes build.protected and defaults it to empty', () =>
+    it.effect('replaces group references in build.protected', () =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig(
+                'version: 1\npaths:\n  ci: [.github/, nx.json]\nbuild:\n  protected: ["@ci", "@types/**", "@agent-skills"]\n',
+            )
+
+            expect(protectedOf(config)).toEqual(['.github/', 'nx.json', '@types/**', ...AGENT_SKILLS])
+        }),
+    )
+
+    it.effect.each([
+        ['[]', []],
+        ['[.agents/skills/, tools/skills/]', ['.agents/skills/', 'tools/skills/']],
+    ] as const)('replaces the built-in skill group with %s', ([group, expected]) =>
+        Effect.gen(function* () {
+            const config = yield* decodeConfig(`version: 1\npaths:\n  agent-skills: ${group}\n`)
+
+            expect(protectedOf(config)).toEqual(expected)
+        }),
+    )
+
+    it.effect('decodes build.protected and always adds the skill folders', () =>
         Effect.gen(function* () {
             const config = yield* decodeConfig('version: 1\nbuild:\n  protected: [nx.json, "**/tsconfig*.json"]\n')
 
-            expect(protectedOf(config)).toEqual(['nx.json', '**/tsconfig*.json'])
-            expect(protectedOf(EMPTY_CONFIG)).toEqual([])
+            expect(protectedOf(config)).toEqual(['nx.json', '**/tsconfig*.json', ...AGENT_SKILLS])
+            expect(protectedOf(EMPTY_CONFIG)).toEqual(AGENT_SKILLS)
             expect(dependencyChangesOf(EMPTY_CONFIG)).toBe('approve')
         }),
     )
@@ -156,6 +179,13 @@ dependencies:
             'dependencies.fetch.cpus',
         ],
         ['version: 1\nbuild:\n  protected: nx.json\n', 'build.protected'],
+        [
+            'version: 1\npaths:\n  ci: [nx.json]\nbuild:\n  protected: ["@cd"]\n',
+            'build.protected: no path group named @cd (groups: agent-skills, ci)',
+        ],
+        ['version: 1\npaths:\n  ci: [nx.json]\n  all: ["@ci"]\n', 'paths.all: a group cannot refer'],
+        ['version: 1\npaths:\n  CI: [nx.json]\n', 'paths.CI: a group name'],
+        ['version: 1\npaths:\n  ci: nx.json\n', 'paths.ci'],
         ['version: 1\ncommits:\n  build: "feat(app): add it"\n', 'commits.build'],
         ['version: 1\ncommits:\n  merge: "{id}"\n', 'commits.merge'],
         ['version: 1\nbuild:\n  check:\n    timeoutSecs: 3\n', 'build.check.timeoutSecs'],
@@ -253,15 +283,21 @@ describe('commitMessage', () => {
 
 describe('pathRulesOf', () => {
     it('protects the key globs under deny', () => {
-        expect(pathRulesOf(withChanges('deny'))).toEqual({ protected: ['nx.json', 'Cargo.lock'], dependencyKey: [] })
+        expect(pathRulesOf(withChanges('deny'))).toEqual({
+            protected: ['nx.json', ...AGENT_SKILLS, 'Cargo.lock'],
+            dependencyKey: [],
+        })
     })
 
     it.each(['approve', 'allow'])('reports the key globs under %s', (changes) => {
-        expect(pathRulesOf(withChanges(changes))).toEqual({ protected: ['nx.json'], dependencyKey: ['Cargo.lock'] })
+        expect(pathRulesOf(withChanges(changes))).toEqual({
+            protected: ['nx.json', ...AGENT_SKILLS],
+            dependencyKey: ['Cargo.lock'],
+        })
     })
 
-    it('protects nothing by default', () => {
-        expect(pathRulesOf(EMPTY_CONFIG)).toEqual({ protected: [], dependencyKey: [] })
+    it('protects only the skill folders by default', () => {
+        expect(pathRulesOf(EMPTY_CONFIG)).toEqual({ protected: AGENT_SKILLS, dependencyKey: [] })
     })
 })
 

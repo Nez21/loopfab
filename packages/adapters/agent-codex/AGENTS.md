@@ -7,6 +7,7 @@ Implements the `Agent` contract with the Codex CLI in a caller-owned microVM. De
 - The binding records the `thread.started` id and resumes it with `codex exec resume` on later turns. Sessions live in the VM's `CODEX_HOME`; `save` copies out the thread's single `sessions/YYYY/MM/DD/rollout-*-<thread>.jsonl` file (64 MiB cap) and `restore` writes it back through stdin in a fresh VM. The rollout layout is Codex-internal, so re-run the smoke test when bumping the pinned Codex version.
 - `instructions` go to Codex as a `developer_instructions` override on every `exec` and `exec resume`, never as prompt text. The value must be a valid TOML string: Codex takes an unparsable `-c` value literally.
 - `SKILLS_DIRECTORY` is where Codex looks for admin skills. The caller mounts skill folders there; it is outside the workspace and `CODEX_HOME`, so they reach neither a candidate nor a saved session. Codex silently drops a skill without frontmatter.
+- Codex 0.172.0 also lists the skills in `.agents/skills` and `.codex/skills` at the workspace root, not in subfolders, and follows links there. The CLI's built-in path group `agent-skills` (`apps/cli/src/paths.ts`) keeps builds from changing them. When bumping Codex, run `codex debug prompt-input` in a repository with skills in both folders, a subfolder and a linked folder, and update the group if the list differs.
 - Ordinary tests use recorded events and guest command doubles. Real turns belong in the opt-in microVM smoke test.
 
 ## Gateway smoke test

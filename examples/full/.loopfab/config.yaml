@@ -31,6 +31,28 @@
 # Required. The format version; only 1 exists.
 version: 1
 
+# Named groups of paths, for use as "@name" in `build.protected`. Names have
+# lowercase letters, digits and single hyphens; a group cannot name another.
+#
+# Entries are globs (Node path.matchesGlob) from the repository root. Write
+# `**/name` to match a file name in any folder, and `folder/` for a folder and
+# everything in it: `folder/**` skips names that start with a dot.
+paths:
+  ci:
+    - .github/
+    - "**/*.config.*"
+
+  # Built in, with these entries, and always protected: Codex offers the skills
+  # in these folders to every agent, so a build could steer its own reviewers.
+  # Setting the group replaces it, so repeat the entries you want to keep. If a
+  # skill folder is a link, add the folder it points to. [] turns it off. Keep
+  # a skill either here or in .loopfab/skills/; in both it is listed twice.
+  agent-skills:
+    - .agents
+    - .agents/skills/
+    - .codex
+    - .codex/skills/
+
 # Settings shared by every stage that runs an agent (spec, build, review,
 # verify). Each of those sections takes its own `agent:` with the same keys; a
 # key it sets replaces the shared one for every agent turn of that stage, and a
@@ -136,22 +158,15 @@ build:
   # Flag --max-repairs. Default 2.
   maxRepairs: 2
 
-  # Path globs (Node path.matchesGlob) a build may not add, delete or change;
-  # a candidate that does ends as `gate-changed`, and the build prompts name
-  # them. .loopfab/ is always protected. Write `**/name` to match a file name
-  # in any folder.
-  #
-  # Codex also offers agents the skills in .agents/skills/ and .codex/skills/ of
-  # the tree it works on, so a build could add a skill that its reviewers see.
-  # Protect both folders, and keep a skill either there or in .loopfab/skills/;
-  # in both places it is listed twice.
+  # Paths a build may not add, delete or change: globs and `@name` groups from
+  # `paths:` above, in quotes because YAML reserves the @. A candidate that
+  # changes one ends as `gate-changed`, and the build prompts name them.
+  # .loopfab/ and the group `agent-skills` are protected without being listed.
   # No flag. Default: none.
   protected:
+    - "@ci"
     - "**/tsconfig*.json"
-    - "**/*.config.*"
     - "**/.npmrc"
-    - "**/.agents/skills/**"
-    - "**/.codex/skills/**"
 
 # Dependencies for offline VMs. The image should hold the base branch's
 # installed dependencies; when a tree's key files differ, one fetch VM that may

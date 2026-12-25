@@ -4,6 +4,7 @@ import { parseDocument } from 'yaml'
 
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { agentSkillPaths, pathGroupProblems, resolvePaths } from './paths.ts'
 import { noteRun } from './telemetry.ts'
 import { BUILT_IN_WORKFLOWS, ConfiguredWorkflows, Workflows, resolveWorkflows, workflowProblems } from './workflow.ts'
 import type { Workflow } from './workflow.ts'
@@ -109,6 +110,7 @@ const DependenciesConfig = Schema.Struct({
 
 export const RepositoryConfig = Schema.Struct({
     version: Schema.Literal(1),
+    paths: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Text))),
     agent: Schema.optionalKey(AgentConfig),
     spec: Schema.optionalKey(SpecConfig),
     build: Schema.optionalKey(BuildConfig),
@@ -121,7 +123,7 @@ export const RepositoryConfig = Schema.Struct({
 
 export type RepositoryConfig = typeof RepositoryConfig.Type
 
-// The file may declare workflows that extend a built-in; decodeConfig resolves them into full workflows.
+// The file may declare workflows that extend a built-in and name path groups; decodeConfig resolves both.
 const ConfigFile = Schema.Struct({ ...RepositoryConfig.fields, workflows: Schema.optionalKey(ConfiguredWorkflows) })
 
 export const EMPTY_CONFIG: RepositoryConfig = { version: 1 }
@@ -169,15 +171,27 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
                 }),
         ),
     )
-    const { workflows: declared, ...rest } = file
+    const { workflows: declared, build, ...rest } = file
+    const guarded = resolvePaths('build.protected', build?.protected ?? [], file.paths)
     const resolved = resolveWorkflows(declared ?? {})
-    const problems = [...resolved.problems, ...workflowProblems(resolved.workflows)]
+    const problems = [
+        ...pathGroupProblems(file.paths ?? {}),
+        ...guarded.problems,
+        ...resolved.problems,
+        ...workflowProblems(resolved.workflows),
+    ]
 
     if (problems.length > 0) {
         return yield* refuse(problems.join('; '))
     }
 
-    const config: RepositoryConfig = declared === undefined ? rest : { ...rest, workflows: resolved.workflows }
+    const config: RepositoryConfig = {
+        ...rest,
+        ...(build !== undefined && {
+            build: { ...build, ...(build.protected !== undefined && { protected: guarded.paths }) },
+        }),
+        ...(declared !== undefined && { workflows: resolved.workflows }),
+    }
 
     return config
 })
@@ -197,7 +211,9 @@ const DEFAULT_COMMITS = {
 export const commitMessage = (config: RepositoryConfig, kind: keyof typeof DEFAULT_COMMITS, id: string): string =>
     (config.commits?.[kind] ?? DEFAULT_COMMITS[kind]).replaceAll('{id}', () => id)
 
-export const protectedOf = (config: RepositoryConfig): readonly string[] => config.build?.protected ?? []
+export const protectedOf = (config: RepositoryConfig): readonly string[] => [
+    ...new Set([...(config.build?.protected ?? []), ...agentSkillPaths(config.paths)]),
+]
 
 export const workflowsOf = (config: RepositoryConfig): Readonly<Record<string, Workflow>> => ({
     ...BUILT_IN_WORKFLOWS,

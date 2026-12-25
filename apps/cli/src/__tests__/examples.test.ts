@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 
-import { decodeConfig, workflowsOf } from '../config.ts'
+import { decodeConfig, protectedOf, workflowsOf } from '../config.ts'
 import { loadInstructions } from '../instructions.ts'
 import { DEFAULTS } from '../settings.ts'
 import { loadSkills } from '../skills.ts'
@@ -30,6 +30,16 @@ describe('configuration examples', () => {
             expect(config.review?.agent).toEqual({ memoryMib: 4096, allow: [] })
             expect(config.build?.check?.timeoutSeconds).toBe(DEFAULTS.buildCheckTimeoutSeconds)
             expect(config.build?.maxRepairs).toBe(DEFAULTS.maxRepairs)
+            expect(protectedOf(config)).toEqual([
+                '.github/',
+                '**/*.config.*',
+                '**/tsconfig*.json',
+                '**/.npmrc',
+                '.agents',
+                '.agents/skills/',
+                '.codex',
+                '.codex/skills/',
+            ])
             expect(config.spec?.check?.timeoutSeconds).toBe(DEFAULTS.specCheckTimeoutSeconds)
             expect(config.spec?.maxRepairs).toBe(DEFAULTS.maxRepairs)
             expect(config.spec?.maxQuestionRounds).toBe(DEFAULTS.maxQuestionRounds)
