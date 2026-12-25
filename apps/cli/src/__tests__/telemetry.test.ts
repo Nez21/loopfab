@@ -4,7 +4,7 @@ import type { EventSource, RunEvent } from '@loopfab/contracts'
 import { Effect, Layer, Option } from 'effect'
 
 import { runWithOutput } from '../output.ts'
-import { TelemetryStore, decodeEntry, noteRun } from '../telemetry.ts'
+import { TelemetryStore, decodeEntry, noteModel, noteRun } from '../telemetry.ts'
 
 const USAGE = { input: 1200, cachedInput: 800, output: 300, reasoningOutput: 120 }
 const BUILD = { workItem: 'fix-widget', stage: 'build', step: 'build' }
@@ -41,7 +41,10 @@ const turn = (source: EventSource) =>
 const buildCheck = (outcome: string) =>
     emit(BUILD, { type: 'check.ended', data: { name: 'build-check', outcome, durationMs: 900 } })
 
-const noted = noteRun({ repository: '/repo', base: 'a'.repeat(40), configDigest: 'b'.repeat(40), model: 'gpt-test' })
+const noted = noteRun({ repository: '/repo', base: 'a'.repeat(40), configDigest: 'b'.repeat(40) }).pipe(
+    Effect.andThen(noteModel('build', 'model-a')),
+    Effect.andThen(noteModel('review', 'model-b')),
+)
 
 const record = <E>(
     store: (repository: string) => Layer.Layer<Telemetry>,
@@ -83,7 +86,6 @@ describe('telemetry recording', () => {
                 command: 'build',
                 base: 'a'.repeat(40),
                 configDigest: 'b'.repeat(40),
-                model: 'gpt-test',
                 exitCode: 0,
                 outcome: 'published',
             })
@@ -94,6 +96,28 @@ describe('telemetry recording', () => {
             expect(entry?.checks.map(({ name, outcome }) => [name, outcome])).toEqual([
                 ['build-check', 'failed'],
                 ['build-check', 'succeeded'],
+            ])
+        }),
+    )
+
+    it.effect('records the model of the stage each turn ran in', () =>
+        Effect.gen(function* () {
+            const { logs, store } = memoryStore()
+            yield* record(
+                store,
+                Effect.gen(function* () {
+                    yield* noted
+                    yield* emit(BUILD, { type: 'stage.started', data: {} })
+                    yield* turn({ ...BUILD, turn: 't1' })
+                    yield* turn({ workItem: 'fix-widget', stage: 'review', step: 'review', turn: 't2' })
+
+                    return { workItem: 'fix-widget', outcome: 'done', exitCode: 0 }
+                }),
+            )
+
+            expect(entriesOf(logs)[0]?.turns.map(({ stage, model }) => [stage, model])).toEqual([
+                ['build', 'model-a'],
+                ['review', 'model-b'],
             ])
         }),
     )

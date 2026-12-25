@@ -599,7 +599,7 @@ describe('loopfab review', () => {
         {
             $name: 'no model',
             overrides: { model: Option.none() },
-            reason: 'set the model with --model, LOOPFAB_MODEL or agent.model in .loopfab/config.yaml',
+            reason: 'set the model with --model, LOOPFAB_MODEL, review.agent.model or agent.model in .loopfab/config.yaml',
         },
         {
             $name: 'an insecure base URL',

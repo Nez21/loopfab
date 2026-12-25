@@ -31,7 +31,7 @@ export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, 
             return yield* new Refused({ reason: `run ${prepared.workItem.id} did not request final review` })
         }
 
-        const settings = yield* specSettings(request, prepared.config)
+        const settings = yield* specSettings(request, prepared)
         const attempt = yield* attemptInput(
             request,
             settings.agent,

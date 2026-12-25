@@ -43,7 +43,7 @@ const unreadable = (failure: { readonly operation: string; readonly detail?: str
 export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequest, verify: Verify) {
     const access = yield* checkHost(request)
     const scope = yield* builtScope(request.cwd, request.id)
-    const settings = yield* verifySettings(request, scope.config)
+    const settings = yield* verifySettings(request, scope)
     const author = yield* authorOf(scope.repository)
     yield* checkSandbox
 

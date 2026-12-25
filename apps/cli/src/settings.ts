@@ -6,8 +6,9 @@ import { Effect, Option } from 'effect'
 
 import { CONFIG_PATH, dependencyChangesOf, hasAgentNetwork, protectedOf, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
+import type { AgentStage, StageInstructions } from './instructions.ts'
 import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
-import { noteRun } from './telemetry.ts'
+import { noteModel } from './telemetry.ts'
 
 export const DEFAULTS = {
     agentTimeoutSeconds: 1800,
@@ -43,6 +44,12 @@ export interface AgentSettings {
     readonly agentResources: VmResources
     readonly agentAllow: readonly AllowedHost[]
     readonly checkImage: string
+    readonly instructions?: string
+}
+
+interface SettingsSource {
+    readonly config: RepositoryConfig
+    readonly instructions: StageInstructions
 }
 
 interface PathRules {
@@ -75,14 +82,11 @@ interface SpecSettings {
     readonly maxQuestionRounds: number
 }
 
-const sources = (flag: string, variable: Option.Option<string>, key: string) => {
-    const all = [flag, ...Option.toArray(variable), `${key} in ${CONFIG_PATH}`]
+const missing = (what: string, flag: string, variable: Option.Option<string>, keys: readonly string[]) => {
+    const sources = [flag, ...Option.toArray(variable), ...keys]
 
-    return `${all.slice(0, -1).join(', ')} or ${all.at(-1)}`
+    return `set the ${what} with ${sources.slice(0, -1).join(', ')} or ${sources.at(-1)} in ${CONFIG_PATH}`
 }
-
-const missing = (what: string, flag: string, variable: Option.Option<string>, key: string) =>
-    `set the ${what} with ${sources(flag, variable, key)}`
 
 const configured = <A>(value: A | undefined): Option.Option<A> => Option.fromUndefinedOr(value)
 
@@ -119,38 +123,48 @@ const dependencyInputOf = (config: RepositoryConfig): Option.Option<DependencyIn
         },
     }))
 
+const agentAllowOf = (config: RepositoryConfig, allow: readonly string[] | undefined) =>
+    allowOf(allow ?? (hasAgentNetwork(config) ? (config.dependencies?.fetch.allow ?? []) : []))
+
 const agentSettings = Effect.fnUntraced(function* (
+    stage: AgentStage,
     request: Pick<AgentRequest, 'model' | 'agentImage' | 'agentTimeoutSeconds'> &
         Partial<Pick<AgentRequest, 'checkImage'>>,
-    config: RepositoryConfig,
+    { config, instructions }: SettingsSource,
     checkImage?: string,
 ) {
+    const agent = { ...config.agent, ...config[stage]?.agent }
+    const text = instructions[stage]
     const model = yield* required(
-        [request.model, configured(config.agent?.model)],
-        missing('model', '--model', Option.some('LOOPFAB_MODEL'), 'agent.model'),
+        [request.model, configured(agent.model)],
+        missing('model', '--model', Option.some('LOOPFAB_MODEL'), [`${stage}.agent.model`, 'agent.model']),
     )
     const agentImage = yield* required(
-        [request.agentImage, configured(config.agent?.image)],
-        missing('agent image', '--agent-image', Option.some('LOOPFAB_AGENT_IMAGE'), 'agent.image'),
+        [request.agentImage, configured(agent.image)],
+        missing('agent image', '--agent-image', Option.some('LOOPFAB_AGENT_IMAGE'), [
+            `${stage}.agent.image`,
+            'agent.image',
+        ]),
     )
-    yield* noteRun({ model })
+    yield* noteModel(stage, model)
 
     return {
         model,
         agentImage,
-        agentTimeoutMs:
-            resolve(request.agentTimeoutSeconds, config.agent?.timeoutSeconds, DEFAULTS.agentTimeoutSeconds) * 1000,
-        agentResources: resourcesOf(config.agent),
-        agentAllow: hasAgentNetwork(config) ? allowOf(config.dependencies?.fetch.allow ?? []) : [],
+        agentTimeoutMs: resolve(request.agentTimeoutSeconds, agent.timeoutSeconds, DEFAULTS.agentTimeoutSeconds) * 1000,
+        agentResources: resourcesOf(agent),
+        agentAllow: agentAllowOf(config, agent.allow),
         checkImage: resolve(request.checkImage ?? Option.none(), checkImage, agentImage),
+        ...(text !== undefined && { instructions: text }),
     } satisfies AgentSettings
 })
 
-export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, config: RepositoryConfig) {
+export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, source: SettingsSource) {
+    const { config } = source
     const spec = config.spec
 
     return {
-        agent: yield* agentSettings(request, config, spec?.check?.image),
+        agent: yield* agentSettings('spec', request, source, spec?.check?.image),
         checkTimeoutMs:
             resolve(request.checkTimeoutSeconds, spec?.check?.timeoutSeconds, DEFAULTS.specCheckTimeoutSeconds) * 1000,
         maxRepairs: resolve(request.maxRepairs, spec?.maxRepairs, DEFAULTS.maxRepairs),
@@ -158,15 +172,16 @@ export const specSettings = Effect.fnUntraced(function* (request: SpecRequest, c
     } satisfies SpecSettings
 })
 
-export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, config: RepositoryConfig) {
+export const buildSettings = Effect.fnUntraced(function* (request: RunRequest, source: SettingsSource) {
+    const { config } = source
     const check = config.build?.check
 
     return {
-        agent: yield* agentSettings(request, config, check?.image),
+        agent: yield* agentSettings('build', request, source, check?.image),
         check: {
             command: yield* required(
                 [request.check.command, configured(check?.command)],
-                missing('check command', '--check', Option.none(), 'build.check.command'),
+                missing('check command', '--check', Option.none(), ['build.check.command']),
             ),
             timeoutMs:
                 resolve(request.check.timeoutSeconds, check?.timeoutSeconds, DEFAULTS.buildCheckTimeoutSeconds) * 1000,
@@ -183,24 +198,27 @@ export const effortOf = (effort: Option.Option<EffortMode>, config: RepositoryCo
     sensitive: config.review?.sensitive ?? [],
 })
 
-export const reviewSettings = Effect.fnUntraced(function* (request: ReviewRequest, config: RepositoryConfig) {
+export const reviewSettings = Effect.fnUntraced(function* (request: ReviewRequest, source: SettingsSource) {
+    const { config } = source
+
     return {
-        agent: yield* agentSettings(request, config),
+        agent: yield* agentSettings('review', request, source),
         rounds: resolve(request.rounds, config.review?.rounds, DEFAULTS.reviewRounds),
         fixSeverity: config.review?.fixSeverity ?? DEFAULTS.fixSeverity,
         effort: effortOf(request.effort, config),
     }
 })
 
-export const verifySettings = Effect.fnUntraced(function* (request: VerifyRequest, config: RepositoryConfig) {
+export const verifySettings = Effect.fnUntraced(function* (request: VerifyRequest, source: SettingsSource) {
+    const { config } = source
     const acceptance = config.verify?.acceptance
 
     return {
-        agent: yield* agentSettings(request, config, acceptance?.image ?? config.build?.check?.image),
+        agent: yield* agentSettings('verify', request, source, acceptance?.image ?? config.build?.check?.image),
         acceptance: {
             command: yield* required(
                 [request.acceptance.command, configured(acceptance?.command)],
-                missing('acceptance test command', '--acceptance', Option.none(), 'verify.acceptance.command'),
+                missing('acceptance test command', '--acceptance', Option.none(), ['verify.acceptance.command']),
             ),
             paths: acceptance?.paths ?? DEFAULTS.acceptancePaths,
             timeoutMs:

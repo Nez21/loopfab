@@ -7,12 +7,17 @@ export interface GitResult {
     readonly stdout: string
 }
 
-export const git = (cwd: string, args: readonly string[]): Effect.Effect<GitResult> =>
-    Effect.callback<GitResult>((resume, signal) => {
+interface GitBytes {
+    readonly code: number
+    readonly stdout: Buffer
+}
+
+export const gitBytes = (cwd: string, args: readonly string[]): Effect.Effect<GitBytes> =>
+    Effect.callback<GitBytes>((resume, signal) => {
         execFile(
             'git',
             ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
-            { cwd, signal, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } },
+            { cwd, signal, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } },
             (error, stdout) => {
                 if (error === null) {
                     resume(Effect.succeed({ code: 0, stdout }))
@@ -24,3 +29,6 @@ export const git = (cwd: string, args: readonly string[]): Effect.Effect<GitResu
             },
         )
     })
+
+export const git = (cwd: string, args: readonly string[]): Effect.Effect<GitResult> =>
+    gitBytes(cwd, args).pipe(Effect.map(({ code, stdout }) => ({ code, stdout: stdout.toString('utf8') })))

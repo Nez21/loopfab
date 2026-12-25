@@ -20,14 +20,20 @@ const VmSize = {
     memoryMib: Schema.optionalKey(Positive),
 }
 
+const HostPort = Schema.String.check(
+    Schema.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*:([1-9]\d{0,4})$/),
+)
+
 const AgentConfig = Schema.Struct({
     model: Schema.optionalKey(Text),
     image: Schema.optionalKey(Text),
     timeoutSeconds: Schema.optionalKey(Seconds),
+    allow: Schema.optionalKey(Schema.Array(HostPort)),
     ...VmSize,
 })
 
 const SpecConfig = Schema.Struct({
+    agent: Schema.optionalKey(AgentConfig),
     check: Schema.optionalKey(
         Schema.Struct({
             timeoutSeconds: Schema.optionalKey(Seconds),
@@ -39,6 +45,7 @@ const SpecConfig = Schema.Struct({
 })
 
 const BuildConfig = Schema.Struct({
+    agent: Schema.optionalKey(AgentConfig),
     protected: Schema.optionalKey(Schema.Array(Text)),
     check: Schema.optionalKey(
         Schema.Struct({
@@ -52,6 +59,7 @@ const BuildConfig = Schema.Struct({
 })
 
 const ReviewConfig = Schema.Struct({
+    agent: Schema.optionalKey(AgentConfig),
     include: Schema.optionalKey(Schema.Array(Text)),
     exclude: Schema.optionalKey(Schema.Array(Text)),
     maxFileLines: Schema.optionalKey(Seconds),
@@ -62,6 +70,7 @@ const ReviewConfig = Schema.Struct({
 })
 
 const VerifyConfig = Schema.Struct({
+    agent: Schema.optionalKey(AgentConfig),
     acceptance: Schema.optionalKey(
         Schema.Struct({
             command: Schema.optionalKey(Text),
@@ -78,9 +87,6 @@ const DEPENDENCY_CHANGES = ['deny', 'approve', 'allow'] as const
 export type DependencyChanges = (typeof DEPENDENCY_CHANGES)[number]
 
 const GuestFolder = Schema.String.check(Schema.isPattern(/^\/(?!.*(?:^|\/)\.\.?(?:\/|$))./))
-const HostPort = Schema.String.check(
-    Schema.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*:([1-9]\d{0,4})$/),
-)
 const CommitTemplate = Schema.String.check(Schema.isPattern(/^[^\n]*\{id\}[^\n]*$/))
 const CommitsConfig = Schema.Struct({
     spec: Schema.optionalKey(CommitTemplate),

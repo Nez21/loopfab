@@ -140,7 +140,7 @@ interface ReviewResult {
 export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequest, review: Review) {
     const access = yield* checkHost(request)
     const scope = yield* reviewScope(request.cwd, request.id)
-    const settings = yield* reviewSettings(request, scope.config)
+    const settings = yield* reviewSettings(request, scope)
     yield* checkSandbox
 
     const spec = yield* Spec.pipe(Effect.provide(makeOpenSpec()))

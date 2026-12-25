@@ -19,7 +19,7 @@ export type Build = (input: BuildInput) => Effect.Effect<BuildOutcome, StageFail
 
 export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, build: Build) {
     const prepared = yield* preflight(request, STAGES.build, request.feedback).pipe(Effect.provide(makeOpenSpec()))
-    const settings = yield* buildSettings(request, prepared.config).pipe(withRefusalWorkItem(prepared.workItem.id))
+    const settings = yield* buildSettings(request, prepared).pipe(withRefusalWorkItem(prepared.workItem.id))
     const message = Option.match(prepared.round, {
         onNone: () => commitMessage(prepared.config, 'build', prepared.workItem.id),
         onSome: (round) => `${commitMessage(prepared.config, 'build', prepared.workItem.id)} feedback ${round}`,

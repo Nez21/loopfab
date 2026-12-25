@@ -16,7 +16,7 @@ export interface Endpoint {
     readonly key: Redacted.Redacted<string>
 }
 
-type Agent = Pick<AgentSettings, 'model' | 'agentImage' | 'agentTimeoutMs' | 'agentResources' | 'agentAllow'>
+type Agent = Omit<AgentSettings, 'checkImage'>
 
 const agentVm = (network: GuestNetwork, settings: Agent, access: Endpoint): Omit<SandboxSpec, 'mounts'> => {
     const host = access.endpoint.hostname
@@ -45,6 +45,7 @@ export const agentAccess = (network: GuestNetwork, settings: Agent, access: Endp
             model: settings.model,
             secretEnv: API_KEY_ENV,
             timeoutMs: settings.agentTimeoutMs,
+            ...(settings.instructions !== undefined && { instructions: settings.instructions }),
         }),
 })
 

@@ -20,7 +20,6 @@ const entry = (overrides: Partial<TelemetryEntry> = {}): TelemetryEntry => ({
     workflow: 'feature',
     base: 'a'.repeat(40),
     configDigest: 'b'.repeat(40),
-    model: 'gpt-test',
     startedAt: '2026-12-25T10:00:00.000Z',
     durationMs: 90_000,
     exitCode: 0,
@@ -35,10 +34,13 @@ const buildTurn = (label?: string) => ({
     step: 'build',
     ...(label !== undefined && { label }),
     startedAt: '2026-12-25T10:00:01.000Z',
+    model: 'gpt-test',
     durationMs: 30_000,
     outcome: 'succeeded',
     usage: USAGE,
 })
+
+const reviewTurn = (model: string) => ({ ...buildTurn(), stage: 'review', step: 'review', model })
 
 const memory = (logs: Record<string, { readonly at: number; readonly lines: readonly string[] }>) => () =>
     Layer.succeed(Telemetry, {
@@ -93,13 +95,24 @@ describe('loopfab stats', () => {
 
             expect(lines).toEqual([
                 'invocations',
-                '  2026-12-25T10:00:00.000Z\trun feature\tmodel gpt-test\texit 0\t1m30s',
+                '  2026-12-25T10:00:00.000Z\trun feature\texit 0\t1m30s',
                 'steps',
-                '  build\tbuild\t2 turns\tin 2000\tcached 1200\tout 400\tturn time 1m00s\t2 checks\tcheck time 4s',
+                '  build\tbuild\tmodels gpt-test\t2 turns\tin 2000\tcached 1200\tout 400\tturn time 1m00s\t2 checks\tcheck time 4s',
                 'total\t2 turns\tin 2000\tcached 1200\tout 400\tturn time 1m00s\t2 checks\tcheck time 4s',
                 'models\tgpt-test',
                 `configs\t${'b'.repeat(40)}`,
             ])
+        }),
+    )
+
+    it.effect('names every model a step ran with', (context) =>
+        Effect.gen(function* () {
+            const lines = ['model-a', 'model-b'].map((model) => encodeEntry(entry({ turns: [reviewTurn(model)] })))
+            const shown = yield* stats(context, { 'fix-widget': { at: 1, lines } }, 'fix-widget')
+
+            expect(shown.lines.find((line) => line.startsWith('  review'))).toContain(
+                'models model-a, model-b\t2 turns',
+            )
         }),
     )
 

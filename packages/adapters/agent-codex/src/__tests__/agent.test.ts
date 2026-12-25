@@ -187,3 +187,47 @@ it.effect('resumes the recorded thread on later turns of the same binding', () =
         expect(args[2]?.slice(0, 2)).toEqual(['exec', '--json'])
     }),
 )
+
+it.effect('passes the instructions on first and resumed turns without letting them set options', () =>
+    Effect.gen(function* () {
+        const started: ExecEvent = {
+            _tag: 'Stdout',
+            data: new TextEncoder().encode(
+                `${JSON.stringify({ type: 'thread.started', thread_id: '01a2475a-ee62-73c1-ae77-9f3c99bea006' })}\n`,
+            ),
+        }
+        const instructions = 'Say "hi" \\ twice.\nmodel="other"\n\u{7F}雪'
+        const commands: Command[] = []
+        const input: (string | Uint8Array)[] = []
+        const fake = makeSandboxFake()
+        const vm = yield* fake.service.create({ label: 'codex-test', image: 'fixture:latest', allowUnpinned: true })
+        const open: Vm['execStreamWithStdin'] = (command) =>
+            Effect.sync((): InteractiveExec => {
+                commands.push(command)
+
+                return {
+                    events: Stream.make(started, completion, { _tag: 'Exit', code: 0 } satisfies ExecEvent),
+                    write: (data) => Effect.sync(() => void input.push(data)),
+                    closeStdin: Effect.void,
+                }
+            })
+        const bind = (extra: { readonly instructions?: string }) =>
+            Agent.pipe(Effect.provide(makeCodexAgent({ ...vm, execStreamWithStdin: open }, { ...options, ...extra })))
+        const agent = yield* bind({ instructions })
+        yield* agent.run('build')
+        yield* agent.run('repair')
+        yield* (yield* bind({})).run('plain')
+
+        const flags = commands.map((command) =>
+            (command.args ?? []).filter((argument) => argument.startsWith('developer_instructions=')),
+        )
+        expect(flags.map((found) => found.length)).toEqual([1, 1, 0])
+        const value = flags[1]?.[0]?.slice('developer_instructions='.length) ?? ''
+        expect(value).not.toMatch(/[\n\u{7F}]/u)
+        expect(JSON.parse(value)).toBe(instructions)
+        expect(commands[0]?.args?.filter((argument) => argument.startsWith('model='))).toEqual([
+            `model=${JSON.stringify(options.model)}`,
+        ])
+        expect(input).toEqual(['build', 'repair', 'plain'])
+    }),
+)

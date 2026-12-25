@@ -22,6 +22,7 @@ const Place = {
 const TurnEntry = Schema.Struct({
     ...Place,
     label: Schema.optionalKey(Schema.String),
+    model: Schema.optionalKey(Schema.String),
     startedAt: Schema.String,
     durationMs: Count,
     outcome: Schema.String,
@@ -41,7 +42,6 @@ export const TelemetryEntry = Schema.Struct({
     workflow: Schema.optionalKey(Schema.String),
     base: Schema.optionalKey(Schema.String),
     configDigest: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    model: Schema.optionalKey(Schema.String),
     startedAt: Schema.String,
     durationMs: Count,
     exitCode: Schema.Int,
@@ -64,7 +64,7 @@ export interface RunNote {
     base?: string
     configDigest?: string | null
     workflow?: string
-    model?: string
+    models?: Readonly<Record<string, string>>
 }
 
 export const RunNoteCell = Context.Reference<RunNote>('@loopfab/cli/RunNote', { defaultValue: () => ({}) })
@@ -73,6 +73,13 @@ export const noteRun = (patch: RunNote) =>
     Effect.flatMap(RunNoteCell, (cell) =>
         Effect.sync(() => {
             Object.assign(cell, patch)
+        }),
+    )
+
+export const noteModel = (stage: string, model: string) =>
+    Effect.flatMap(RunNoteCell, (cell) =>
+        Effect.sync(() => {
+            cell.models = { ...cell.models, [stage]: model }
         }),
     )
 
@@ -156,12 +163,15 @@ export const makeRecorder = (command: string, startedAt: number) => {
                 ...(note.workflow !== undefined && { workflow: note.workflow }),
                 ...(note.base !== undefined && { base: note.base }),
                 ...(note.configDigest !== undefined && { configDigest: note.configDigest }),
-                ...(note.model !== undefined && { model: note.model }),
                 startedAt: iso(startedAt),
                 durationMs: Math.max(0, Math.round(now - startedAt)),
                 exitCode: result.exitCode,
                 outcome: result.outcome,
-                turns: [...turns],
+                turns: turns.map((turn) => {
+                    const model = turn.stage === undefined ? undefined : note.models?.[turn.stage]
+
+                    return { ...turn, ...(model !== undefined && { model }) }
+                }),
                 checks: [...checks],
             },
         }

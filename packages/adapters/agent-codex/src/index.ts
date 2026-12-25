@@ -11,9 +11,13 @@ export interface CodexOptions {
     readonly model: string
     readonly secretEnv: string
     readonly timeoutMs?: number
+    readonly instructions?: string
 }
 
 const DEFAULT_TIMEOUT_MS = 300_000
+
+// JSON leaves U+007F raw, TOML refuses it, and Codex would then take the quoted text as a literal string.
+const tomlString = (text: string) => JSON.stringify(text).replaceAll('\u{7F}', String.raw`\u007F`)
 
 const invocation = (options: CodexOptions): ((thread: string | undefined) => Command) | undefined => {
     const url = URL.parse(options.baseUrl)
@@ -45,6 +49,9 @@ const invocation = (options: CodexOptions): ((thread: string | undefined) => Com
         'model_providers.loopfab.stream_max_retries=0',
         '-c',
         'projects."/work".trust_level="untrusted"',
+        ...(options.instructions === undefined
+            ? []
+            : ['-c', `developer_instructions=${tomlString(options.instructions)}`]),
     ]
 
     return (thread) => ({

@@ -376,12 +376,12 @@ describe('settings', () => {
         [
             'model',
             { model: Option.none() },
-            'set the model with --model, LOOPFAB_MODEL or agent.model in .loopfab/config.yaml',
+            'set the model with --model, LOOPFAB_MODEL, build.agent.model or agent.model in .loopfab/config.yaml',
         ],
         [
             'agent image',
             { agentImage: Option.none() },
-            'set the agent image with --agent-image, LOOPFAB_AGENT_IMAGE or agent.image in .loopfab/config.yaml',
+            'set the agent image with --agent-image, LOOPFAB_AGENT_IMAGE, build.agent.image or agent.image in .loopfab/config.yaml',
         ],
         [
             'check command',

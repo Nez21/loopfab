@@ -5,6 +5,7 @@ import { Effect, Option, Schema } from 'effect'
 import { loadConfig } from './config.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { loadInstructions } from './instructions.ts'
 import { refuse, repositoryOf } from './preflight.ts'
 import { STAGES, branchOf } from './stage.ts'
 
@@ -35,6 +36,7 @@ export const builtScope = Effect.fnUntraced(function* (cwd: string, id: string) 
     }
 
     const config = yield* loadConfig(repository, recorded.value.base)
+    const instructions = yield* loadInstructions(repository, recorded.value.base)
 
-    return { repository, base: recorded.value.base, head: head.stdout.trim(), config }
+    return { repository, base: recorded.value.base, head: head.stdout.trim(), config, instructions }
 })

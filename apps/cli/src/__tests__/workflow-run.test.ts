@@ -2,10 +2,11 @@ import { describe, expect, it } from '@effect/vitest'
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure } from '@loopfab/build'
 import type { BuildInput, BuildOutcome } from '@loopfab/build'
-import { EventReporter, RunState } from '@loopfab/contracts'
+import { Agent, EventReporter, RunState } from '@loopfab/contracts'
 import type { RunEvent } from '@loopfab/contracts'
 import { ReviewRefused } from '@loopfab/review'
 import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
+import type { Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
 import type { VerifyInput, VerifyOutcome } from '@loopfab/verify'
@@ -1772,6 +1773,75 @@ describe('workflows that extend a built-in', () => {
                 'archive',
             ])
             expect(fake.buildInputs[0]!.base).toBe(SPEC_COMMIT(1))
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+const turnArguments = (input: Pick<BuildInput, 'bindAgent'>) =>
+    Effect.gen(function* () {
+        const seen: string[] = []
+        const vm = yield* makeSandboxFake().service.create({ label: 'agent', image: 'i:latest', allowUnpinned: true })
+
+        const open: Vm['execStreamWithStdin'] = (command) => {
+            seen.push(...(command.args ?? []))
+
+            return vm.execStreamWithStdin(command)
+        }
+
+        yield* Agent.pipe(
+            Effect.flatMap((agent) => agent.run('go')),
+            Effect.exit,
+            Effect.provide(input.bindAgent({ ...vm, execStreamWithStdin: open })),
+        )
+
+        return seen.filter((argument) => /^(model|developer_instructions)=/.test(argument))
+    }).pipe(Effect.scoped, Effect.orDie)
+
+const commitConfig = (fixture: ReturnType<typeof workflowFixture>) => {
+    fixture.git('add', '.loopfab')
+    fixture.git('commit', '-m', 'config')
+}
+
+describe('stage agents in a workflow', () => {
+    it.effect('runs each step with the model and instructions of its stage', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context, 'fix')
+            write(
+                fixture.repository,
+                '.loopfab/config.yaml',
+                'version: 1\nagent: { model: model-a }\nreview: { agent: { model: model-b } }\n',
+            )
+            write(fixture.repository, '.loopfab/stages/build.md', 'Build rules.\n')
+            commitConfig(fixture)
+            const fake = stations(specPublished(1), buildPublished, {
+                review: (call) => (call === 1 ? reviewFindings : reviewClean),
+            })
+            yield* runAll({ ...fixture.request, model: Option.none() }, fake.stations, none)
+
+            expect(fake.buildInputs).toHaveLength(2)
+
+            for (const input of fake.buildInputs) {
+                expect(yield* turnArguments(input)).toEqual([
+                    'model="model-a"',
+                    String.raw`developer_instructions="Build rules.\n"`,
+                ])
+            }
+
+            expect(yield* turnArguments(fake.reviewInputs[0]!)).toEqual(['model="model-b"'])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses a bad instruction file before any stage runs', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context)
+            write(fixture.repository, '.loopfab/stages/reveiw.md', 'Review rules.\n')
+            commitConfig(fixture)
+            const fake = stations(specPublished(1), buildPublished)
+
+            const refused = yield* Effect.flip(runAll(fixture.request, fake.stations, none))
+
+            expect(refused).toMatchObject({ _tag: 'Refused' })
+            expect(fake.specInputs).toHaveLength(0)
         }).pipe(Effect.provide(sandbox)),
     )
 })

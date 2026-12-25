@@ -4,8 +4,11 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 
 import { decodeConfig, workflowsOf } from '../config.ts'
+import { loadInstructions } from '../instructions.ts'
 import { DEFAULTS } from '../settings.ts'
 import { DEFAULT_MAX_STEPS } from '../workflow.ts'
+
+import { repositoryFixture, write } from './fixture.ts'
 
 const example = (path: string) => readFileSync(new URL(`../../../../examples/${path}`, import.meta.url), 'utf8')
 
@@ -23,6 +26,7 @@ describe('configuration examples', () => {
             const config = yield* decodeConfig(example('full/.loopfab/config.yaml'))
 
             expect(config.agent?.timeoutSeconds).toBe(DEFAULTS.agentTimeoutSeconds)
+            expect(config.review?.agent).toEqual({ memoryMib: 4096, allow: [] })
             expect(config.build?.check?.timeoutSeconds).toBe(DEFAULTS.buildCheckTimeoutSeconds)
             expect(config.build?.maxRepairs).toBe(DEFAULTS.maxRepairs)
             expect(config.spec?.check?.timeoutSeconds).toBe(DEFAULTS.specCheckTimeoutSeconds)
@@ -46,6 +50,18 @@ describe('configuration examples', () => {
                 on: { approved: 'build', rejected: 'revise' },
             })
             expect(config.workflows?.['gated']?.steps['revise']?.on).toEqual({ published: 'approve' })
+        }),
+    )
+
+    it.effect('loads the example stage instructions', (context) =>
+        Effect.gen(function* () {
+            const { repository, git } = repositoryFixture(context)
+            const text = example('full/.loopfab/stages/review.md')
+            write(repository, '.loopfab/stages/review.md', text)
+            git('add', '.loopfab')
+            git('commit', '-m', 'instructions')
+
+            expect(yield* loadInstructions(repository, git('rev-parse', 'HEAD'))).toEqual({ review: text })
         }),
     )
 })

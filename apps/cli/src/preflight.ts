@@ -16,6 +16,8 @@ import type { RepositoryConfig } from './config.ts'
 import { Refused, withRefusalWorkItem } from './errors.ts'
 import { feedbackNamespace, lastRound, withFeedback } from './feedback.ts'
 import { git } from './git.ts'
+import { loadInstructions } from './instructions.ts'
+import type { StageInstructions } from './instructions.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest, HostRequest } from './request.ts'
 import { branchOf, runReferenceOf } from './stage.ts'
@@ -31,6 +33,7 @@ export interface Prepared {
     readonly key: Redacted.Redacted<string>
     readonly endpoint: URL
     readonly config: RepositoryConfig
+    readonly instructions: StageInstructions
 }
 
 export const refuse = (reason: string) => Effect.fail(new Refused({ reason }))
@@ -320,6 +323,7 @@ export const preflight = Effect.fn('cli.preflight')(function* (
                   )
         yield* checkSubmodules(repository, base)
         const config = yield* loadConfig(repository, base)
+        const instructions = yield* loadInstructions(repository, base)
 
         yield* checkChangeFolder(repository, issuePath, base, fixed)
 
@@ -344,6 +348,7 @@ export const preflight = Effect.fn('cli.preflight')(function* (
             key,
             endpoint,
             config,
+            instructions,
             namespace,
             round,
         } satisfies Prepared & Round

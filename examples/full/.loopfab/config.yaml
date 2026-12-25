@@ -10,8 +10,11 @@
 # How a setting is resolved
 #   1. the command-line flag
 #   2. its environment variable, where it has one
-#   3. this file
+#   3. this file; for agent settings, the `agent:` of the stage before the
+#      shared `agent:`
 #   4. the built-in default
+#   So --model or LOOPFAB_MODEL replaces the model of every stage, including a
+#   stage with its own `agent.model`.
 #
 # Validation
 #   The file is strict: YAML anchors and aliases, duplicate keys, more than one
@@ -28,7 +31,10 @@
 # Required. The format version; only 1 exists.
 version: 1
 
-# Settings shared by every stage that runs an agent (spec, build, review).
+# Settings shared by every stage that runs an agent (spec, build, review,
+# verify). Each of those sections takes its own `agent:` with the same keys; a
+# key it sets replaces the shared one for every agent turn of that stage, and a
+# key it leaves out is inherited. See `review.agent` below.
 agent:
   # Model name sent to the Responses API.
   # Flag --model, env LOOPFAB_MODEL. No default: a run without a model is
@@ -54,6 +60,18 @@ agent:
   # No flag. Default: the microsandbox default.
   memoryMib: 8192
 
+  # Hosts agent VMs may reach besides the model endpoint, as host:port. The
+  # first list that is set wins, and lists are never merged: the stage's
+  # `agent.allow`, then this one, then `dependencies.fetch.allow` when
+  # `dependencies.agentNetwork` is true, then none. `[]` allows only the model
+  # endpoint.
+  # No flag. Default: not set.
+  # allow: ["registry.npmjs.org:443"]
+
+# Extra instructions for the agents of a stage aren't configured here: write
+# them in .loopfab/stages/<stage>.md (spec, build, review or verify). See
+# stages/review.md.
+
 # `loopfab spec`, and spec steps of `loopfab run`.
 spec:
   check:
@@ -64,7 +82,7 @@ spec:
     timeoutSeconds: 300
 
     # Image for the spec check VM, pinned by digest.
-    # Flag --check-image. Default: agent.image.
+    # Flag --check-image. Default: the stage's agent image.
     image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
 
   # Repair turns allowed after the spec check or the final review fails.
@@ -94,7 +112,7 @@ build:
 
     # Image for the check VM, pinned by digest. Use it when the check needs
     # tools the agent image lacks.
-    # Flag --check-image. Default: agent.image.
+    # Flag --check-image. Default: the stage's agent image.
     image: loopfab-agent-codex@sha256:038bf5b1c14467760c07bca76ad728aff4e22d64da90dd0aabad837124ec0fc1
 
     # Virtual CPUs for the build check VM. Positive integer.
@@ -170,11 +188,20 @@ dependencies:
   changes: approve
 
   # Let agent VMs reach `fetch.allow` too, so the agent can add a library
-  # itself. Default false.
+  # itself. An `agent.allow` list, shared or of a stage, replaces these hosts.
+  # Default false.
   agentNetwork: false
 
 # `loopfab review <id>`.
 review:
+  # Agent settings for this stage only: every reviewer, lead and judge turn.
+  # Takes the keys of the shared `agent:`; `spec`, `build` and `verify` accept
+  # the same section.
+  # Default: the shared `agent:`.
+  agent:
+    memoryMib: 4096
+    allow: []
+
   # Path globs (Node path.matchesGlob) that are reviewed even when `exclude`
   # or the built-in lockfile list would skip them. They can't admit deleted,
   # binary or secret files (.env, *.pem, *.key, id_rsa*, ...). Note that `**`

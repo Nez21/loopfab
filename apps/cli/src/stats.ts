@@ -58,6 +58,11 @@ const tokens = (turns: readonly Turn[]) => {
     return `in ${input}\tcached ${cached}\tout ${output}`
 }
 
+const unique = (values: readonly string[]) => [...new Set(values)]
+
+const modelsOf = (turns: readonly Turn[]) =>
+    turns.length === 0 ? '-' : unique(turns.map((turn) => turn.model ?? '?')).join(', ')
+
 const turnTime = (turns: readonly Turn[]) => `turn time ${formatDuration(sum(turns.map((turn) => turn.durationMs)))}`
 
 const checkPart = (checks: readonly Check[]) =>
@@ -115,7 +120,6 @@ const invocationLine = (entry: TelemetryEntry) =>
     [
         entry.startedAt,
         entry.workflow === undefined ? entry.command : `${entry.command} ${entry.workflow}`,
-        `model ${entry.model ?? '?'}`,
         `exit ${entry.exitCode}`,
         formatDuration(entry.durationMs),
     ].join('\t')
@@ -142,11 +146,16 @@ const stepLines = (entries: readonly TelemetryEntry[]) => {
     }
 
     return [...groups].map(([key, { turns, checks }]) =>
-        [key, `${turns.length} turns`, tokens(turns), turnTime(turns), checkPart(checks)].join('\t'),
+        [
+            key,
+            `models ${modelsOf(turns)}`,
+            `${turns.length} turns`,
+            tokens(turns),
+            turnTime(turns),
+            checkPart(checks),
+        ].join('\t'),
     )
 }
-
-const unique = (values: readonly string[]) => [...new Set(values)]
 
 const showLog = (id: string, isJson: boolean) =>
     Effect.gen(function* () {
@@ -175,7 +184,7 @@ const showLog = (id: string, isJson: boolean) =>
                 'steps',
                 ...stepLines(entries).map((line) => '  ' + line),
                 ['total', `${turns.length} turns`, tokens(turns), turnTime(turns), checkPart(checks)].join('\t'),
-                `models\t${unique(entries.map((entry) => entry.model ?? '?')).join(', ')}`,
+                `models\t${modelsOf(turns)}`,
                 `configs\t${configs.join(', ')}`,
             ],
             warnings,

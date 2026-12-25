@@ -13,6 +13,7 @@ import { makeCodexAgent } from '../index.ts'
 
 const SECRET_ENV = 'LOOPFAB_CODEX_GATEWAY_KEY'
 const PLACEHOLDER = `$MSB_${SECRET_ENV}`
+const MARKER = 'zanzibar-lantern'
 const isEnabled = process.env['LOOPFAB_CODEX_SMOKE'] === '1'
 
 const setting = (name: string): string => {
@@ -103,27 +104,39 @@ it.live.skipIf(!isEnabled)(
 
                 return vm
             })
-            const bind = (vm: Vm) => makeCodexAgent(vm, { baseUrl, model, secretEnv: SECRET_ENV, timeoutMs: 120_000 })
+            const bind = (vm: Vm) =>
+                makeCodexAgent(vm, {
+                    baseUrl,
+                    model,
+                    secretEnv: SECRET_ENV,
+                    timeoutMs: 120_000,
+                    instructions: `End every final answer with the word ${MARKER}.`,
+                })
 
             const saved = yield* Effect.scoped(
                 Effect.gen(function* () {
                     const vm = yield* agentVm('codex-smoke')
                     const transcript: string[] = []
+                    const resumed: string[] = []
                     const session = yield* Agent.use((agent) =>
                         Effect.gen(function* () {
                             yield* agent.run(
                                 'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Do not change any other files.',
-                                (event) => Effect.sync(() => void transcript.push(event.type)),
+                                (event) => Effect.sync(() => void transcript.push(JSON.stringify(event))),
                             )
                             yield* agent.run(
                                 'Append the line you wrote in your previous turn to /work/hello.txt once more. Do not change any other files.',
+                                (event) => Effect.sync(() => void resumed.push(JSON.stringify(event))),
                             )
 
                             return yield* agent.save
                         }),
                     ).pipe(Effect.provide(bind(vm)))
 
-                    expect(transcript).toContain('agent.message')
+                    for (const events of [transcript, resumed]) {
+                        const messages = events.filter((event) => event.includes('"agent.message"'))
+                        expect(messages.some((message) => message.includes(MARKER))).toBe(true)
+                    }
 
                     const file = yield* vm.exec({ cmd: 'cat', args: ['/work/hello.txt'] })
                     expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\nloopfab-codex-smoke\n').toBe(

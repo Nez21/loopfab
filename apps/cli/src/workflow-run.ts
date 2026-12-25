@@ -19,6 +19,7 @@ import type { Ask } from './ask.ts'
 import { commitMessage, dependencyChangesOf, loadConfig, workflowsOf } from './config.ts'
 import { Refused, RunEnded, withRefusalWorkItem } from './errors.ts'
 import { withFeedback } from './feedback.ts'
+import { loadInstructions } from './instructions.ts'
 import { reportQuestions, runStage } from './lifecycle.ts'
 import { output } from './output.ts'
 import {
@@ -268,6 +269,7 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
         )
         yield* checkSubmodules(repository, base)
         const config = yield* loadConfig(repository, base)
+        const instructions = yield* loadInstructions(repository, base)
         const workflows = workflowsOf(config)
         const workflow = workflows[request.workflow]
 
@@ -304,6 +306,7 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
             key,
             endpoint,
             config,
+            instructions,
         }
 
         return { prepared, workflow, recorded }
@@ -746,7 +749,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                     ? Option.some(
                           yield* buildSettings(
                               { ...request, maxRepairs: Option.none(), feedback: Option.none() },
-                              prepared.config,
+                              prepared,
                           ),
                       )
                     : Option.none(),
@@ -759,7 +762,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                               maxRepairs: Option.none(),
                               maxQuestionRounds: Option.none(),
                           },
-                          prepared.config,
+                          prepared,
                       ),
                   )
                 : Option.none(),
@@ -767,7 +770,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                 ? Option.some(
                       yield* reviewSettings(
                           { ...request, id: prepared.workItem.id, rounds: Option.none(), effort: Option.none() },
-                          prepared.config,
+                          prepared,
                       ),
                   )
                 : Option.none(),
@@ -780,7 +783,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                               acceptance: { command: request.acceptance, timeoutSeconds: Option.none() },
                               maxRepairs: Option.none(),
                           },
-                          prepared.config,
+                          prepared,
                       ),
                   )
                 : Option.none(),
