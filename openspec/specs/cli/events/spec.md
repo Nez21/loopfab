@@ -209,3 +209,12 @@ Human event colors SHALL follow Node's `styleText` stream and environment policy
 - **WHEN** an invocation writes the human event `[build] stage.started` to a pipe with both color variables unset, or to a color-capable terminal with `NO_COLOR=1` and `FORCE_COLOR` unset
 - **THEN** that event contains no U+001B byte
 - **AND** the same human event piped with `FORCE_COLOR=1` and `NO_COLOR=1` contains SGR 2 on `[build]`
+
+### Requirement: Report file edits
+
+The CLI SHALL emit `agent.files.changed` for each finished file edit of an agent, with `itemId`, `changes` (each a `path` and a `kind` of `add`, `update` or `delete`) and an `outcome` of `applied` or `failed`. Human output SHALL show one `~ <kind> <path>` line per file and append ` (failed)` to each line of an edit that was not applied.
+
+#### Scenario: Two files in one edit
+
+- **WHEN** an agent adds `/work/a.js` and updates `/work/b.js` in one edit
+- **THEN** human output shows `~ add /work/a.js` and `~ update /work/b.js`

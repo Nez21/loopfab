@@ -157,7 +157,7 @@ The adapter SHALL save exactly one file, `sessions/YYYY/MM/DD/rollout-<stamp>-<t
 
 ### Requirement: Deliver supported transcript items during a turn
 
-When the caller enables transcript delivery, the adapter SHALL forward recognized agent messages, command starts and command results from framed Codex stdout as provider-neutral items during the turn. The adapter SHALL omit raw provider envelopes, stderr, reasoning, and unrecognized item types from the transcript.
+When the caller enables transcript delivery, the adapter SHALL forward recognized agent messages, command starts, command results and finished file edits from framed Codex stdout as provider-neutral items during the turn. The adapter SHALL omit raw provider envelopes, stderr, reasoning, and unrecognized item types from the transcript.
 
 #### Scenario: Command result arrives before process exit
 
@@ -175,6 +175,16 @@ When the caller enables transcript delivery, the adapter SHALL forward recognize
 
 - **WHEN** the caller runs a turn without requesting transcript delivery
 - **THEN** the adapter returns the established turn outcome without emitting transcript items
+
+#### Scenario: Codex edits files
+
+- **WHEN** Codex finishes an edit that adds one file and updates another
+- **THEN** the caller receives one item with both paths, the kind of each change and the outcome `applied`
+
+#### Scenario: An edit cannot be applied
+
+- **WHEN** Codex reports a file edit as failed
+- **THEN** the caller receives the item with the outcome `failed`
 
 ### Requirement: Pass caller instructions to every turn
 
