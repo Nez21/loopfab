@@ -52,7 +52,11 @@ export const openSession = Effect.fnUntraced(function* (
     const vm = yield* sandbox
         .create({
             ...input.agentVm,
-            mounts: [{ host: source, guest: SOURCE }, ...(input.agentPreparation?.mounts ?? [])],
+            mounts: [
+                { host: source, guest: SOURCE },
+                ...(input.agentMounts ?? []),
+                ...(input.agentPreparation?.mounts ?? []),
+            ],
         })
         .pipe(Effect.mapError(fromSandbox('capture', 'create-vm')))
     yield* cloneWorkspace(vm, input.base).pipe(Effect.mapError(fromSandbox('capture', 'clone-workspace')))

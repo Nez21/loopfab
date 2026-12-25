@@ -105,6 +105,7 @@ export const openOrchestrator = Effect.fnUntraced(function* (
             mounts: [
                 { host: workspace, guest: WORK },
                 { host: target, guest: REVIEW_INPUT },
+                ...(input.agentMounts ?? []),
             ],
         })
         .pipe(Effect.mapError(fromSandbox('check', 'start-review-orchestrator')))

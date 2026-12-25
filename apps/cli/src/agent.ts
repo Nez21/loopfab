@@ -1,4 +1,4 @@
-import { makeCodexAgent } from '@loopfab/agent-codex'
+import { SKILLS_DIRECTORY, makeCodexAgent } from '@loopfab/agent-codex'
 import type { BuildInput } from '@loopfab/build'
 import type { SandboxSpec } from '@loopfab/sandbox'
 import { Clock, Effect, Option } from 'effect'
@@ -8,6 +8,7 @@ import type { Prepared } from './preflight.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest } from './request.ts'
 import type { AgentSettings } from './settings.ts'
+import { writeSkills } from './skills.ts'
 
 export type GuestNetwork = Pick<AgentRequest, 'dns' | 'dnsAllowPrivate'>
 
@@ -37,16 +38,21 @@ const agentVm = (network: GuestNetwork, settings: Agent, access: Endpoint): Omit
     }
 }
 
-export const agentAccess = (network: GuestNetwork, settings: Agent, access: Endpoint) => ({
-    agentVm: agentVm(network, settings, access),
-    bindAgent: (vm: Parameters<BuildInput['bindAgent']>[0]) =>
-        makeCodexAgent(vm, {
-            baseUrl: access.endpoint.href,
-            model: settings.model,
-            secretEnv: API_KEY_ENV,
-            timeoutMs: settings.agentTimeoutMs,
-            ...(settings.instructions !== undefined && { instructions: settings.instructions }),
+export const agentAccess = Effect.fnUntraced(function* (network: GuestNetwork, settings: Agent, access: Endpoint) {
+    return {
+        agentVm: agentVm(network, settings, access),
+        ...(settings.skills !== undefined && {
+            agentMounts: [{ host: yield* writeSkills(settings.skills), guest: SKILLS_DIRECTORY }],
         }),
+        bindAgent: (vm: Parameters<BuildInput['bindAgent']>[0]) =>
+            makeCodexAgent(vm, {
+                baseUrl: access.endpoint.href,
+                model: settings.model,
+                secretEnv: API_KEY_ENV,
+                timeoutMs: settings.agentTimeoutMs,
+                ...(settings.instructions !== undefined && { instructions: settings.instructions }),
+            }),
+    }
 })
 
 export const attemptInput = Effect.fnUntraced(function* (
@@ -63,7 +69,7 @@ export const attemptInput = Effect.fnUntraced(function* (
         workItem: prepared.workItem,
         identity: { ...prepared.author, timestamp: seconds },
         message,
-        ...agentAccess(request, settings, prepared),
+        ...(yield* agentAccess(request, settings, prepared)),
         checkImage: settings.checkImage,
     }
 })

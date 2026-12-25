@@ -625,6 +625,27 @@ describe('verify regressions', () => {
     )
 })
 
+describe('verify agent mounts', () => {
+    it.effect('reach the agent but not the dependency and acceptance VMs', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture)
+            const vm = sandboxFixture({ candidates: () => candidate, tests: failsOnBase, fetch: fetchReplies(0) })
+            const input = withDependencies(fixture.input, cacheRoot(context))
+            yield* runVerify({ ...input, agentMounts: [{ host: input.repository, guest: '/skills' }] }).pipe(
+                Effect.provide(layers(vm.sandbox)),
+            )
+            const holding = vm.events.flatMap((event) =>
+                event._tag === 'Created' && event.spec.mounts.some((mount) => mount.guest === '/skills')
+                    ? [event.spec.label]
+                    : [],
+            )
+
+            expect(new Set(holding)).toEqual(new Set([input.agentVm.label]))
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
 describe('verify dependencies', () => {
     it.effect('gives each run the delta of its own tree and keeps it offline', (context) =>
         Effect.gen(function* () {

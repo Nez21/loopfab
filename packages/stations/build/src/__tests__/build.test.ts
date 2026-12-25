@@ -1115,6 +1115,28 @@ const lockfileChange = (context: TestContext) => {
     return repository
 }
 
+describe('agent mounts', () => {
+    it.effect('reach the agent but not the dependency and check VMs', (context) =>
+        Effect.gen(function* () {
+            const repository = lockfileChange(context)
+            const vm = sandboxFixture(repository.base, repository.bundle(), undefined, fetchReplies('ok')())
+            yield* runBuild({
+                ...withDependencies(repository.input, cacheRoot(context)),
+                agentMounts: [{ host: repository.repository, guest: '/skills' }],
+            }).pipe(Effect.provide(vm.layer))
+
+            expect(labels(vm.events)).toEqual(['dependencies', 'build-agent', 'dependencies', 'build-check'])
+            expect(
+                vm.events.flatMap((event) =>
+                    event._tag === 'Created' && event.spec.mounts.some((mount) => mount.guest === '/skills')
+                        ? [event.spec.label]
+                        : [],
+                ),
+            ).toEqual(['build-agent'])
+        }),
+    )
+})
+
 describe('dependency deltas', () => {
     it.effect('fetches the base delta for the agent and the candidate delta for the check', (context) =>
         Effect.gen(function* () {

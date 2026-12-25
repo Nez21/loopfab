@@ -15,6 +15,7 @@ export interface AttemptInput {
     readonly identity: Identity
     readonly message: string
     readonly agentVm: Omit<SandboxSpec, 'mounts'>
+    readonly agentMounts?: readonly Mount[]
     readonly bindAgent: (vm: Vm) => Layer.Layer<Agent>
     readonly agentPreparation?: VmPreparation
 }

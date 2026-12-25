@@ -84,6 +84,18 @@ describe('review station', () => {
         )
     })
 
+    it.effect('adds the agent mounts to a report turn', (context) => {
+        const { commit, reviewInput, sandbox, turns } = stationFixture(context, { reply: () => report() })
+        const head = commit({ 'src/app.ts': 'one\n' })
+        const agentMounts = [{ host: '/tmp', guest: '/skills' }]
+
+        return Effect.gen(function* () {
+            yield* runReview(reviewInput(head, { agentMounts }))
+
+            expect(turns[0]?.mounts).toContainEqual({ host: '/tmp', guest: '/skills', writable: false })
+        }).pipe(Effect.provide(Layer.merge(sandbox, makeRunStateFake())))
+    })
+
     it.effect('gives each round read-only mounts of the head and its input', (context) => {
         const { commit, reviewInput, sandbox, turns } = stationFixture(context, {
             base: { '.loopfab/review/rules/errors.md': "---\npaths: ['src/**']\n---\nErrors carry context.\n" },

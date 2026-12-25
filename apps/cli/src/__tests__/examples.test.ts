@@ -6,6 +6,7 @@ import { Effect } from 'effect'
 import { decodeConfig, workflowsOf } from '../config.ts'
 import { loadInstructions } from '../instructions.ts'
 import { DEFAULTS } from '../settings.ts'
+import { loadSkills } from '../skills.ts'
 import { DEFAULT_MAX_STEPS } from '../workflow.ts'
 
 import { repositoryFixture, write } from './fixture.ts'
@@ -62,6 +63,20 @@ describe('configuration examples', () => {
             git('commit', '-m', 'instructions')
 
             expect(yield* loadInstructions(repository, git('rev-parse', 'HEAD'))).toEqual({ review: text })
+        }),
+    )
+
+    it.effect('loads the example skill', (context) =>
+        Effect.gen(function* () {
+            const { repository, git } = repositoryFixture(context)
+            const path = '.loopfab/skills/@review/threat-model/SKILL.md'
+            write(repository, path, example(`full/${path}`))
+            git('add', '.loopfab')
+            git('commit', '-m', 'skills')
+            const { build, review } = yield* loadSkills(repository, git('rev-parse', 'HEAD'))
+
+            expect(build).toBeUndefined()
+            expect(review?.map((file) => file.path)).toEqual(['threat-model/SKILL.md'])
         }),
     )
 })

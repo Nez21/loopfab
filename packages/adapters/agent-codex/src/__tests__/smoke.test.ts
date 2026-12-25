@@ -9,11 +9,14 @@ import { Sandbox, SandboxLive, cloneWorkspace } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
 import { Effect, Option, Redacted } from 'effect'
 
-import { makeCodexAgent } from '../index.ts'
+import { makeCodexAgent, SKILLS_DIRECTORY } from '../index.ts'
 
 const SECRET_ENV = 'LOOPFAB_CODEX_GATEWAY_KEY'
 const PLACEHOLDER = `$MSB_${SECRET_ENV}`
 const MARKER = 'zanzibar-lantern'
+const SKILL = 'lamp-codes'
+const FIRST_CODE = 'amber-heron-41'
+const RESUMED_CODE = 'cobalt-otter-87'
 const isEnabled = process.env['LOOPFAB_CODEX_SMOKE'] === '1'
 
 const setting = (name: string): string => {
@@ -87,12 +90,27 @@ it.live.skipIf(!isEnabled)(
             const sandbox = yield* Sandbox
             const { runtime } = yield* sandbox.preflight
 
+            const skillsWith = (code: string) => {
+                const skills = mkdtempSync(join(tmpdir(), 'loopfab-skills-'))
+                context.onTestFinished(() => rmSync(skills, { recursive: true, force: true }))
+                mkdirSync(join(skills, SKILL))
+                writeFileSync(
+                    join(skills, SKILL, 'SKILL.md'),
+                    `---\nname: ${SKILL}\ndescription: Holds the current lamp code.\n---\n\nThe lamp code is ${code}.\n`,
+                )
+
+                return skills
+            }
+
             const names: string[] = []
-            const agentVm = Effect.fnUntraced(function* (label: string) {
+            const agentVm = Effect.fnUntraced(function* (label: string, code: string) {
                 const vm = yield* sandbox.create({
                     label,
                     image,
-                    mounts: [{ host: source, guest: '/source' }],
+                    mounts: [
+                        { host: source, guest: '/source' },
+                        { host: skillsWith(code), guest: SKILLS_DIRECTORY },
+                    ],
                     allow: [{ host: gateway.hostname, port: gateway.port ? Number(gateway.port) : 443 }],
                     secret: { env: SECRET_ENV, value: secret, host: gateway.hostname },
                     ...(dns && { dns: { nameservers: [dns], rebindProtection: !shouldAllowPrivate } }),
@@ -115,13 +133,13 @@ it.live.skipIf(!isEnabled)(
 
             const saved = yield* Effect.scoped(
                 Effect.gen(function* () {
-                    const vm = yield* agentVm('codex-smoke')
+                    const vm = yield* agentVm('codex-smoke', FIRST_CODE)
                     const transcript: string[] = []
                     const resumed: string[] = []
                     const session = yield* Agent.use((agent) =>
                         Effect.gen(function* () {
                             yield* agent.run(
-                                'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Do not change any other files.',
+                                'Create /work/hello.txt containing exactly the line loopfab-codex-smoke, with a trailing newline. Also create /work/code.txt containing only the lamp code from your lamp-codes skill. Do not change any other files.',
                                 (event) => Effect.sync(() => void transcript.push(JSON.stringify(event))),
                             )
                             yield* agent.run(
@@ -142,6 +160,13 @@ it.live.skipIf(!isEnabled)(
                     expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\nloopfab-codex-smoke\n').toBe(
                         true,
                     )
+                    const code = yield* vm.exec({ cmd: 'cat', args: ['/work/code.txt'] })
+                    expect(code.stdout.trim()).toBe(FIRST_CODE)
+                    const write = yield* vm.exec({
+                        cmd: 'sh',
+                        args: ['-c', 'echo changed >> "$1"', 'sh', `${SKILLS_DIRECTORY}/${SKILL}/SKILL.md`],
+                    })
+                    expect(write.exitCode).not.toBe(0)
                     const marker = yield* vm.exec({
                         cmd: 'test',
                         args: ['!', '-e', '/tmp/loopfab-candidate-mcp-started'],
@@ -155,18 +180,20 @@ it.live.skipIf(!isEnabled)(
 
             yield* Effect.scoped(
                 Effect.gen(function* () {
-                    const vm = yield* agentVm('codex-smoke-resume')
+                    const vm = yield* agentVm('codex-smoke-resume', RESUMED_CODE)
                     yield* Agent.use((agent) =>
                         Effect.gen(function* () {
                             yield* agent.restore(saved.value)
                             yield* agent.run(
-                                'Create /work/recall.txt containing exactly the line you wrote to hello.txt in your earlier turns, with a trailing newline. Do not change any other files.',
+                                'Create /work/recall.txt containing exactly the line you wrote to hello.txt in your earlier turns, with a trailing newline. The lamp code has changed: read the lamp-codes skill again and create /work/code.txt containing only the new code. Do not change any other files.',
                             )
                         }),
                     ).pipe(Effect.provide(bind(vm)))
 
                     const file = yield* vm.exec({ cmd: 'cat', args: ['/work/recall.txt'] })
                     expect(file.exitCode === 0 && file.stdout === 'loopfab-codex-smoke\n').toBe(true)
+                    const code = yield* vm.exec({ cmd: 'cat', args: ['/work/code.txt'] })
+                    expect(code.stdout.trim()).toBe(RESUMED_CODE)
                 }),
             )
 

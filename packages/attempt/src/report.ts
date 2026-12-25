@@ -14,7 +14,7 @@ import { runAgentTurn } from './session.ts'
 
 const REPORT_LIMIT = 256 * 1024
 
-export type ReportTurnInput = Pick<AttemptInput, 'agentVm' | 'bindAgent'>
+export type ReportTurnInput = Pick<AttemptInput, 'agentVm' | 'agentMounts' | 'bindAgent'>
 
 export type ReportTurnResult<A> =
     | { readonly _tag: 'reported'; readonly value: A }
@@ -76,6 +76,7 @@ export const reportTurn = <Value extends Schema.Top & { readonly DecodingService
                     mounts: [
                         { host: turn.workspace, guest: WORK },
                         { host: turn.inputs, guest: turn.inputGuest },
+                        ...(input.agentMounts ?? []),
                     ],
                 })
                 .pipe(Effect.mapError(fromSandbox('check', 'create-report-vm')))

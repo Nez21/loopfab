@@ -7,6 +7,7 @@ import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { loadInstructions } from './instructions.ts'
 import { refuse, repositoryOf } from './preflight.ts'
+import { loadSkills } from './skills.ts'
 import { STAGES, branchOf } from './stage.ts'
 
 const isWorkItemId = (value: string): boolean => Schema.is(WorkItemId)(value)
@@ -37,6 +38,7 @@ export const builtScope = Effect.fnUntraced(function* (cwd: string, id: string) 
 
     const config = yield* loadConfig(repository, recorded.value.base)
     const instructions = yield* loadInstructions(repository, recorded.value.base)
+    const skills = yield* loadSkills(repository, recorded.value.base)
 
-    return { repository, base: recorded.value.base, head: head.stdout.trim(), config, instructions }
+    return { repository, base: recorded.value.base, head: head.stdout.trim(), config, instructions, skills }
 })

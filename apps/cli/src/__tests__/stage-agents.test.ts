@@ -17,7 +17,7 @@ const BASE = 'version: 1\nagent: { model: model-a, image: image-a, cpus: 4 }\nve
 const settingsOf = (context: Context, text: string, model: Option.Option<string> = Option.none()) =>
     Effect.gen(function* () {
         const { request } = repositoryFixture(context)
-        const source = { config: yield* decodeConfig(text), instructions: {} }
+        const source = { config: yield* decodeConfig(text), instructions: {}, skills: {} }
         const shared = { ...request, model, agentImage: Option.none(), agentTimeoutSeconds: Option.none() }
         const none = Option.none()
 

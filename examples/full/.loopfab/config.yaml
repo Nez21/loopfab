@@ -71,6 +71,13 @@ agent:
 # Extra instructions for the agents of a stage aren't configured here: write
 # them in .loopfab/stages/<stage>.md (spec, build, review or verify). See
 # stages/review.md.
+#
+# Skills for the agents are not set here either: put them in
+# .loopfab/skills/<name>/ for every stage, or in .loopfab/skills/@<stage>/<name>/
+# for one stage, where a skill replaces the shared one of the same name. Each
+# folder needs a SKILL.md whose frontmatter has `name` (the folder name) and
+# `description`. They are read from the base commit and mounted read-only. See
+# skills/@review/threat-model/SKILL.md.
 
 # `loopfab spec`, and spec steps of `loopfab run`.
 spec:
@@ -133,11 +140,18 @@ build:
   # a candidate that does ends as `gate-changed`, and the build prompts name
   # them. .loopfab/ is always protected. Write `**/name` to match a file name
   # in any folder.
+  #
+  # Codex also offers agents the skills in .agents/skills/ and .codex/skills/ of
+  # the tree it works on, so a build could add a skill that its reviewers see.
+  # Protect both folders, and keep a skill either there or in .loopfab/skills/;
+  # in both places it is listed twice.
   # No flag. Default: none.
   protected:
     - "**/tsconfig*.json"
     - "**/*.config.*"
     - "**/.npmrc"
+    - "**/.agents/skills/**"
+    - "**/.codex/skills/**"
 
 # Dependencies for offline VMs. The image should hold the base branch's
 # installed dependencies; when a tree's key files differ, one fetch VM that may

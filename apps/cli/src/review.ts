@@ -155,7 +155,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
             fixSeverity: settings.fixSeverity,
             effort: settings.effort,
             specDirectory: spec.conformance(request.id).directory,
-            ...agentAccess(request, settings.agent, access),
+            ...(yield* agentAccess(request, settings.agent, access)),
         }),
         { workItem: request.id, stage: 'review', step: 'review' },
         (outcome) => outcome._tag,
@@ -176,7 +176,7 @@ export const reviewWork = Effect.fn('cli.review')(function* (request: ReviewRequ
     )
 
     return { id: request.id, outcome } satisfies ReviewResult
-})
+}, Effect.scoped)
 
 const lineRange = (finding: Pick<Finding, 'startLine' | 'endLine'>) =>
     finding.startLine === finding.endLine ? `${finding.startLine}` : `${finding.startLine}-${finding.endLine}`

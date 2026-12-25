@@ -40,6 +40,7 @@ import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
 import { buildSettings, reviewSettings, specSettings, verifySettings } from './settings.ts'
+import { loadSkills } from './skills.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
@@ -270,6 +271,7 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
         yield* checkSubmodules(repository, base)
         const config = yield* loadConfig(repository, base)
         const instructions = yield* loadInstructions(repository, base)
+        const skills = yield* loadSkills(repository, base)
         const workflows = workflowsOf(config)
         const workflow = workflows[request.workflow]
 
@@ -307,6 +309,7 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
             endpoint,
             config,
             instructions,
+            skills,
         }
 
         return { prepared, workflow, recorded }
@@ -356,7 +359,7 @@ const runBuildStep = Effect.fnUntraced(function* (
             revision: isRevision,
         })
         .pipe(Effect.provide(makeGitRunState(prepared.repository, namespace)))
-})
+}, Effect.scoped)
 
 const runReviewStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
@@ -379,7 +382,7 @@ const runReviewStep = Effect.fnUntraced(function* (
             fixSeverity: settings.fixSeverity,
             effort: settings.effort,
             specDirectory: spec.conformance(prepared.workItem.id).directory,
-            ...agentAccess(request, settings.agent, prepared),
+            ...(yield* agentAccess(request, settings.agent, prepared)),
         })
         .pipe(
             Effect.catchTag('ReviewRefused', (refused) =>
@@ -387,7 +390,7 @@ const runReviewStep = Effect.fnUntraced(function* (
             ),
             Effect.provide(makeGitRunState(prepared.repository, namespace)),
         )
-})
+}, Effect.scoped)
 
 const runVerifyStep = Effect.fnUntraced(function* (
     context: WorkflowContext,
@@ -415,13 +418,13 @@ const runVerifyStep = Effect.fnUntraced(function* (
             dependencies: settings.dependencies,
             conformance: Option.some(spec.conformance(id)),
             ...latestDisputes(steps),
-            ...agentAccess(request, settings.agent, prepared),
+            ...(yield* agentAccess(request, settings.agent, prepared)),
         })
         .pipe(Effect.provide(state))
     const recorded = yield* loadVerify(id).pipe(Effect.mapError(stateFailure('load-verify')), Effect.provide(state))
 
     return { outcome, plan: Option.match(recorded, { onNone: () => [], onSome: (run) => run.progress.plan }) }
-})
+}, Effect.scoped)
 
 const verifiedTests = Effect.fnUntraced(function* (context: WorkflowContext, steps: readonly StepRecord[]) {
     const { prepared } = context
@@ -499,7 +502,7 @@ const runSpecStep = Effect.fnUntraced(function* (
             feedback: isRevision ? Option.fromNullishOr(record.feedback) : Option.none(),
         })
         .pipe(Effect.provide(Layer.merge(makeGitRunState(prepared.repository, namespace), makeOpenSpec())))
-})
+}, Effect.scoped)
 
 const isDependencyWait = (step: StepRecord | undefined) => step?.stage === 'approval' && step.dependencies !== undefined
 

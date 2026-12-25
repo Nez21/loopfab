@@ -1,3 +1,5 @@
+import { existsSync, readdirSync } from 'node:fs'
+
 import { describe, expect, it } from '@effect/vitest'
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
 import { StageFailure } from '@loopfab/build'
@@ -273,6 +275,8 @@ const none = Option.none<Ask>()
 
 const runAll = (request: WorkflowRequest, given: WorkflowStations, ask: Option.Option<Ask> = none) =>
     runWorkflow(request, given, ask).pipe(Effect.map((ran) => ran.result))
+
+const skillText = (name: string) => `---\nname: ${name}\ndescription: Use it.\n---\n`
 
 describe('runWorkflow', () => {
     it.effect('runs the feature workflow from spec to build on the spec commit', (context) =>
@@ -1828,6 +1832,53 @@ describe('stage agents in a workflow', () => {
             }
 
             expect(yield* turnArguments(fake.reviewInputs[0]!)).toEqual(['model="model-b"'])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('mounts the skills of each stage and removes them after the run', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context, 'fix')
+            write(fixture.repository, '.loopfab/skills/testing/SKILL.md', skillText('testing'))
+            write(fixture.repository, '.loopfab/skills/@review/threats/SKILL.md', skillText('threats'))
+            commitConfig(fixture)
+            const seen: { guest: string; host: string; skills: string[] }[] = []
+
+            const look = ({ agentMounts = [] }: Pick<BuildInput, 'agentMounts'>) => {
+                for (const { guest, host } of agentMounts) {
+                    seen.push({ guest, host, skills: readdirSync(host) })
+                }
+            }
+
+            const fake = stations(specPublished(1), buildPublished)
+            yield* runAll(
+                fixture.request,
+                {
+                    ...fake.stations,
+                    build: (input) => Effect.suspend(() => (look(input), fake.stations.build(input))),
+                    review: (input) => Effect.suspend(() => (look(input), fake.stations.review(input))),
+                },
+                none,
+            )
+
+            expect(seen.map(({ guest, skills }) => [guest, new Set(skills)])).toEqual([
+                ['/etc/codex/skills', new Set(['testing'])],
+                ['/etc/codex/skills', new Set(['testing', 'threats'])],
+            ])
+            expect(seen.filter(({ host }) => existsSync(host))).toEqual([])
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('refuses a bad skill of a stage before any stage runs', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context)
+            write(fixture.repository, '.loopfab/skills/@deploy/release/SKILL.md', 'x')
+            commitConfig(fixture)
+            const fake = stations(specPublished(1), buildPublished)
+
+            const refused = yield* Effect.flip(runAll(fixture.request, fake.stations, none))
+
+            expect(refused).toMatchObject({ _tag: 'Refused' })
+            expect(fake.specInputs).toHaveLength(0)
         }).pipe(Effect.provide(sandbox)),
     )
 

@@ -14,6 +14,8 @@ export interface CodexOptions {
     readonly instructions?: string
 }
 
+export const SKILLS_DIRECTORY = '/etc/codex/skills'
+
 const DEFAULT_TIMEOUT_MS = 300_000
 
 // JSON leaves U+007F raw, TOML refuses it, and Codex would then take the quoted text as a literal string.

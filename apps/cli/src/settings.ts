@@ -8,6 +8,7 @@ import { CONFIG_PATH, dependencyChangesOf, hasAgentNetwork, protectedOf, require
 import type { RepositoryConfig } from './config.ts'
 import type { AgentStage, StageInstructions } from './instructions.ts'
 import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
+import type { SkillFile, StageSkills } from './skills.ts'
 import { noteModel } from './telemetry.ts'
 
 export const DEFAULTS = {
@@ -45,11 +46,13 @@ export interface AgentSettings {
     readonly agentAllow: readonly AllowedHost[]
     readonly checkImage: string
     readonly instructions?: string
+    readonly skills?: readonly SkillFile[]
 }
 
 interface SettingsSource {
     readonly config: RepositoryConfig
     readonly instructions: StageInstructions
+    readonly skills: StageSkills
 }
 
 interface PathRules {
@@ -130,11 +133,12 @@ const agentSettings = Effect.fnUntraced(function* (
     stage: AgentStage,
     request: Pick<AgentRequest, 'model' | 'agentImage' | 'agentTimeoutSeconds'> &
         Partial<Pick<AgentRequest, 'checkImage'>>,
-    { config, instructions }: SettingsSource,
+    { config, instructions, skills }: SettingsSource,
     checkImage?: string,
 ) {
     const agent = { ...config.agent, ...config[stage]?.agent }
     const text = instructions[stage]
+    const files = skills[stage]
     const model = yield* required(
         [request.model, configured(agent.model)],
         missing('model', '--model', Option.some('LOOPFAB_MODEL'), [`${stage}.agent.model`, 'agent.model']),
@@ -156,6 +160,7 @@ const agentSettings = Effect.fnUntraced(function* (
         agentAllow: agentAllowOf(config, agent.allow),
         checkImage: resolve(request.checkImage ?? Option.none(), checkImage, agentImage),
         ...(text !== undefined && { instructions: text }),
+        ...(files !== undefined && { skills: files }),
     } satisfies AgentSettings
 })
 

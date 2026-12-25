@@ -154,7 +154,7 @@ const reviewAssignment = Effect.fnUntraced(function* (
     target?: { readonly host: string; readonly guest: string },
 ) {
     const sandbox = yield* Sandbox
-    const mounts = [{ host: workspace, guest: WORK }]
+    const mounts = [{ host: workspace, guest: WORK }, ...(input.agentMounts ?? [])]
 
     if (target !== undefined) {
         mounts.push(target)

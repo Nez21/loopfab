@@ -20,6 +20,8 @@ import { loadInstructions } from './instructions.ts'
 import type { StageInstructions } from './instructions.ts'
 import { API_KEY_ENV } from './request.ts'
 import type { AgentRequest, HostRequest } from './request.ts'
+import { loadSkills } from './skills.ts'
+import type { StageSkills } from './skills.ts'
 import { branchOf, runReferenceOf } from './stage.ts'
 import type { Recorded, Stage } from './stage.ts'
 
@@ -34,6 +36,7 @@ export interface Prepared {
     readonly endpoint: URL
     readonly config: RepositoryConfig
     readonly instructions: StageInstructions
+    readonly skills: StageSkills
 }
 
 export const refuse = (reason: string) => Effect.fail(new Refused({ reason }))
@@ -324,6 +327,7 @@ export const preflight = Effect.fn('cli.preflight')(function* (
         yield* checkSubmodules(repository, base)
         const config = yield* loadConfig(repository, base)
         const instructions = yield* loadInstructions(repository, base)
+        const skills = yield* loadSkills(repository, base)
 
         yield* checkChangeFolder(repository, issuePath, base, fixed)
 
@@ -349,6 +353,7 @@ export const preflight = Effect.fn('cli.preflight')(function* (
             endpoint,
             config,
             instructions,
+            skills,
             namespace,
             round,
         } satisfies Prepared & Round

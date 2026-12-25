@@ -46,6 +46,22 @@ const record = loadRun('fixture').pipe(Effect.map(Option.getOrThrow))
 const full = <Input extends object>(input: Input) => ({ ...input, finalReview: true })
 
 describe('full Goldfish review', () => {
+    it.effect('gives the agent mounts to the session, the orchestrator and every reviewer, not the check', (context) =>
+        Effect.gen(function* () {
+            const run = specFixture(context, [draft], { review: { full: stages, turns: pass } })
+            yield* runSpec({ ...full(run.input), agentMounts: [{ host: '/tmp', guest: '/skills' }] }).pipe(
+                Effect.provide(run.layer),
+            )
+            const created = run.events.flatMap((event) => (event._tag === 'Created' ? [event.spec] : []))
+            const holding = created.filter(({ mounts }) => mounts.some(({ guest }) => guest === '/skills'))
+
+            expect(holding.map(({ label }) => label)).toEqual(
+                expect.arrayContaining(['spec-agent', 'review-orchestrator', 'review-critic', 'review-readiness']),
+            )
+            expect(created.filter((spec) => !holding.includes(spec)).map(({ label }) => label)).toEqual(['spec-check'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
     it.effect('keeps Comprehension draft-only, and shares only the selected same-candidate reports', (context) =>
         Effect.gen(function* () {
             const run = specFixture(context, [draft], { review: { full: stages, turns: pass } })

@@ -63,7 +63,7 @@ export const specIssue = Effect.fn('cli.spec')(function* (request: SpecRequest, 
 
         return { id: prepared.workItem.id, resumed: recorded !== undefined, finalReview, result }
     }).pipe(withRefusalWorkItem(prepared.workItem.id))
-})
+}, Effect.scoped)
 
 export const interviewSpec = Effect.fn('cli.spec.interview')(function* <R>(
     request: SpecRequest,

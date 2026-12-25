@@ -63,7 +63,7 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
             maxRepairs: settings.maxRepairs,
             dependencies: settings.dependencies,
             conformance: Option.some(spec.conformance(request.id)),
-            ...agentAccess(request, settings.agent, access),
+            ...(yield* agentAccess(request, settings.agent, access)),
         }),
         { workItem: request.id, stage: 'verify', step: 'verify' },
         (ended) => ended._tag,
@@ -76,7 +76,7 @@ export const verifyWork = Effect.fn('cli.verify')(function* (request: VerifyRequ
         outcome,
         plan: Option.match(recorded, { onNone: () => [], onSome: (run) => run.progress.plan }),
     } satisfies VerifyResult
-})
+}, Effect.scoped)
 
 const identity: Protect = (text) => text
 

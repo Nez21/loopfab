@@ -47,4 +47,4 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
     )
 
     return { id: prepared.workItem.id, round: prepared.round, resumed: Option.isSome(prepared.recorded), result }
-})
+}, Effect.scoped)
