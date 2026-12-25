@@ -1,0 +1,97 @@
+## MODIFIED Requirements
+
+### Requirement: Draw a workflow
+
+`loopfab workflow show <name> --mermaid` SHALL print the workflow as a Mermaid flowchart with a `start` node that leads to the first step, one node per step and one for each of `done` and `stop` that a route names. Routes from one step to the same target SHALL share one arrow, labelled with their outcomes unless all routes of the step go to that target. The main path SHALL have thick arrows and other routes dotted ones.
+
+#### Scenario: Built-in fix
+
+- **WHEN** the user runs `loopfab workflow show fix --mermaid`
+- **THEN** the path `start`, `build`, `review`, `archive`, `done` has thick arrows
+- **AND** a dotted arrow labelled `findings` goes from `review` to `repair`
+
+#### Scenario: Outcomes with one target
+
+- **WHEN** `clean` and `incomplete` of a review step both lead to `archive`, and `findings` leads elsewhere
+- **THEN** one arrow to `archive` is labelled with both outcomes
+
+## ADDED Requirements
+
+### Requirement: Choose the main path
+
+The main path SHALL start at the first step and follow the successful outcome of each step: `published`, `clean`, `passed`, `approved` or `archived`. If these outcomes do not lead to `done`, the main path SHALL be the shortest path from the start to `done`. It SHALL NOT depend on step names.
+
+#### Scenario: Shortcut to done
+
+- **GIVEN** a workflow whose first review routes `clean` to a second review and `incomplete` to `done`
+- **WHEN** the user draws it
+- **THEN** the main path goes through the second review
+
+#### Scenario: Renamed and inserted steps
+
+- **GIVEN** a workflow with its own step names and two review steps in a row
+- **WHEN** the user draws it
+- **THEN** every step is drawn, and both review steps are on the main path with the review colour
+
+#### Scenario: No path to done
+
+- **WHEN** no route of the workflow reaches `done`
+- **THEN** the diagram is still printed, with dotted arrows only
+
+### Requirement: Draw routes back as nodes
+
+A route that returns to a step already passed on the way to it SHALL end in a node of its own that names the step, instead of an arrow to that step. Apart from the link between a spec step and the user, no arrow of the diagram SHALL close a loop.
+
+#### Scenario: Repair returns to review
+
+- **WHEN** the user draws the built-in `feature`
+- **THEN** `repair` leads to a node `↩ review`, and no arrow goes from `repair` to the `review` step
+
+#### Scenario: Step that repeats itself
+
+- **WHEN** a step has a route to itself
+- **THEN** that route ends in a node that names the step
+
+### Requirement: Show where the user answers questions
+
+A spec step without `feedback` SHALL be linked in both directions to a node for the user, labelled as questions and answers. A spec step with `feedback` SHALL say in its label that it may ask the user. Neither SHALL appear when `spec.maxQuestionRounds` is 0.
+
+#### Scenario: Questions in feature
+
+- **WHEN** the user draws the built-in `feature`
+- **THEN** `spec` is linked to a node for the user
+- **AND** the labels of `revise` and `clarify` say that they may ask
+
+#### Scenario: Questions turned off
+
+- **GIVEN** `spec.maxQuestionRounds: 0`
+- **WHEN** the user draws the built-in `feature`
+- **THEN** the diagram has no node for the user and no label about asking
+
+### Requirement: Label and colour the steps
+
+Each step node SHALL show the step name, and its kind and limits where the name does not already say them. A gate with `when.paths` SHALL show its paths, shortened after the second one. Steps SHALL be coloured by kind, and a step that cannot be reached SHALL be marked. Characters that Mermaid treats specially SHALL be escaped.
+
+#### Scenario: Steps of one kind
+
+- **WHEN** the user draws the built-in `feature`
+- **THEN** `build`, `fix` and `repair` have the same colour, and `repair` shows the build stage and its limit of 2 runs
+
+#### Scenario: Glob with special characters
+
+- **WHEN** a gate waits for the path `data/"raw"/**`
+- **THEN** the diagram is valid Mermaid and shows that path
+
+### Requirement: Choose a diagram theme
+
+`--theme` SHALL accept `auto`, `light` and `dark`, with `auto` as the default. `auto` SHALL set only node colours. `light` and `dark` SHALL also set the arrow, text and label colours for a background of that kind. `--theme` without `--mermaid` SHALL exit 2 before anything is printed on stdout. Another value SHALL be rejected like an invalid value of any other flag.
+
+#### Scenario: Dark theme
+
+- **WHEN** the user runs `loopfab workflow show feature --mermaid --theme dark`
+- **THEN** the diagram starts with a Mermaid configuration for a dark background, and its nodes use dark fills with light text
+
+#### Scenario: Theme without a diagram
+
+- **WHEN** the user runs `loopfab workflow show feature --theme dark`
+- **THEN** it exits 2 and says that `--theme` needs `--mermaid`
