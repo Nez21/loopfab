@@ -95,7 +95,7 @@ const shellScript = (command: string) =>
     /^\/bin\/(?:sh|bash)[ \t]+-lc[ \t]+(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)")$/.exec(command)
 
 const machineOnlyKeys = new Set(['durationMs', 'usage'])
-const successfulStageOutcomes = new Set(['published', 'clean', 'passed', 'archived', 'skipped'])
+const successfulStageOutcomes = new Set(['published', 'clean', 'passed', 'archived', 'skipped', 'scored'])
 
 const humanLines = (
     prefix: ReturnType<typeof humanPrefix>,

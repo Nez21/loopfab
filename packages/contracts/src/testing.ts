@@ -2,11 +2,13 @@ import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { Agent } from './agent.ts'
 import type { AgentError, Quota, TranscriptSink, TurnReport } from './agent.ts'
+import { logInputProblem } from './log.ts'
 import { RunConflict, RunState, RunStateError, isRunFilePath } from './run-state.ts'
 import type { StoredRun } from './run-state.ts'
+import { Scores, ScoresError } from './scores.ts'
 import { Spec, listProblems } from './spec.ts'
 import type { SpecError, SpecProblem } from './spec.ts'
-import { Telemetry, TelemetryError, telemetryInputProblem } from './telemetry.ts'
+import { Telemetry, TelemetryError } from './telemetry.ts'
 import { TranscriptError, Transcripts, transcriptInputProblem } from './transcripts.ts'
 import { WorkItemId } from './work-item.ts'
 import type { WorkItem } from './work-item.ts'
@@ -77,7 +79,7 @@ export const makeTelemetryFake = (): Layer.Layer<Telemetry> =>
         return {
             append: (id, entry) =>
                 Effect.suspend(() => {
-                    const problem = telemetryInputProblem(id, entry)
+                    const problem = logInputProblem(id, entry)
 
                     if (problem !== undefined) {
                         return Effect.fail(new TelemetryError({ operation: 'validate', id, detail: problem }))
@@ -90,6 +92,23 @@ export const makeTelemetryFake = (): Layer.Layer<Telemetry> =>
             read: (id) =>
                 Effect.sync(() => Option.fromNullishOr(logs.get(id)).pipe(Option.map(({ entries }) => [...entries]))),
             list: Effect.sync(() => [...logs].map(([id, { appendedAt }]) => ({ id, appendedAt }))),
+        }
+    })
+
+export const makeScoresFake = (): Layer.Layer<Scores> =>
+    Layer.sync(Scores, () => {
+        const logs = new Map<string, readonly string[]>()
+
+        return {
+            append: (id, entry) =>
+                Effect.suspend(() => {
+                    const problem = logInputProblem(id, entry)
+
+                    return problem === undefined
+                        ? Effect.sync(() => void logs.set(id, [...(logs.get(id) ?? []), entry]))
+                        : Effect.fail(new ScoresError({ operation: 'validate', id, detail: problem }))
+                }),
+            read: (id) => Effect.sync(() => Option.fromNullishOr(logs.get(id))),
         }
     })
 

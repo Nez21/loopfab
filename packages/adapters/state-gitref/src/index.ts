@@ -302,5 +302,6 @@ export const makeGitRunState = (repository: string, stage: string): Layer.Layer<
     })
 }
 
+export { makeGitScores } from './scores.ts'
 export { makeGitTelemetry } from './telemetry.ts'
 export { makeGitTranscripts } from './transcripts.ts'

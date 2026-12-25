@@ -54,6 +54,7 @@ describe('JSON command output', () => {
                             build: () => Effect.die('unexpected build'),
                             archive: () => Effect.die('unexpected archive'),
                             script: () => Effect.die('unexpected script'),
+                            score: () => Effect.die('unexpected score'),
                             verify: () => Effect.die('unexpected verify'),
                             review: () => Effect.die('unexpected review'),
                             spec: (input) => {
@@ -255,6 +256,7 @@ describe('JSON command output', () => {
                                 }),
                             archive: () => Effect.die('unexpected archive'),
                             script: () => Effect.die('unexpected script'),
+                            score: () => Effect.die('unexpected score'),
                             verify: () => Effect.die('unexpected verify'),
                             review: () => Effect.die('unexpected review'),
                             spec: () => Effect.die('unexpected spec'),
@@ -326,6 +328,7 @@ describe('JSON command output', () => {
                         build: unexpectedStation,
                         archive: unexpectedStation,
                         script: unexpectedStation,
+                        score: unexpectedStation,
                         verify: unexpectedStation,
                         review: unexpectedStation,
                         ask: Option.none(),

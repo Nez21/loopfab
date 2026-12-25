@@ -12,13 +12,14 @@ import { STAGES, branchOf } from './stage.ts'
 
 const isWorkItemId = (value: string): boolean => Schema.is(WorkItemId)(value)
 
-const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
+export const unreadable = (failure: { readonly operation: string; readonly detail?: string | undefined }) =>
     new Refused({ reason: `cannot read the build run: ${failure.detail ?? failure.operation}` })
 
-export const builtScope = Effect.fnUntraced(function* (cwd: string, id: string) {
-    if (!isWorkItemId(id)) {
-        return yield* refuse(`${id} is not a valid work item id`)
-    }
+export const validWorkItemId = (id: string) =>
+    isWorkItemId(id) ? Effect.void : refuse(`${id} is not a valid work item id`)
+
+export const builtCommits = Effect.fnUntraced(function* (cwd: string, id: string) {
+    yield* validWorkItemId(id)
 
     const repository = yield* repositoryOf(cwd)
     const recorded = yield* STAGES.build
@@ -36,9 +37,14 @@ export const builtScope = Effect.fnUntraced(function* (cwd: string, id: string) 
         return yield* refuse(`${id} has no published build: ${branch} does not exist`)
     }
 
-    const config = yield* loadConfig(repository, recorded.value.base)
-    const instructions = yield* loadInstructions(repository, recorded.value.base)
-    const skills = yield* loadSkills(repository, recorded.value.base)
+    return { repository, base: recorded.value.base, head: head.stdout.trim(), issue: recorded.value.issue }
+})
 
-    return { repository, base: recorded.value.base, head: head.stdout.trim(), config, instructions, skills }
+export const builtScope = Effect.fnUntraced(function* (cwd: string, id: string) {
+    const { repository, base, head } = yield* builtCommits(cwd, id)
+    const config = yield* loadConfig(repository, base)
+    const instructions = yield* loadInstructions(repository, base)
+    const skills = yield* loadSkills(repository, base)
+
+    return { repository, base, head, config, instructions, skills }
 })

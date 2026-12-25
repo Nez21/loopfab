@@ -1,4 +1,5 @@
 import { Effect } from 'effect'
+import { parseDocument } from 'yaml'
 
 import { Refused } from './errors.ts'
 import { gitBytes } from './git.ts'
@@ -10,6 +11,7 @@ export interface BaseFile {
     readonly isExecutable: boolean
 }
 
+const FRONTMATTER = /^---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)/s
 const ENTRY = /^(\d{6}) (\w+) ([0-9a-f]+) +(\d+|-)\t(.*)$/s
 
 export const refusePath = (path: string, reason: string) => Effect.fail(new Refused({ reason: `${path}: ${reason}` }))
@@ -17,7 +19,7 @@ export const refusePath = (path: string, reason: string) => Effect.fail(new Refu
 const read = (repository: string, path: string, args: readonly string[]) =>
     gitBytes(repository, args).pipe(
         Effect.flatMap(({ code, stdout }) =>
-            code === 0 ? Effect.succeed(stdout) : refusePath(path, 'cannot be read from the base commit'),
+            code === 0 ? Effect.succeed(stdout) : refusePath(path, 'cannot be read from its commit'),
         ),
     )
 
@@ -59,3 +61,20 @@ export const decodeUtf8 = (path: string, bytes: Uint8Array) =>
         try: () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
         catch: () => new Refused({ reason: `${path}: is not UTF-8 text` }),
     })
+
+export const readFrontmatter = Effect.fnUntraced(function* (path: string, text: string) {
+    const [matched = '', header] = FRONTMATTER.exec(text) ?? []
+
+    if (header === undefined) {
+        return yield* refusePath(path, 'needs YAML frontmatter between `---` lines')
+    }
+
+    const document = parseDocument(header, { uniqueKeys: true, merge: false, schema: 'core' })
+    const [error] = document.errors
+
+    if (error !== undefined) {
+        return yield* refusePath(path, (error.message.split('\n', 1)[0] ?? '').replace(/:$/, ''))
+    }
+
+    return { document, body: text.slice(matched.length) }
+})

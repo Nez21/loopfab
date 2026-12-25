@@ -24,6 +24,7 @@
     "@loopfab/dependencies": "workspace:*",
     "@loopfab/review": "workspace:*",
     "@loopfab/sandbox": "workspace:*",
+    "@loopfab/score": "workspace:*",
     "@loopfab/script": "workspace:*",
     "@loopfab/spec": "workspace:*",
     "@loopfab/spec-egm-openspec": "workspace:*",

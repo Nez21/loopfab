@@ -326,6 +326,24 @@ verify:
   # Flag --max-repairs. Default 1.
   maxRepairs: 1
 
+# `loopfab score <id>` judges the last build of a run with the scorers in
+# `.loopfab/scorers/<name>.md`. It runs only when you call it, and a low score
+# changes nothing. Scorers and this section are read from the commit at HEAD, so
+# commit a changed rubric first, then score older runs with it.
+#
+# A scorer has `labels` (2 to 20, each with a `score` from 0 to 1), a
+# `passingScore` and a rubric. `target: spec`, `build`, `review` or `verify` also
+# shows the judge the kept turns of that stage; the default `change` doesn't.
+#
+# One score says little, because a judge can answer differently next time. Run
+# a scorer several times and compare the means in `loopfab stats <id>`.
+score:
+  # Same keys and order as the other `agent:` sections; the rest comes from
+  # `agent:`. Stage instructions and skills don't reach the judge. A model may
+  # favour its own work, so use another one than the build stage if you can.
+  agent:
+    model: gpt-6.1-terra
+
 # Commit messages for what loopfab commits. Each is one line; `{id}` becomes
 # the work item ID. Defaults: spec `loopfab spec: {id}`, build `loopfab: {id}`,
 # tests `loopfab acceptance tests for {id}`, archive `loopfab archive: {id}`.

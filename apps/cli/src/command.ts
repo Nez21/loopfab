@@ -20,6 +20,9 @@ import { reviewPreview, reviewExitCode, reviewOutputLines, reviewResultLines, re
 import type { Review } from './review.ts'
 import { runIssue } from './run.ts'
 import type { Build } from './run.ts'
+import { scoreOutcome, scoreWork } from './score.ts'
+import type { Score, ScorerResult } from './score.ts'
+import { isPassing } from './scores.ts'
 import { DEFAULTS } from './settings.ts'
 import { interviewSpec } from './spec.ts'
 import type { SpecStation } from './spec.ts'
@@ -54,6 +57,7 @@ export interface Stations {
     readonly review: Review
     readonly archive: Archive
     readonly script: Script
+    readonly score: Score
     readonly verify: Verify
     readonly ask: Option.Option<Ask<Prompt.Environment>>
 }
@@ -129,6 +133,26 @@ const agentRequest = (flags: AgentFlags, key: AgentRequest['key']) => {
         dns: flags.dns,
         dnsAllowPrivate: flags.dnsAllowPrivate,
     }
+}
+
+const scoreLines = (result: ScorerResult, protect: Protect): string => {
+    if (result._tag === 'scored') {
+        const { entry, storeProblem } = result
+
+        return [
+            protect(
+                `${entry.scorer}: ${entry.label} (score ${entry.score}, ${isPassing(entry) ? 'passing' : 'not passing'})`,
+            ),
+            ...protect(entry.reason)
+                .split('\n')
+                .map((line) => `  ${line}`),
+            ...(storeProblem === undefined ? [] : [`  not stored: ${protect(storeProblem)}`]),
+        ].join('\n')
+    }
+
+    return result._tag === 'quota'
+        ? `${result.scorer}: quota reached; score the rest later with ${result.remaining.map((name) => `--scorer ${name}`).join(' ')}`
+        : `${result.scorer}: not scored: ${protect(result.reason)}`
 }
 
 const endRefused = (refused: Refused, workItem = refused.workItem) =>
@@ -895,7 +919,66 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
     ).pipe(Command.withDescription('Verify a published build with acceptance tests written from its spec scenarios'))
 
+    const score = Command.make(
+        'score',
+        {
+            json: jsonFlag,
+            id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a run with a published build')),
+            scorer: Flag.String('scorer').pipe(
+                Flag.withDescription('Run only this scorer; may be repeated (default all)'),
+                Flag.atLeast(0),
+            ),
+            issue: Flag.String('issue').pipe(
+                Flag.withDescription('Markdown issue file, for a run without a spec change or transcripts'),
+                Flag.optional,
+            ),
+            agentTimeout: agentFlags.agentTimeout,
+            baseUrl: agentFlags.baseUrl,
+            model: agentFlags.model,
+            agentImage: agentFlags.agentImage,
+            dns: agentFlags.dns,
+            dnsAllowPrivate: agentFlags.dnsAllowPrivate,
+        },
+        (flags) =>
+            runWithOutput(flags.json, 'score', write, (key) =>
+                Effect.gen(function* () {
+                    const results = yield* scoreWork(
+                        {
+                            cwd: process.cwd(),
+                            id: flags.id,
+                            baseUrl: flags.baseUrl,
+                            key,
+                            model: flags.model,
+                            agentImage: flags.agentImage,
+                            agentTimeoutSeconds: flags.agentTimeout,
+                            dns: flags.dns,
+                            dnsAllowPrivate: flags.dnsAllowPrivate,
+                            scorers: flags.scorer,
+                            issue: flags.issue,
+                        },
+                        stations.score,
+                        (result) => output.log((protect) => scoreLines(result, protect)),
+                    ).pipe(Effect.catchTag('Refused', (refused) => endRefused(refused, flags.id)))
+                    yield* output.log(`show: loopfab stats ${flags.id}`)
+
+                    return { workItem: flags.id, ...scoreOutcome(results) }
+                }),
+            ),
+    ).pipe(Command.withDescription('Judge a published build with the scorers of the repository'))
+
     return Command.make('loopfab').pipe(
-        Command.withSubcommands([run, spec, build, review, verify, workflow, status, stats, transcript, evidence]),
+        Command.withSubcommands([
+            run,
+            spec,
+            build,
+            review,
+            verify,
+            score,
+            workflow,
+            status,
+            stats,
+            transcript,
+            evidence,
+        ]),
     )
 }

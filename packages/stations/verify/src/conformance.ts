@@ -1,11 +1,11 @@
 import {
+    changeInputs,
     locateQuote,
     prepareHeadWorkspace,
     prepareTurnInput,
     reportTurn,
     runGit,
     scratchDirectory,
-    git,
 } from '@loopfab/attempt'
 import type { ReportTurnInput } from '@loopfab/attempt'
 import type { SpecConformance } from '@loopfab/contracts'
@@ -156,8 +156,6 @@ const conformancePrompt = (guidance: string, isDiffOmitted: boolean, acceptance:
         '- "suggestion" (optional): how to fix it',
     ].join('\n')
 
-const MAX_DIFF_BYTES = 1024 * 1024
-
 interface ScenarioVerdict {
     readonly id: string
     readonly capability: string
@@ -177,38 +175,14 @@ export interface ConformanceTurn {
     readonly scenarios: readonly ScenarioVerdict[]
 }
 
-const changedFiles = (output: Buffer) => {
-    const parts = output.toString('utf8').split('\0')
-    const files: { status: string; path: string }[] = []
-
-    for (let index = 0; index + 1 < parts.length; index += 2) {
-        files.push({ status: parts[index] ?? '', path: parts[index + 1] ?? '' })
-    }
-
-    return files
-}
-
 export const checkConformance = Effect.fnUntraced(function* (turn: ConformanceTurn) {
-    const { source, base, head } = turn
-    const diff = yield* git('check', source, 'conformance-diff', ['diff', '--no-color', '--no-ext-diff', base, head])
-    const isDiffOmitted = diff.length > MAX_DIFF_BYTES
-    const names = yield* git('check', source, 'conformance-files', [
-        'diff',
-        '--name-status',
-        '--no-renames',
-        '-z',
-        base,
-        head,
-    ])
+    const { source, head } = turn
+    const { files, isDiffOmitted } = yield* changeInputs(source, 'conformance', turn)
     const directory = yield* scratchDirectory
     const workspace = yield* prepareHeadWorkspace(turn.repository, directory, head)
     const inputs = yield* prepareTurnInput(
         directory,
-        new Map([
-            ['diff.patch', isDiffOmitted ? '' : diff.toString('utf8')],
-            ['files.json', JSON.stringify(changedFiles(names))],
-            ['scenarios.json', JSON.stringify(turn.scenarios)],
-        ]),
+        new Map<string, string>([...files, ['scenarios.json', JSON.stringify(turn.scenarios)]]),
     )
     const reported = yield* reportTurn(turn.input, {
         label: 'verify-conformance',

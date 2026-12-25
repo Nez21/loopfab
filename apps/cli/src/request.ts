@@ -60,3 +60,13 @@ export interface VerifyRequest extends HostRequest {
     }
     readonly maxRepairs: Option.Option<number>
 }
+
+export interface ScoreRequest extends HostRequest {
+    readonly cwd: string
+    readonly id: string
+    readonly model: Option.Option<string>
+    readonly agentImage: Option.Option<string>
+    readonly agentTimeoutSeconds: Option.Option<number>
+    readonly scorers: readonly string[]
+    readonly issue: Option.Option<string>
+}

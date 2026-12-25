@@ -7,7 +7,7 @@ import { Effect, Option } from 'effect'
 import { CONFIG_PATH, dependencyChangesOf, hasAgentNetwork, protectedOf, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import type { AgentStage, StageInstructions } from './instructions.ts'
-import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
+import type { AgentRequest, ReviewRequest, RunRequest, ScoreRequest, SpecRequest, VerifyRequest } from './request.ts'
 import type { SkillFile, StageSkills } from './skills.ts'
 import { noteModel } from './telemetry.ts'
 import type { ScriptStep } from './workflow.ts'
@@ -132,15 +132,15 @@ const agentAllowOf = (config: RepositoryConfig, allow: readonly string[] | undef
     allowOf(allow ?? (hasAgentNetwork(config) ? (config.dependencies?.fetch.allow ?? []) : []))
 
 const agentSettings = Effect.fnUntraced(function* (
-    stage: AgentStage,
+    stage: AgentStage | 'score',
     request: Pick<AgentRequest, 'model' | 'agentImage' | 'agentTimeoutSeconds'> &
         Partial<Pick<AgentRequest, 'checkImage'>>,
     { config, instructions, skills }: SettingsSource,
     checkImage?: string,
 ) {
     const agent = { ...config.agent, ...config[stage]?.agent }
-    const text = instructions[stage]
-    const files = skills[stage]
+    const text = stage === 'score' ? undefined : instructions[stage]
+    const files = stage === 'score' ? undefined : skills[stage]
     const model = yield* required(
         [request.model, configured(agent.model)],
         missing('model', '--model', Option.some('LOOPFAB_MODEL'), [`${stage}.agent.model`, 'agent.model']),
@@ -249,3 +249,6 @@ export const verifySettings = Effect.fnUntraced(function* (request: VerifyReques
         dependencies: dependencyInputOf(config),
     }
 })
+
+export const scoreSettings = (request: ScoreRequest, config: RepositoryConfig) =>
+    agentSettings('score', request, { config, instructions: {}, skills: {} })

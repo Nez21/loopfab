@@ -25,13 +25,9 @@ export type {
     SpecScenario,
     SpecScenarios,
 } from './spec.ts'
-export {
-    Telemetry,
-    TelemetryError,
-    telemetryInputProblem,
-    telemetryReferencePrefix,
-    type TelemetryLog,
-} from './telemetry.ts'
+export { logInputProblem } from './log.ts'
+export { Scores, ScoresError, scoresReferencePrefix } from './scores.ts'
+export { Telemetry, TelemetryError, telemetryReferencePrefix, type TelemetryLog } from './telemetry.ts'
 export { TranscriptError, Transcripts, transcriptInputProblem, transcriptReferencePrefix } from './transcripts.ts'
 export { EventReporter, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
 export type { EventResult, EventSource, RunEvent } from './events.ts'

@@ -4,6 +4,7 @@ import { runArchive } from '@loopfab/archive'
 import { runBuild } from '@loopfab/build'
 import { runReview } from '@loopfab/review'
 import { SandboxLive } from '@loopfab/sandbox'
+import { scoreChange } from '@loopfab/score'
 import { runScript } from '@loopfab/script'
 import { runSpec } from '@loopfab/spec'
 import { runVerify } from '@loopfab/verify'
@@ -26,6 +27,7 @@ makeCli(
         verify: runVerify,
         archive: runArchive,
         script: runScript,
+        score: scoreChange,
         ask: interactive ? Option.some(askInTerminal) : Option.none(),
     },
     write,

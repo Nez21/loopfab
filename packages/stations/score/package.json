@@ -1,0 +1,32 @@
+{
+  "name": "@loopfab/score",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Judges a finished change against a rubric for Loopfab",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run --exclude '**/__tests__/acceptance/**'",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@loopfab/attempt": "workspace:*",
+    "@loopfab/sandbox": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@loopfab/contracts": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "nx": {
+    "tags": [
+      "type:station"
+    ]
+  }
+}

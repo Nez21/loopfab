@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { Effect } from 'effect'
-import { parseDocument } from 'yaml'
 
-import { decodeUtf8, listBaseFiles, readBaseFile, refusePath } from './base-files.ts'
+import { decodeUtf8, listBaseFiles, readBaseFile, readFrontmatter, refusePath } from './base-files.ts'
 import type { BaseFile } from './base-files.ts'
 import { Refused } from './errors.ts'
 import { AGENT_STAGES } from './instructions.ts'
@@ -20,7 +19,6 @@ const MAX_NAME = 64
 const MAX_DESCRIPTION = 1024
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const FRONTMATTER = /^---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)/s
 
 export interface SkillFile {
     readonly path: string
@@ -73,18 +71,7 @@ const locate = Effect.fnUntraced(function* (path: string) {
 })
 
 const checkSkillFile = Effect.fnUntraced(function* (path: string, name: string, bytes: Uint8Array) {
-    const [, header] = FRONTMATTER.exec(yield* decodeUtf8(path, bytes)) ?? []
-
-    if (header === undefined) {
-        return yield* refusePath(path, 'needs YAML frontmatter between `---` lines')
-    }
-
-    const document = parseDocument(header, { uniqueKeys: true, merge: false, schema: 'core' })
-    const [error] = document.errors
-
-    if (error !== undefined) {
-        return yield* refusePath(path, (error.message.split('\n', 1)[0] ?? '').replace(/:$/, ''))
-    }
+    const { document } = yield* readFrontmatter(path, yield* decodeUtf8(path, bytes))
 
     if (document.get('name') !== name) {
         return yield* refusePath(path, `name must be the folder name, "${name}"`)

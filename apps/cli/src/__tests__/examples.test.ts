@@ -5,6 +5,7 @@ import { Effect } from 'effect'
 
 import { decodeConfig, protectedOf, workflowsOf } from '../config.ts'
 import { loadInstructions } from '../instructions.ts'
+import { loadScorers } from '../scorers.ts'
 import { DEFAULTS } from '../settings.ts'
 import { loadSkills } from '../skills.ts'
 import { DEFAULT_MAX_STEPS } from '../workflow.ts'
@@ -49,6 +50,7 @@ describe('configuration examples', () => {
             expect(config.review?.effort).toBe(DEFAULTS.reviewEffort)
             expect(config.verify?.acceptance?.timeoutSeconds).toBe(DEFAULTS.acceptanceTimeoutSeconds)
             expect(config.verify?.maxRepairs).toBe(DEFAULTS.verifyMaxRepairs)
+            expect(config.score?.agent?.model).toBeDefined()
             expect(config.workflows?.['reviewed']?.maxSteps).toBe(DEFAULT_MAX_STEPS)
             expect(Object.keys(workflowsOf(config)).toSorted((left, right) => left.localeCompare(right))).toEqual([
                 'audited',
@@ -101,6 +103,25 @@ describe('configuration examples', () => {
 
             expect(build).toBeUndefined()
             expect(review?.map((file) => file.path)).toEqual(['threat-model/SKILL.md'])
+        }),
+    )
+
+    it.effect('loads the example scorers', (context) =>
+        Effect.gen(function* () {
+            const { repository, git } = repositoryFixture(context)
+            const paths = ['scope', 'test-first'].map((name) => `.loopfab/scorers/${name}.md`)
+
+            for (const path of paths) {
+                write(repository, path, example(`full/${path}`))
+            }
+
+            git('add', '.loopfab')
+            git('commit', '-m', 'scorers')
+
+            expect(yield* loadScorers(repository, git('rev-parse', 'HEAD'))).toMatchObject([
+                { name: 'scope', target: 'change', passingScore: 1 },
+                { name: 'test-first', target: 'build', passingScore: 0.5 },
+            ])
         }),
     )
 })

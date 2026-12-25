@@ -1,3 +1,4 @@
+export { changeInputs } from './change.ts'
 export { makeCommit, publishTree, reportCheck, runCheck, runInterpretedCheck } from './check.ts'
 export { checkDependencies } from './dependencies.ts'
 export type { CheckDependencies } from './dependencies.ts'

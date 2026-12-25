@@ -1,8 +1,6 @@
 import { Context, Schema } from 'effect'
 import type { Effect, Option } from 'effect'
 
-import { WorkItemId } from './work-item.ts'
-
 export interface TelemetryLog {
     readonly id: string
     readonly appendedAt: number
@@ -13,11 +11,6 @@ export class TelemetryError extends Schema.TaggedError<TelemetryError>()('teleme
     id: Schema.optionalKey(Schema.String),
     detail: Schema.optionalKey(Schema.String),
 }) {}
-
-const isWorkItemId = Schema.is(WorkItemId)
-
-export const telemetryInputProblem = (id: string, entry: string): string | undefined =>
-    isWorkItemId(id) ? (/[\r\n]/.test(entry) ? 'entry contains a newline' : undefined) : 'invalid work item ID'
 
 export const telemetryReferencePrefix = 'refs/loopfab/telemetry/'
 

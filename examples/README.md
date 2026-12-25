@@ -2,10 +2,10 @@
 
 Copy a folder's `.loopfab/` into the root of your repository and commit it: loopfab reads settings from the run's base commit, not the worktree.
 
-| Folder                 | Shows                                                                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`minimal/`](minimal/) | the three settings most repositories need: model, agent image and build check                                                                   |
-| [`full/`](full/)       | every key of `.loopfab/config.yaml` with its flag, environment variable and default, a custom workflow with an approval gate, and a review rule |
+| Folder                 | Shows                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`minimal/`](minimal/) | the three settings most repositories need: model, agent image and build check                                                                                |
+| [`full/`](full/)       | every key of `.loopfab/config.yaml` with its flag, environment variable and default, a custom workflow with an approval gate, a review rule, and two scorers |
 
 The spec stage (`loopfab spec` and the `feature` workflow) also needs an OpenSpec project: run `openspec init` in the repository and commit `openspec/`. Without one the run exits 2 before any VM starts.
 

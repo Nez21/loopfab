@@ -1,8 +1,8 @@
 import { EFFORT_MODES, SEVERITIES } from '@loopfab/review'
-import { Effect, Option, Schema, SchemaIssue } from 'effect'
+import { Effect, Option, Schema } from 'effect'
 import { parseDocument } from 'yaml'
 
-import { Count, HostPort, Seconds, Text, VmSize } from './config-fields.ts'
+import { Count, HostPort, Seconds, Text, VmSize, describeIssues } from './config-fields.ts'
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { agentSkillPaths, pathGroupProblems, resolvePaths } from './paths.ts'
@@ -79,6 +79,8 @@ const VerifyConfig = Schema.Struct({
     maxRepairs: Schema.optionalKey(Count),
 })
 
+const ScoreConfig = Schema.Struct({ agent: Schema.optionalKey(AgentConfig) })
+
 const DEPENDENCY_CHANGES = ['deny', 'approve', 'allow'] as const
 export type DependencyChanges = (typeof DEPENDENCY_CHANGES)[number]
 
@@ -111,6 +113,7 @@ export const RepositoryConfig = Schema.Struct({
     build: Schema.optionalKey(BuildConfig),
     review: Schema.optionalKey(ReviewConfig),
     verify: Schema.optionalKey(VerifyConfig),
+    score: Schema.optionalKey(ScoreConfig),
     dependencies: Schema.optionalKey(DependenciesConfig),
     commits: Schema.optionalKey(CommitsConfig),
     transcripts: Schema.optionalKey(Schema.Boolean),
@@ -125,16 +128,6 @@ const ConfigFile = Schema.Struct({ ...RepositoryConfig.fields, workflows: Schema
 export const EMPTY_CONFIG: RepositoryConfig = { version: 1 }
 
 export const refuse = (reason: string) => Effect.fail(new Refused({ reason: `${CONFIG_PATH}: ${reason}` }))
-
-const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1()
-
-const describeIssue = (issue: { readonly message: string; readonly path?: readonly unknown[] }) => {
-    const path = (issue.path ?? []).map((segment) =>
-        String(typeof segment === 'object' && segment !== null && 'key' in segment ? segment.key : segment),
-    )
-
-    return path.length === 0 ? issue.message : `${path.join('.')}: ${issue.message}`
-}
 
 const parseYaml = (text: string) => {
     const document = parseDocument(text, { uniqueKeys: true, merge: false, schema: 'core', prettyErrors: true })
@@ -163,7 +156,7 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
         Effect.mapError(
             (error) =>
                 new Refused({
-                    reason: `${CONFIG_PATH}: ${formatIssues(error.issue).issues.map(describeIssue).join('; ')}`,
+                    reason: `${CONFIG_PATH}: ${describeIssues(error.issue)}`,
                 }),
         ),
     )

@@ -1,8 +1,11 @@
-import { Telemetry } from '@loopfab/contracts'
-import type { TelemetryError } from '@loopfab/contracts'
+import { Scores, Telemetry } from '@loopfab/contracts'
+import type { ScoresError, TelemetryError } from '@loopfab/contracts'
 import { Effect, Option, Schema } from 'effect'
 
 import { Refused } from './errors.ts'
+import { escapeDisplay } from './output.ts'
+import { ScoreStore, decodeScore, isPassing } from './scores.ts'
+import type { ScoreEntry } from './scores.ts'
 import { repositoryOf } from './status.ts'
 import { TelemetryStore, decodeEntry } from './telemetry.ts'
 import type { TelemetryEntry } from './telemetry.ts'
@@ -157,7 +160,49 @@ const stepLines = (entries: readonly TelemetryEntry[]) => {
     )
 }
 
-const showLog = (id: string, isJson: boolean) =>
+const cannotReadScores = (failure: ScoresError) =>
+    new Refused({ reason: `cannot read scores: ${failure.detail ?? failure.operation}` })
+
+const scoreLines = (entries: readonly ScoreEntry[]) =>
+    Map.groupBy(entries, ({ scorer, version, model, commit }) => JSON.stringify([scorer, version, model, commit]))
+        .values()
+        .map((group) => {
+            const latest = group.at(-1)!
+            const mean = sum(group.map(({ score }) => score)) / group.length
+
+            return [
+                latest.scorer,
+                `version ${latest.version.slice(0, 12)}`,
+                `model ${latest.model}`,
+                `commit ${latest.commit.slice(0, 12)}`,
+                `${group.length} scores`,
+                `mean ${mean.toFixed(2)}`,
+                `${group.filter((entry) => isPassing(entry)).length} passed`,
+                `latest ${latest.label}`,
+            ]
+                .map((field) => escapeDisplay(field))
+                .join('\t')
+        })
+        .toArray()
+
+const scoreSection = (repository: string, id: string) =>
+    Effect.gen(function* () {
+        const store = yield* ScoreStore
+        const stored = yield* Effect.flatMap(Scores, (scores) => scores.read(id)).pipe(
+            Effect.provide(store(repository)),
+            Effect.mapError(cannotReadScores),
+        )
+        const lines = Option.getOrElse(stored, () => [])
+        const entries = lines.flatMap((line) => Option.toArray(decodeScore(line)))
+        const skipped = lines.length - entries.length
+
+        return {
+            lines: entries.length === 0 ? [] : ['scores', ...scoreLines(entries).map((line) => '  ' + line)],
+            warnings: skipped === 0 ? [] : [`warning: skipped ${skipped} unreadable scores of ${id}`],
+        } satisfies StatsResult
+    })
+
+const showLog = (repository: string, id: string, isJson: boolean) =>
     Effect.gen(function* () {
         const telemetry = yield* Telemetry
         const stored = yield* telemetry.read(id).pipe(Effect.mapError(unreadable))
@@ -171,6 +216,7 @@ const showLog = (id: string, isJson: boolean) =>
         }
 
         const { entries, warnings } = decodeAll(id, stored.value)
+        const scores = yield* scoreSection(repository, id)
         const turns = entries.flatMap((entry) => entry.turns)
         const checks = entries.flatMap((entry) => entry.checks)
         const configs = unique(
@@ -186,8 +232,9 @@ const showLog = (id: string, isJson: boolean) =>
                 ['total', `${turns.length} turns`, tokens(turns), turnTime(turns), checkPart(checks)].join('\t'),
                 `models\t${modelsOf(turns)}`,
                 `configs\t${configs.join(', ')}`,
+                ...scores.lines,
             ],
-            warnings,
+            warnings: [...warnings, ...scores.warnings],
         } satisfies StatsResult
     })
 
@@ -197,6 +244,6 @@ export const showStats = Effect.fn('cli.stats')(function* (cwd: string, id: Opti
 
     return yield* Option.match(id, {
         onNone: () => listLogs,
-        onSome: (value) => showLog(value, isJson),
+        onSome: (value) => showLog(repository, value, isJson),
     }).pipe(Effect.provide(store(repository)))
 })
