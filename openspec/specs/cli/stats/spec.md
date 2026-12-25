@@ -110,3 +110,13 @@ A telemetry append that fails SHALL print one warning on stderr naming the work 
 - **GIVEN** a work item with three entries
 - **WHEN** the user runs `loopfab stats fix-widget --json`
 - **THEN** stdout has three lines, each one JSON entry
+
+### Requirement: Show zero tokens without agent turns
+
+`loopfab stats` SHALL show token totals of zero where no agent turn ran, and SHALL show them as unknown only when turns ran and none reported usage.
+
+#### Scenario: Archive step
+
+- **GIVEN** a workflow run whose `archive` step ran one check and no agent turn
+- **WHEN** the user runs `loopfab stats <id>`
+- **THEN** its line shows `0 turns` with `in 0`, `cached 0` and `out 0`
