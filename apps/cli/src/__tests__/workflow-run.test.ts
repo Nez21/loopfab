@@ -1737,3 +1737,41 @@ describe('review steps', () => {
         expect(describeStepRun(run)).toBe('step review (review): 1 finding(s), 1 group(s)')
     })
 })
+
+describe('workflows that extend a built-in', () => {
+    it.effect('pauses at a gate added to feature and then takes the built-in routes', (context) =>
+        Effect.gen(function* () {
+            const fixture = workflowFixture(context)
+            write(
+                fixture.repository,
+                '.loopfab/config.yaml',
+                'version: 1\nworkflows:\n  feature:\n    extends: feature\n    steps:\n' +
+                    '      spec: { on: { published: approve } }\n' +
+                    '      approve: { gate: approval, on: { approved: build, rejected: revise } }\n',
+            )
+            fixture.git('add', '.loopfab')
+            fixture.git('commit', '-m', 'config')
+            const { request, record } = fixture
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(request, fake.stations, none)).toMatchObject({
+                _tag: 'awaiting-approval',
+                step: 'approve',
+            })
+            expect(fake.buildInputs).toHaveLength(0)
+
+            const result = yield* runAll({ ...request, answers: Option.some('yes\n') }, fake.stations, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(record().steps.map((step: { step: string }) => step.step)).toEqual([
+                'spec',
+                'approve',
+                'build',
+                'review',
+                'verify',
+                'archive',
+            ])
+            expect(fake.buildInputs[0]!.base).toBe(SPEC_COMMIT(1))
+        }).pipe(Effect.provide(sandbox)),
+    )
+})

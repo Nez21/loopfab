@@ -37,8 +37,15 @@ describe('configuration examples', () => {
             expect(Object.keys(workflowsOf(config)).toSorted((left, right) => left.localeCompare(right))).toEqual([
                 'feature',
                 'fix',
+                'gated',
                 'reviewed',
             ])
+            expect(config.workflows?.['gated']?.maxSteps).toBe(12)
+            expect(config.workflows?.['gated']?.steps['approve']).toEqual({
+                gate: 'approval',
+                on: { approved: 'build', rejected: 'revise' },
+            })
+            expect(config.workflows?.['gated']?.steps['revise']?.on).toEqual({ published: 'approve' })
         }),
     )
 })

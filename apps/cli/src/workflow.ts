@@ -126,6 +126,23 @@ const describeKind = (step: WorkflowStep) => {
 
 export const Workflows = Schema.Record(Schema.String, Workflow)
 
+const StepPatch = Schema.Struct({
+    feedback: Schema.optionalKey(Schema.Literal(true)),
+    maxRuns: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+    on: Schema.optionalKey(Routes),
+})
+
+const ExtendingWorkflow = Schema.Struct({
+    extends: Schema.String,
+    start: Schema.optionalKey(Schema.String),
+    maxSteps: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+    steps: Schema.optionalKey(Schema.Record(Schema.String, Schema.Union([Step, StepPatch, Schema.Null]))),
+})
+
+export const ConfiguredWorkflows = Schema.Record(Schema.String, Schema.Union([Workflow, ExtendingWorkflow]))
+
+export type ConfiguredWorkflows = typeof ConfiguredWorkflows.Type
+
 export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
     feature: {
         start: 'spec',
@@ -163,6 +180,103 @@ export const BUILT_IN_WORKFLOWS: Readonly<Record<string, Workflow>> = {
 }
 
 const isName = Schema.is(WorkItemId)
+
+const isFullStep = (step: WorkflowStep | typeof StepPatch.Type): step is WorkflowStep =>
+    'stage' in step || 'gate' in step || 'tool' in step
+
+const patchStep = (
+    path: string,
+    inherited: WorkflowStep,
+    patch: typeof StepPatch.Type,
+): { readonly step?: WorkflowStep; readonly problems: string[] } => {
+    const on = { ...inherited.on, ...patch.on }
+
+    if (!isStage(inherited)) {
+        const problems = (['feedback', 'maxRuns'] as const)
+            .filter((key) => patch[key] !== undefined)
+            .map((key) => `${path}.${key}: ${describeKind(inherited)} takes only on in a patch`)
+
+        return problems.length > 0 ? { problems } : { step: { ...inherited, on }, problems }
+    }
+
+    return {
+        step: {
+            ...inherited,
+            ...(patch.feedback !== undefined && { feedback: patch.feedback }),
+            ...(patch.maxRuns !== undefined && { maxRuns: patch.maxRuns }),
+            on,
+        },
+        problems: [],
+    }
+}
+
+// `extends` looks only in BUILT_IN_WORKFLOWS, so `feature: { extends: feature }` cannot refer to itself.
+export const resolveWorkflows = (
+    configured: ConfiguredWorkflows,
+): { readonly workflows: Record<string, Workflow>; readonly problems: string[] } => {
+    const workflows: Record<string, Workflow> = {}
+    const problems: string[] = []
+
+    for (const [name, workflow] of Object.entries(configured)) {
+        if (!('extends' in workflow)) {
+            workflows[name] = workflow
+            continue
+        }
+
+        const path = `workflows.${name}`
+
+        const base = Object.hasOwn(BUILT_IN_WORKFLOWS, workflow.extends)
+            ? BUILT_IN_WORKFLOWS[workflow.extends]
+            : undefined
+
+        if (base === undefined) {
+            problems.push(
+                `${path}.extends: no built-in workflow named ${workflow.extends} (built-in: ${Object.keys(BUILT_IN_WORKFLOWS).join(', ')})`,
+            )
+            continue
+        }
+
+        const steps: Record<string, WorkflowStep> = { ...base.steps }
+        const own: string[] = []
+        const entries = Object.entries(workflow.steps ?? {})
+
+        for (const [stepName, entry] of entries) {
+            const stepPath = `${path}.steps.${stepName}`
+            const inherited = Object.hasOwn(base.steps, stepName) ? base.steps[stepName] : undefined
+
+            if (entry !== null && isFullStep(entry)) {
+                steps[stepName] = entry
+            } else if (inherited === undefined) {
+                own.push(`${stepPath}: ${workflow.extends} has no such step to ${entry === null ? 'remove' : 'patch'}`)
+            } else if (entry === null) {
+                delete steps[stepName]
+            } else {
+                const patched = patchStep(stepPath, inherited, entry)
+
+                own.push(...patched.problems)
+
+                if (patched.step !== undefined) {
+                    steps[stepName] = patched.step
+                }
+            }
+        }
+
+        if (own.length > 0) {
+            problems.push(...own)
+            continue
+        }
+
+        const maxSteps = workflow.maxSteps ?? base.maxSteps
+
+        workflows[name] = {
+            start: workflow.start ?? base.start,
+            ...(maxSteps !== undefined && { maxSteps }),
+            steps,
+        }
+    }
+
+    return { workflows, problems }
+}
 
 const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowStep): string[] => {
     const problems: string[] = []

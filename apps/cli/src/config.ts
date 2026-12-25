@@ -4,7 +4,7 @@ import { parseDocument } from 'yaml'
 
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
-import { BUILT_IN_WORKFLOWS, Workflows, workflowProblems } from './workflow.ts'
+import { BUILT_IN_WORKFLOWS, ConfiguredWorkflows, Workflows, resolveWorkflows, workflowProblems } from './workflow.ts'
 import type { Workflow } from './workflow.ts'
 
 export const CONFIG_PATH = '.loopfab/config.yaml'
@@ -114,6 +114,9 @@ export const RepositoryConfig = Schema.Struct({
 
 export type RepositoryConfig = typeof RepositoryConfig.Type
 
+// The file may declare workflows that extend a built-in; decodeConfig resolves them into full workflows.
+const ConfigFile = Schema.Struct({ ...RepositoryConfig.fields, workflows: Schema.optionalKey(ConfiguredWorkflows) })
+
 export const EMPTY_CONFIG: RepositoryConfig = { version: 1 }
 
 const refuse = (reason: string) => Effect.fail(new Refused({ reason: `${CONFIG_PATH}: ${reason}` }))
@@ -149,7 +152,7 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
         return yield* refuse('is empty')
     }
 
-    const config = yield* Schema.decodeUnknownEffect(RepositoryConfig, { onExcessProperty: 'error', errors: 'all' })(
+    const file = yield* Schema.decodeUnknownEffect(ConfigFile, { onExcessProperty: 'error', errors: 'all' })(
         value,
     ).pipe(
         Effect.mapError(
@@ -159,11 +162,15 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
                 }),
         ),
     )
-    const problems = workflowProblems(config.workflows ?? {})
+    const { workflows: declared, ...rest } = file
+    const resolved = resolveWorkflows(declared ?? {})
+    const problems = [...resolved.problems, ...workflowProblems(resolved.workflows)]
 
     if (problems.length > 0) {
         return yield* refuse(problems.join('; '))
     }
+
+    const config: RepositoryConfig = declared === undefined ? rest : { ...rest, workflows: resolved.workflows }
 
     return config
 })

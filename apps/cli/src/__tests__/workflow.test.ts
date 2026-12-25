@@ -248,3 +248,142 @@ describe('workflow config', () => {
     it('ships built-in workflows that pass validation', () =>
         Effect.runPromise(decodeConfig(`version: 1\nworkflows: ${JSON.stringify(BUILT_IN_WORKFLOWS)}\n`)))
 })
+
+const workflowOf = (text: string, name: string) =>
+    decodeConfig(config(text)).pipe(Effect.map((decoded) => workflowsOf(decoded)[name]))
+
+describe('workflows that extend a built-in', () => {
+    it.effect('inherits the whole built-in when only extends is set', () =>
+        Effect.gen(function* () {
+            expect(yield* workflowOf('  mine:\n    extends: feature\n', 'mine')).toEqual(BUILT_IN_WORKFLOWS['feature'])
+        }),
+    )
+
+    it.effect('adds an approval gate to feature and keeps the other steps', () =>
+        Effect.gen(function* () {
+            const workflow = yield* workflowOf(
+                '  feature:\n    extends: feature\n    steps:\n      spec: { on: { published: approve } }\n' +
+                    '      approve: { gate: approval, on: { approved: build, rejected: revise } }\n',
+                'feature',
+            )
+            const builtIn = BUILT_IN_WORKFLOWS['feature']!
+
+            expect(workflow).toEqual({
+                ...builtIn,
+                steps: {
+                    ...builtIn.steps,
+                    spec: { stage: 'spec', on: { published: 'approve' } },
+                    approve: { gate: 'approval', on: { approved: 'build', rejected: 'revise' } },
+                },
+            })
+            expect(workflow!.maxSteps).toBe(12)
+        }),
+    )
+
+    it.effect('patches one route and keeps the other routes of the step', () =>
+        Effect.gen(function* () {
+            const workflow = yield* workflowOf(
+                '  strict:\n    extends: feature\n    steps:\n      review: { on: { incomplete: stop } }\n',
+                'strict',
+            )
+
+            expect(routeOf(workflow!, 'review', 'incomplete')).toBe('stop')
+            expect(routeOf(workflow!, 'review', 'clean')).toBe('verify')
+            expect(routeOf(workflow!, 'review', 'findings')).toBe('fix')
+        }),
+    )
+
+    it.effect('replaces feedback and maxRuns of a patched stage step', () =>
+        Effect.gen(function* () {
+            const workflow = yield* workflowOf(
+                '  patient:\n    extends: feature\n    maxSteps: 16\n    steps:\n      repair: { maxRuns: 4 }\n',
+                'patient',
+            )
+
+            expect(workflow!.maxSteps).toBe(16)
+            expect(workflow!.steps['repair']).toEqual({
+                stage: 'build',
+                feedback: true,
+                maxRuns: 4,
+                on: { published: 'review' },
+            })
+        }),
+    )
+
+    it.effect('removes a step set to null', () =>
+        Effect.gen(function* () {
+            const workflow = yield* workflowOf(
+                '  plain:\n    extends: feature\n    steps:\n      clarify: null\n      verify: { on: { plan-disputed: stop } }\n',
+                'plain',
+            )
+
+            expect(Object.keys(workflow!.steps)).not.toContain('clarify')
+            expect(routeOf(workflow!, 'verify', 'plan-disputed')).toBe('stop')
+            expect(routeOf(workflow!, 'verify', 'failed')).toBe('repair')
+        }),
+    )
+
+    it.effect('replaces an inherited step with a full step', () =>
+        Effect.gen(function* () {
+            const workflow = yield* workflowOf(
+                '  quick:\n    extends: fix\n    start: build\n    steps:\n      review: { stage: review, on: { clean: done } }\n',
+                'quick',
+            )
+
+            expect(workflow!.steps['review']).toEqual({ stage: 'review', on: { clean: 'done' } })
+            expect(workflow!.maxSteps).toBeUndefined()
+        }),
+    )
+
+    it.effect.each([
+        [
+            'an unknown built-in',
+            '  w:\n    extends: release\n',
+            'workflows.w.extends: no built-in workflow named release (built-in: feature, fix)',
+        ],
+        [
+            'a patch of a missing step',
+            '  w:\n    extends: fix\n    steps:\n      verify: { maxRuns: 3 }\n',
+            'workflows.w.steps.verify: fix has no such step to patch',
+        ],
+        [
+            'a removal of a missing step',
+            '  w:\n    extends: fix\n    steps:\n      clarify: null\n',
+            'workflows.w.steps.clarify: fix has no such step to remove',
+        ],
+        [
+            'a route to a removed step',
+            '  w:\n    extends: feature\n    steps:\n      repair: null\n',
+            'workflows.w.steps.verify.on.failed: no step named repair',
+        ],
+        [
+            'maxRuns on an archive step',
+            '  w:\n    extends: fix\n    steps:\n      archive: { maxRuns: 1 }\n',
+            'workflows.w.steps.archive.maxRuns: the archive step takes only on in a patch',
+        ],
+        [
+            'feedback patched onto an archive step',
+            '  v:\n    extends: feature\n    steps:\n      archive: { feedback: true }\n',
+            'workflows.v.steps.archive.feedback: the archive step takes only on in a patch',
+        ],
+        [
+            'an extends of a configured workflow',
+            '  w:\n    extends: feature\n    steps:\n      spec: { on: { published: g } }\n      g: { gate: approval, on: { approved: build } }\n  v:\n    extends: w\n',
+            'workflows.v.extends: no built-in workflow named w',
+        ],
+        [
+            'a step with two kinds',
+            '  w:\n    extends: feature\n    steps:\n      spec: { stage: build, gate: approval }\n',
+            'workflows.w',
+        ],
+        [
+            'feedback patched onto a review step',
+            '  w:\n    extends: feature\n    steps:\n      review: { feedback: true }\n',
+            'workflows.w.steps.review.feedback: review steps take no feedback',
+        ],
+    ])('refuses %s', ([, text, reason]) =>
+        Effect.gen(function* () {
+            expect(yield* reasonOf(config(text))).toContain(reason)
+        }),
+    )
+})

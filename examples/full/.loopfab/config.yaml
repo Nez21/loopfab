@@ -292,6 +292,24 @@ commits:
 #   fix:     build -> review -> archive (archive is skipped when there is no
 #            spec change). Review findings go to a `repair` build step.
 #
+# A workflow with `extends: feature` or `extends: fix` starts from that
+# built-in and changes only what it lists. `start` and `maxSteps` are inherited
+# unless set. Under `steps`, each entry is one of:
+#   a full step (it has `stage`, `gate` or `tool`)
+#             adds a step, or replaces the inherited step of that name.
+#   a patch (only `feedback`, `maxRuns` or `on`)
+#             changes an inherited step. `feedback` and `maxRuns` replace the
+#             inherited value; each route under `on` replaces the route of that
+#             outcome and the other routes stay. An approval gate or archive
+#             step takes only `on`. Route an outcome to `stop` to drop it.
+#   null      removes the inherited step. A route left pointing to it is
+#             refused.
+# `extends` names a built-in workflow only, even when the workflow has the
+# same name (`feature: { extends: feature }` changes the built-in `feature`).
+# Patching or removing a step the built-in does not have is refused. Later
+# changes to a built-in also change the workflows that extend it; write the
+# full form to keep a fixed graph.
+#
 # Each workflow has:
 #   start     the first step. It can't be an approval gate, an archive step, a
 #             review step or a verify step.
@@ -345,6 +363,22 @@ commits:
 #   archive:  archived, skipped, archive-failed, invalid-candidate,
 #             branch-conflict
 workflows:
+  # The built-in feature workflow with an approval gate after the spec.
+  gated:
+    extends: feature
+    steps:
+      spec:
+        on:
+          published: approve
+      approve:
+        gate: approval
+        on:
+          approved: build
+          rejected: revise
+      revise:
+        on:
+          published: approve
+
   # A feature workflow where a person approves the spec before it is built.
   reviewed:
     start: spec
