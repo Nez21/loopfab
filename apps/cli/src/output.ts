@@ -174,6 +174,17 @@ const humanLines = (
             return render(lines, styled)
         }
 
+        case 'agent.files.changed': {
+            const { changes, outcome } = event.data
+            const files = changes.map(({ path, kind }) => `~ ${kind} ${escapeDisplay(path).replaceAll('\n', ' ')}`)
+            const suffix = outcome === 'failed' ? ' (failed)' : ''
+
+            return render(
+                files.map((line) => line + suffix),
+                files.map((line) => style('cyan', line) + style('red', suffix)),
+            )
+        }
+
         default: {
             const entries = Object.entries(event.data).filter(([key]) => !machineOnlyKeys.has(key))
             const fields =
@@ -226,6 +237,19 @@ const protectEvent = (event: RunEvent, protect: Protect): RunEvent => {
 
         case 'agent.message': {
             return { ...event, data: { itemId: protect(event.data.itemId), text: protect(event.data.text) } }
+        }
+
+        case 'agent.files.changed': {
+            const { itemId, changes, outcome } = event.data
+
+            return {
+                ...event,
+                data: {
+                    itemId: protect(itemId),
+                    changes: changes.map(({ path, kind }) => ({ path: protect(path), kind })),
+                    outcome,
+                },
+            }
         }
 
         case 'agent.command.started':

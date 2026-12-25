@@ -35,6 +35,13 @@ const TranscriptItem = Schema.Union([
         output: Schema.optionalKey(Schema.String),
         exitCode: Schema.optionalKey(Schema.Int),
     }),
+    Schema.Struct({
+        type: Schema.Literal('edit'),
+        changes: Schema.Array(
+            Schema.Struct({ path: Schema.String, kind: Schema.Literals(['add', 'update', 'delete']) }),
+        ),
+        outcome: Schema.Literals(['applied', 'failed']),
+    }),
 ])
 type TranscriptItem = typeof TranscriptItem.Type
 
@@ -125,6 +132,16 @@ const itemOf = (event: RunEvent, protect: (text: string) => string): TranscriptI
             }
         }
 
+        case 'agent.files.changed': {
+            const { changes, outcome } = event.data
+
+            return {
+                type: 'edit',
+                changes: changes.map(({ path, kind }) => ({ path: protect(path), kind })),
+                outcome,
+            }
+        }
+
         default: {
             return undefined
         }
@@ -155,7 +172,7 @@ export const makeTranscriber = (command: string, protect: (text: string) => stri
         const key =
             event.type === 'agent.command.started' || event.type === 'agent.command.ended'
                 ? `command ${event.data.itemId}`
-                : `message ${turn.items.size}`
+                : `item ${turn.items.size}`
         turn.items.set(key, item)
     }
 

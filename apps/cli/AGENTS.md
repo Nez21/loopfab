@@ -39,7 +39,7 @@ Node's `styleText` follows the stdout stream and environment. Color-capable term
 
 ## Transcripts
 
-`runWithOutput` also passes every event to `makeTranscriber` in `transcripts.ts`, which collects a turn from `turn.started` to `turn.ended` and stores it before the end event is printed. It redacts before it shortens output, so a cut cannot leave part of the key. A turn is one JSON Lines text: a header with the prompt, then its messages and commands. `loadConfig` notes `transcripts` as `keepsTranscripts`. `protectEvent` drops the prompt from printed events. A failed store prints one warning per command and keeps the exit code. Tests swap the store through `TranscriptStore`.
+`runWithOutput` also passes every event to `makeTranscriber` in `transcripts.ts`, which collects a turn from `turn.started` to `turn.ended` and stores it before the end event is printed. It redacts before it shortens output, so a cut cannot leave part of the key. A turn is one JSON Lines text: a header with the prompt, then its messages, commands and file edits. Edits come from the patch tool of the agent; a file changed by a shell command shows only as that command. `loadConfig` notes `transcripts` as `keepsTranscripts`. `protectEvent` drops the prompt from printed events. A failed store prints one warning per command and keeps the exit code. Tests swap the store through `TranscriptStore`.
 
 ## Real end-to-end smoke
 

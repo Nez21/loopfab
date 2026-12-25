@@ -46,6 +46,11 @@ const end = (source: EventSource, outcome = 'succeeded') =>
 const say = (source: EventSource, text: string) => emit(source, { type: 'agent.message', data: { itemId: 'm', text } })
 const ran = (itemId: string, output: string) =>
     emit(FIRST, { type: 'agent.command.ended', data: { itemId, command: 'pnpm test', output, exitCode: 1 } })
+const edit = (path: string, outcome: 'applied' | 'failed') =>
+    emit(FIRST, {
+        type: 'agent.files.changed',
+        data: { itemId: 'e', changes: [{ path, kind: 'update' }], outcome },
+    })
 
 const reviewer = (turn: string) => ({ ...BUILD, stage: 'review', step: 'review', turn, turnLabel: turn })
 
@@ -201,6 +206,28 @@ describe('transcript recording', () => {
             )
 
             expect(storedAfterTurn).toBe(1)
+        }),
+    )
+
+    it.effect('keeps file edits in order with commands and redacts their paths', () =>
+        Effect.gen(function* () {
+            const { kept, store } = memoryStore()
+            yield* record(
+                store,
+                Effect.gen(function* () {
+                    yield* start(FIRST, 'Build it')
+                    yield* edit('/work/a.js', 'applied')
+                    yield* ran('c1', 'green')
+                    yield* edit(`/work/${KEY}.js`, 'failed')
+                    yield* end(FIRST)
+                }),
+            )
+
+            expect(decoded(kept)[0]?.items).toEqual([
+                { type: 'edit', changes: [{ path: '/work/a.js', kind: 'update' }], outcome: 'applied' },
+                { type: 'command', command: 'pnpm test', output: 'green', exitCode: 1 },
+                { type: 'edit', changes: [{ path: '/work/[redacted].js', kind: 'update' }], outcome: 'failed' },
+            ])
         }),
     )
 
@@ -360,6 +387,7 @@ const stored = (label: string, prompt: string) =>
         },
         { type: 'message', text: 'Done\nreally' },
         { type: 'command', command: 'pnpm test', output: 'ok \u{1B}[31mred\n', exitCode: 0 },
+        { type: 'edit', changes: [{ path: '/work/a.js', kind: 'add' }], outcome: 'failed' },
     ]
         .map((line) => JSON.stringify(line))
         .join('\n') + '\n'
@@ -411,6 +439,9 @@ describe('loopfab transcript', () => {
             'command (exit 0)',
             '  $ pnpm test',
             String.raw`  ok \u{1b}[31mred`,
+            '',
+            'edit (failed)',
+            '  add /work/a.js',
             '',
             '3 later items were left out',
         ])

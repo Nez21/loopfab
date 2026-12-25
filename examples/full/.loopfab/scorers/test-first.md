@@ -14,6 +14,6 @@ labels:
 passingScore: 0.5
 ---
 
-Judge how the build agent checked its own work, from the commands in its turns.
+Judge how the build agent checked its own work, from the commands and edits in its turns.
 
 Look for test commands, their exit codes and what the agent did after a failure. A message that claims the tests pass counts for nothing without the command that shows it. When there are several turns, judge the last one that changed code.

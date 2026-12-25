@@ -43,6 +43,18 @@ const decodeCommandOutput = Schema.decodeUnknownOption(
     Schema.Struct({ item: Schema.Struct({ aggregated_output: Schema.String }) }),
 )
 const decodeCommandExit = Schema.decodeUnknownOption(Schema.Struct({ item: Schema.Struct({ exit_code: Schema.Int }) }))
+const decodeFileChange = Schema.decodeUnknownOption(
+    Schema.Struct({
+        item: Schema.Struct({
+            type: Schema.Literal('file_change'),
+            id: Schema.String,
+            changes: Schema.Array(
+                Schema.Struct({ path: Schema.String, kind: Schema.Literals(['add', 'update', 'delete']) }),
+            ),
+            status: Schema.Literals(['completed', 'failed']),
+        }),
+    }),
+)
 
 const reportItem = (sink: TranscriptSink, type: string, json: unknown) => {
     if (type === 'item.completed') {
@@ -52,6 +64,17 @@ const reportItem = (sink: TranscriptSink, type: string, json: unknown) => {
             const { id, text } = message.value.item
 
             return sink({ type: 'agent.message', data: { itemId: id, text } })
+        }
+
+        const edit = decodeFileChange(json)
+
+        if (Option.isSome(edit)) {
+            const { id, changes, status } = edit.value.item
+
+            return sink({
+                type: 'agent.files.changed',
+                data: { itemId: id, changes, outcome: status === 'completed' ? 'applied' : 'failed' },
+            })
         }
     }
 

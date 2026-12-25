@@ -166,6 +166,63 @@ it.effect.each([false, true])('renders shell transcripts and limits only human c
     ),
 )
 
+it.effect.each([false, true])('shows file edits with redacted paths (json: %s)', (json) =>
+    Effect.gen(function* () {
+        const lines: string[] = []
+        yield* runWithOutput(
+            json,
+            'build',
+            (_, text) => Effect.sync(() => void lines.push(text)),
+            () =>
+                withEventSource(
+                    Effect.gen(function* () {
+                        yield* reportEvent({
+                            type: 'agent.files.changed',
+                            data: {
+                                itemId: '1',
+                                changes: [
+                                    { path: '/work/a.js', kind: 'add' },
+                                    { path: `/work/${secret}.js`, kind: 'update' },
+                                ],
+                                outcome: 'applied',
+                            },
+                        })
+                        yield* reportEvent({
+                            type: 'agent.files.changed',
+                            data: { itemId: '2', changes: [{ path: 'b\nc', kind: 'delete' }], outcome: 'failed' },
+                        })
+
+                        return { outcome: 'published', exitCode: 0 }
+                    }),
+                    { workItem: 'fix', stage: 'build', turn: 'a' },
+                ),
+        )
+
+        if (json) {
+            expect(JSON.parse(lines[0]!)).toMatchObject({
+                type: 'agent.files.changed',
+                data: {
+                    changes: [
+                        { path: '/work/a.js', kind: 'add' },
+                        { path: '/work/[redacted].js', kind: 'update' },
+                    ],
+                    outcome: 'applied',
+                },
+            })
+        } else {
+            expect(lines.join('')).toBe(
+                [
+                    'fix: [build t1] ~ add /work/a.js',
+                    '                ~ update /work/[redacted].js',
+                    '[build t1] ~ delete b c (failed)',
+                    '[build] command.ended published (exit 0)',
+                    '',
+                ].join('\n'),
+            )
+        }
+    }).pipe(Effect.provide(configured)),
+)
+
 it.for([
     { tty: true, force: undefined, noColor: undefined, color: true },
     { tty: false, force: undefined, noColor: undefined, color: false },

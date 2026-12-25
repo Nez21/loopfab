@@ -62,7 +62,7 @@ const scorePrompt = (input: ScoreInput, isDiffOmitted: boolean) =>
         ...(input.turns === undefined
             ? []
             : [
-                  `${INPUT}/transcripts/ holds what the agent did in the ${input.turns.stage} stage, one JSON Lines file per turn in order: ${input.turns.transcripts.map((_, index) => transcriptName(index).slice('transcripts/'.length)).join(', ')}. The first line of a file holds the prompt of the turn; each later line is a message or a command with its output and exit code.`,
+                  `${INPUT}/transcripts/ holds what the agent did in the ${input.turns.stage} stage, one JSON Lines file per turn in order: ${input.turns.transcripts.map((_, index) => transcriptName(index).slice('transcripts/'.length)).join(', ')}. The first line of a file holds the prompt of the turn; each later line is a message, a command with its output and exit code, or an edit with the files it changed. Files changed by a command show only as that command.`,
               ]),
         '',
         'Rubric:',

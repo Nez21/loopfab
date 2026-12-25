@@ -23,6 +23,11 @@ export interface AgentSession {
     readonly files: ReadonlyMap<string, Uint8Array>
 }
 
+interface FileChange {
+    readonly path: string
+    readonly kind: 'add' | 'update' | 'delete'
+}
+
 export type TranscriptItem =
     | { readonly type: 'agent.message'; readonly data: { readonly itemId: string; readonly text: string } }
     | { readonly type: 'agent.command.started'; readonly data: { readonly itemId: string; readonly command: string } }
@@ -33,6 +38,14 @@ export type TranscriptItem =
               readonly command: string
               readonly output?: string
               readonly exitCode?: number
+          }
+      }
+    | {
+          readonly type: 'agent.files.changed'
+          readonly data: {
+              readonly itemId: string
+              readonly changes: readonly FileChange[]
+              readonly outcome: 'applied' | 'failed'
           }
       }
 

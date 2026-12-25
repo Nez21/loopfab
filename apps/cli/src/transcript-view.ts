@@ -38,6 +38,14 @@ const itemLines = (item: Transcript['items'][number]) => {
         return ['', 'message', ...block(item.text, '  ')]
     }
 
+    if (item.type === 'edit') {
+        return [
+            '',
+            item.outcome === 'failed' ? 'edit (failed)' : 'edit',
+            ...item.changes.flatMap(({ path, kind }) => block(`${kind} ${path}`, '  ')),
+        ]
+    }
+
     return [
         '',
         item.exitCode === undefined ? 'command' : `command (exit ${item.exitCode})`,

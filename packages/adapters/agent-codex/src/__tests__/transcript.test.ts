@@ -217,6 +217,37 @@ it.effect('stops the guest immediately when the transcript sink fails', () =>
     }),
 )
 
+it.effect('delivers finished file edits and leaves out started and unknown ones', () =>
+    Effect.gen(function* () {
+        const seen: TranscriptItem[] = []
+        const changes = [
+            { path: '/work/a.js', kind: 'add' },
+            { path: '/work/b.js', kind: 'update' },
+        ]
+        const edit = (type: string, status: string, files: readonly object[] = changes) =>
+            stdout(item(type, { type: 'file_change', id: status, changes: files, status }))
+        const agent = yield* setup(() =>
+            Effect.succeed({
+                events: Stream.make(
+                    edit('item.started', 'in_progress'),
+                    edit('item.completed', 'completed'),
+                    edit('item.completed', 'failed'),
+                    edit('item.completed', 'completed', [{ path: '/work/c.js', kind: 'copy' }]),
+                    completion,
+                    { _tag: 'Exit', code: 0 } satisfies ExecEvent,
+                ),
+                write: () => Effect.void,
+                closeStdin: Effect.void,
+            }),
+        )
+        yield* agent.run('fixture', (event) => Effect.sync(() => void seen.push(event)))
+        expect(seen).toEqual([
+            { type: 'agent.files.changed', data: { itemId: 'completed', changes, outcome: 'applied' } },
+            { type: 'agent.files.changed', data: { itemId: 'failed', changes, outcome: 'failed' } },
+        ])
+    }),
+)
+
 it.effect('keeps the valid command output or exit code when the other field is invalid', () =>
     Effect.gen(function* () {
         const command = { type: 'command_execution', id: '1', command: 'printf hello' }
