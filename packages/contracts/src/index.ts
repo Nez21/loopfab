@@ -32,5 +32,6 @@ export {
     telemetryReferencePrefix,
     type TelemetryLog,
 } from './telemetry.ts'
+export { TranscriptError, Transcripts, transcriptInputProblem, transcriptReferencePrefix } from './transcripts.ts'
 export { EventReporter, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
 export type { EventResult, EventSource, RunEvent } from './events.ts'

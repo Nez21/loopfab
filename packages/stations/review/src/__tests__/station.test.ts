@@ -74,7 +74,7 @@ describe('review station', () => {
             })
             expect(events.filter(({ type }) => type !== 'run.state.saved')).toEqual([
                 { type: 'review.group.started', data: { name: 'group-1' } },
-                { type: 'turn.started', data: {} },
+                { type: 'turn.started', data: { prompt: expect.any(String) } },
                 { type: 'turn.ended', data: { outcome: turn, durationMs: 0 } },
                 { type: 'review.group.ended', data: { name: 'group-1', outcome: group, durationMs: 0 } },
             ])

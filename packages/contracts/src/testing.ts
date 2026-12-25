@@ -7,6 +7,7 @@ import type { StoredRun } from './run-state.ts'
 import { Spec, listProblems } from './spec.ts'
 import type { SpecError, SpecProblem } from './spec.ts'
 import { Telemetry, TelemetryError, telemetryInputProblem } from './telemetry.ts'
+import { TranscriptError, Transcripts, transcriptInputProblem } from './transcripts.ts'
 import { WorkItemId } from './work-item.ts'
 import type { WorkItem } from './work-item.ts'
 
@@ -89,6 +90,27 @@ export const makeTelemetryFake = (): Layer.Layer<Telemetry> =>
             read: (id) =>
                 Effect.sync(() => Option.fromNullishOr(logs.get(id)).pipe(Option.map(({ entries }) => [...entries]))),
             list: Effect.sync(() => [...logs].map(([id, { appendedAt }]) => ({ id, appendedAt }))),
+        }
+    })
+
+const withTranscriptId = <A>(id: string, use: () => A) =>
+    Effect.suspend(() => {
+        const problem = transcriptInputProblem(id)
+
+        return problem === undefined
+            ? Effect.sync(use)
+            : Effect.fail(new TranscriptError({ operation: 'validate', id, detail: problem }))
+    })
+
+export const makeTranscriptsFake = (): Layer.Layer<Transcripts> =>
+    Layer.sync(Transcripts, () => {
+        const kept = new Map<string, readonly string[]>()
+
+        return {
+            add: (id, transcript) =>
+                withTranscriptId(id, () => void kept.set(id, [...(kept.get(id) ?? []), transcript])),
+            list: (id) => withTranscriptId(id, () => (kept.get(id) ?? []).map((_, index) => index + 1)),
+            read: (id, number) => withTranscriptId(id, () => Option.fromNullishOr(kept.get(id)?.[number - 1])),
         }
     })
 

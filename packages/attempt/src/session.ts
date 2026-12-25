@@ -152,7 +152,7 @@ export const runAgentTurn = (agent: Agent['Service'], vm: string, prompt: string
         withEventSource(
             reportOperation(
                 Effect.result(agent.run(prompt, reportEvent)),
-                { type: 'turn.started', data: {} },
+                { type: 'turn.started', data: { prompt } },
                 (data) => ({ type: 'turn.ended', data }),
                 (result): EventResult & { readonly usage?: TokenUsage } => {
                     if (result._tag === 'Success') {

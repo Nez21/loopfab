@@ -275,7 +275,7 @@ describe('telemetry recording', () => {
                 Effect.gen(function* () {
                     yield* noted
                     yield* emit(BUILD, { type: 'stage.started', data: {} })
-                    yield* emit(source, { type: 'turn.started', data: {} })
+                    yield* emit(source, { type: 'turn.started', data: { prompt: 'private prompt' } })
                     yield* emit(source, { type: 'agent.message', data: { itemId: 'i1', text: 'secret plan' } })
                     yield* emit(source, {
                         type: 'agent.command.ended',
@@ -289,6 +289,7 @@ describe('telemetry recording', () => {
 
             const [line = ''] = logs.get('fix-widget') ?? []
 
+            expect(line).not.toContain('private prompt')
             expect(line).not.toContain('secret plan')
             expect(line).not.toContain('cat notes.txt')
             expect(line).not.toContain('private output')

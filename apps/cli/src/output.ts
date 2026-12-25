@@ -12,6 +12,7 @@ import { API_KEY_ENV } from './request.ts'
 import { shellCommand } from './rerun.ts'
 import { RunNoteCell, appendEntry, makeRecorder } from './telemetry.ts'
 import type { RunNote } from './telemetry.ts'
+import { addTranscript, makeTranscriber } from './transcripts.ts'
 
 type Channel = 'stdout' | 'stderr'
 type WriteOutput = ((channel: Channel, text: string) => Effect.Effect<void>) & {
@@ -47,7 +48,7 @@ const escapeControls = (text: string) =>
         (character) => String.raw`\u{` + character.codePointAt(0)!.toString(16) + '}',
     )
 
-const escapeDisplay = (text: string) =>
+export const escapeDisplay = (text: string) =>
     text
         .split('\n')
         .map((line) => escapeControls(line))
@@ -219,6 +220,10 @@ interface CommandResult {
 
 const protectEvent = (event: RunEvent, protect: Protect): RunEvent => {
     switch (event.type) {
+        case 'turn.started': {
+            return { ...event, data: {} }
+        }
+
         case 'agent.message': {
             return { ...event, data: { itemId: protect(event.data.itemId), text: protect(event.data.text) } }
         }
@@ -406,6 +411,9 @@ export const writeDiagnostic = (write: WriteOutput, text: string) =>
         ),
     )
 
+export const shieldLines = (lines: readonly string[]) =>
+    Effect.map(outputSettings, ({ protectCommands }) => lines.map((line) => protectCommands(line)))
+
 export const runWithOutput = <R>(
     isJson: boolean,
     stage: string,
@@ -424,11 +432,39 @@ export const runWithOutput = <R>(
             let sequence = 0
             const note: RunNote = {}
             const recorder = makeRecorder(stage, yield* Clock.currentTimeMillis)
+            const transcriber = makeTranscriber(stage, protect)
+            const adding = yield* Semaphore.make(1)
+            let hasTranscriptWarning = false
             let ended: CommandResult | undefined
+
+            const warn = (text: string) => send('stderr', escapeDisplay(protect(`warning: ${text}`)) + '\n')
+
+            const keepTranscript = (id: string, text: string) =>
+                note.repository === undefined || note.keepsTranscripts === false
+                    ? Effect.void
+                    : adding.withPermit(addTranscript(note.repository, id, text)).pipe(
+                          Effect.catch((error) => {
+                              if (hasTranscriptWarning) {
+                                  return Effect.void
+                              }
+
+                              hasTranscriptWarning = true
+
+                              return warn(`cannot keep transcripts of ${id}: ${error.detail ?? error.operation}`)
+                          }),
+                      )
 
             const reporter = (source: EventSource, event: RunEvent) =>
                 Effect.gen(function* () {
-                    recorder.observe(source, event, yield* Clock.currentTimeMillis)
+                    const observedAt = yield* Clock.currentTimeMillis
+                    recorder.observe(source, event, observedAt)
+                    transcriber.observe(source, event, observedAt)
+                    const transcript = transcriber.take(source, event, note)
+
+                    if (transcript !== undefined) {
+                        yield* keepTranscript(transcript.id, transcript.text)
+                    }
+
                     yield* stdout.withPermit(
                         Effect.gen(function* () {
                             const now = yield* Clock.currentTimeMillis
@@ -524,14 +560,7 @@ export const runWithOutput = <R>(
 
                 yield* appendEntry(note.repository, recorded.id, recorded.entry).pipe(
                     Effect.catch((error) =>
-                        send(
-                            'stderr',
-                            escapeDisplay(
-                                protect(
-                                    `warning: cannot record telemetry for ${recorded.id}: ${error.detail ?? error.operation}`,
-                                ),
-                            ) + '\n',
-                        ),
+                        warn(`cannot record telemetry for ${recorded.id}: ${error.detail ?? error.operation}`),
                     ),
                 )
             })

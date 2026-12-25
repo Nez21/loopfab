@@ -335,6 +335,17 @@ commits:
   tests: "test: acceptance tests for {id}"
   archive: "docs(openspec): archive {id}"
 
+# Keep what the agent was asked, said and ran in every turn, for
+# `loopfab transcript <id>`. Default true; `false` keeps nothing.
+#
+# The API key is redacted, but loopfab doesn't know other secrets: if a command
+# prints a token from a tracked file, the transcript holds it. Transcripts stay
+# in this repository on `refs/loopfab/transcripts/<id>`. A normal `git push`
+# doesn't send them; `git push --mirror` does. To delete those of a work item:
+#   git update-ref -d refs/loopfab/transcripts/<id>
+# Git removes the data later, when it collects garbage.
+transcripts: true
+
 # `loopfab run <workflow> <issue.md>`.
 #
 # Two workflows are built in. Writing a workflow with the same name here

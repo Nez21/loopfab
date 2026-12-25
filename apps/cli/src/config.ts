@@ -113,6 +113,7 @@ export const RepositoryConfig = Schema.Struct({
     verify: Schema.optionalKey(VerifyConfig),
     dependencies: Schema.optionalKey(DependenciesConfig),
     commits: Schema.optionalKey(CommitsConfig),
+    transcripts: Schema.optionalKey(Schema.Boolean),
     workflows: Schema.optionalKey(Workflows),
 })
 
@@ -229,7 +230,7 @@ export const loadConfig = Effect.fnUntraced(function* (repository: string, base:
     if (listed.stdout === '') {
         // The stored entry tells a missing config (null) apart from an unknown one (no key).
         // oxlint-disable-next-line unicorn/no-null
-        yield* noteRun({ repository, base, configDigest: null })
+        yield* noteRun({ repository, base, configDigest: null, keepsTranscripts: true })
 
         return EMPTY_CONFIG
     }
@@ -251,7 +252,7 @@ export const loadConfig = Effect.fnUntraced(function* (repository: string, base:
     }
 
     const config = yield* decodeConfig(blob.stdout)
-    yield* noteRun({ repository, base, configDigest: object })
+    yield* noteRun({ repository, base, configDigest: object, keepsTranscripts: config.transcripts ?? true })
 
     return config
 })

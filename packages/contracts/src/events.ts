@@ -47,7 +47,8 @@ interface ReviewPreview {
 }
 
 type LifecycleEvent =
-    | { readonly type: 'stage.started' | 'turn.started'; readonly data: Record<string, never> }
+    | { readonly type: 'stage.started'; readonly data: Record<string, never> }
+    | { readonly type: 'turn.started'; readonly data: { readonly prompt?: string } }
     | { readonly type: 'stage.ended'; readonly data: Timed<EventResult> }
     | { readonly type: 'turn.ended'; readonly data: Timed<EventResult & { readonly usage?: TokenUsage }> }
     | { readonly type: 'check.started' | 'review.group.started'; readonly data: { readonly name: string } }

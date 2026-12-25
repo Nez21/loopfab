@@ -64,6 +64,7 @@ export interface RunNote {
     base?: string
     configDigest?: string | null
     workflow?: string
+    keepsTranscripts?: boolean
     models?: Readonly<Record<string, string>>
 }
 

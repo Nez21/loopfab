@@ -27,6 +27,7 @@ describe('configuration examples', () => {
             const config = yield* decodeConfig(example('full/.loopfab/config.yaml'))
 
             expect(config.agent?.timeoutSeconds).toBe(DEFAULTS.agentTimeoutSeconds)
+            expect(config.transcripts).toBe(true)
             expect(config.review?.agent).toEqual({ memoryMib: 4096, allow: [] })
             expect(config.build?.check?.timeoutSeconds).toBe(DEFAULTS.buildCheckTimeoutSeconds)
             expect(config.build?.maxRepairs).toBe(DEFAULTS.maxRepairs)

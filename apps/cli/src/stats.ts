@@ -22,7 +22,7 @@ type Check = TelemetryEntry['checks'][number]
 const unreadable = (failure: TelemetryError) =>
     new Refused({ reason: `cannot read telemetry: ${failure.detail ?? failure.operation}` })
 
-const formatDuration = (ms: number) => {
+export const formatDuration = (ms: number) => {
     if (ms < 1000) {
         return `${ms}ms`
     }

@@ -11,7 +11,7 @@ import { Count, Seconds } from './config-fields.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { showEvidence } from './evidence.ts'
 import { MAX_FEEDBACK_BYTES } from './feedback.ts'
-import { defaultWriter, output, runWithOutput, writeDiagnostic } from './output.ts'
+import { defaultWriter, output, runWithOutput, shieldLines, writeDiagnostic } from './output.ts'
 import type { Protect } from './output.ts'
 import type { AgentRequest } from './request.ts'
 import { BASE_URL_ENV } from './request.ts'
@@ -40,6 +40,7 @@ import {
     summary,
     workflowExitCode,
 } from './summary.ts'
+import { showTranscripts } from './transcript-view.ts'
 import { verifyResultLines, verifyExitCode, verifyOutputLines, verifyWork } from './verify.ts'
 import type { Verify } from './verify.ts'
 import { DIAGRAM_THEMES } from './workflow-diagram.ts'
@@ -631,6 +632,37 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
         }),
     ).pipe(Command.withDescription('Show recorded turns, tokens and time per work item'))
 
+    const transcript = Command.make(
+        'transcript',
+        {
+            id: Argument.String('id').pipe(Argument.withDescription('Work item ID')),
+            number: Argument.Int('number').pipe(
+                Argument.withDescription('Number of the turn to print; without it, list the turns'),
+                Argument.optional,
+            ),
+            json: Flag.Boolean('json').pipe(
+                Flag.withDescription('Print the stored transcript as JSON Lines'),
+                Flag.withDefault(false),
+            ),
+        },
+        Effect.fn(function* ({ id, number, json }) {
+            const lines = yield* showTranscripts(process.cwd(), id, number, json).pipe(
+                Effect.catchTags({
+                    Refused: (refused) =>
+                        writeDiagnostic(write, `refused: ${refused.reason}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                        ),
+                    NoTranscript: (missing) =>
+                        writeDiagnostic(write, missing.reason).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                        ),
+                }),
+            )
+
+            yield* printAll((line: string) => write('stdout', line + '\n'), yield* shieldLines(lines))
+        }),
+    ).pipe(Command.withDescription('Show what the agent was asked, said and ran in each turn of a work item'))
+
     const printWorkflows = (lines: ReturnType<typeof checkWorkflows>) =>
         lines.pipe(
             Effect.catchTag('Refused', (refused) =>
@@ -864,6 +896,6 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
     ).pipe(Command.withDescription('Verify a published build with acceptance tests written from its spec scenarios'))
 
     return Command.make('loopfab').pipe(
-        Command.withSubcommands([run, spec, build, review, verify, workflow, status, stats, evidence]),
+        Command.withSubcommands([run, spec, build, review, verify, workflow, status, stats, transcript, evidence]),
     )
 }
