@@ -66,7 +66,7 @@ describe('full Goldfish review', () => {
             for (const source of dispatch) {
                 expect(
                     events.filter(({ event, source: end }) => event.type === 'turn.ended' && end.turn === source?.turn),
-                ).toEqual([{ source, event: { type: 'turn.ended', data: { outcome: 'succeeded' } } }])
+                ).toEqual([{ source, event: { type: 'turn.ended', data: { outcome: 'succeeded', durationMs: 0 } } }])
             }
 
             expect(run.dispatchStages).toEqual([
@@ -138,7 +138,7 @@ describe('full Goldfish review', () => {
             expect(outcome).toMatchObject({ _tag: 'review-failed', reason: 'incomplete-report' })
             expect(events.filter(({ data }) => 'name' in data && data.name === 'comprehension')).toEqual([
                 { type: 'review.group.started', data: { name: 'comprehension' } },
-                { type: 'review.group.ended', data: { name: 'comprehension', outcome: 'incomplete' } },
+                { type: 'review.group.ended', data: { name: 'comprehension', outcome: 'incomplete', durationMs: 0 } },
             ])
             expect(firstLines(run.reviewed)).toEqual(['Initial', 'Comprehend', 'Comprehend'])
             expect((yield* record).reviews[1]?.result._tag).toBe('incomplete')

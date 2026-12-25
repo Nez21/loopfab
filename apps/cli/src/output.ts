@@ -10,6 +10,8 @@ import { CliOutput } from 'effect/cli'
 import { RunEnded } from './errors.ts'
 import { API_KEY_ENV } from './request.ts'
 import { shellCommand } from './rerun.ts'
+import { RunNoteCell, appendEntry, makeRecorder } from './telemetry.ts'
+import type { RunNote } from './telemetry.ts'
 
 type Channel = 'stdout' | 'stderr'
 type WriteOutput = ((channel: Channel, text: string) => Effect.Effect<void>) & {
@@ -91,6 +93,7 @@ const displayLines = (text: string) => text.replace(/\n$/, '').split('\n')
 const shellScript = (command: string) =>
     /^\/bin\/(?:sh|bash)[ \t]+-lc[ \t]+(?:'([^']*)'|"((?:[^"\\]|\\[\s\S])*)")$/.exec(command)
 
+const machineOnlyKeys = new Set(['durationMs', 'usage'])
 const successfulStageOutcomes = new Set(['published', 'clean', 'passed', 'archived', 'skipped'])
 
 const humanLines = (
@@ -171,7 +174,7 @@ const humanLines = (
         }
 
         default: {
-            const entries = Object.entries(event.data)
+            const entries = Object.entries(event.data).filter(([key]) => !machineOnlyKeys.has(key))
             const fields =
                 event.type === 'command.ended'
                     ? [
@@ -419,9 +422,13 @@ export const runWithOutput = <R>(
                 (channel === 'stdout' ? stdout : stderr).withPermit(write(channel, protectCommands(text)))
             const prefix = humanPrefix()
             let sequence = 0
+            const note: RunNote = {}
+            const recorder = makeRecorder(stage, yield* Clock.currentTimeMillis)
+            let ended: CommandResult | undefined
 
             const reporter = (source: EventSource, event: RunEvent) =>
                 Effect.gen(function* () {
+                    recorder.observe(source, event, yield* Clock.currentTimeMillis)
                     yield* stdout.withPermit(
                         Effect.gen(function* () {
                             const now = yield* Clock.currentTimeMillis
@@ -481,6 +488,7 @@ export const runWithOutput = <R>(
                     }),
                 )
                 yield* Effect.forEach(logs, Fiber.join, { discard: true })
+                ended = result
                 const { workItem, ...data } = result
                 yield* withEventSource(reportEvent({ type: 'command.ended', data }), {
                     stage,
@@ -491,6 +499,7 @@ export const runWithOutput = <R>(
                     return yield* new RunEnded({ code: data.exitCode })
                 }
             }).pipe(
+                Effect.provideService(RunNoteCell, note),
                 Effect.provideService(EventReporter, reporter),
                 Effect.provideService(Output, (channel, text, hasTerminalControl) =>
                     Effect.suspend(() => {
@@ -505,8 +514,31 @@ export const runWithOutput = <R>(
                 Effect.provide(Logger.layer([logger])),
             )
 
+            const saveTelemetry = Effect.gen(function* () {
+                const result = ended ?? { outcome: 'interrupted', exitCode: 130 }
+                const recorded = recorder.finish(note, result, yield* Clock.currentTimeMillis)
+
+                if (recorded === undefined || note.repository === undefined) {
+                    return
+                }
+
+                yield* appendEntry(note.repository, recorded.id, recorded.entry).pipe(
+                    Effect.catch((error) =>
+                        send(
+                            'stderr',
+                            escapeDisplay(
+                                protect(
+                                    `warning: cannot record telemetry for ${recorded.id}: ${error.detail ?? error.operation}`,
+                                ),
+                            ) + '\n',
+                        ),
+                    ),
+                )
+            })
+
             yield* (write.closed === undefined ? invocation : Effect.raceFirst(invocation, write.closed)).pipe(
                 Effect.ensuring(Effect.suspend(() => Effect.forEach(logs, Fiber.interrupt, { discard: true }))),
+                Effect.ensuring(Effect.uninterruptible(saveTelemetry.pipe(Effect.ignore))),
             )
         }),
     )

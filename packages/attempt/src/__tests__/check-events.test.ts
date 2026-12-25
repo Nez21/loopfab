@@ -31,12 +31,12 @@ describe('check events', () => {
                 stdoutTruncated: false,
                 stderrTruncated: false,
             },
-            data: { name: 'build', outcome: 'failed', exitCode: 1 },
+            data: { name: 'build', outcome: 'failed', exitCode: 1, durationMs: 0 },
         },
         {
             $name: 'a timed-out check',
             result: { _tag: 'timed-out', timeoutMs: 10, stdout: SECRET, stderr: SECRET },
-            data: { name: 'build', outcome: 'timed-out' },
+            data: { name: 'build', outcome: 'timed-out', durationMs: 0 },
         },
     ] as const)('leaves the output of $$name out of check.ended', ({ result, data }) =>
         Effect.gen(function* () {

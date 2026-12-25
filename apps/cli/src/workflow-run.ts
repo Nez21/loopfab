@@ -42,6 +42,7 @@ import { buildSettings, reviewSettings, specSettings, verifySettings } from './s
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
 import { describeOutcome, formatAnswers, planningLines, questionLines } from './summary.ts'
+import { noteRun } from './telemetry.ts'
 import { clarifyFeedback, verifyFeedback } from './verify.ts'
 import type { Verify } from './verify.ts'
 import { DEFAULT_MAX_STEPS, DONE, STOP, isGate, isTool, kindOf, routeOf } from './workflow.ts'
@@ -277,6 +278,8 @@ const prepareWorkflow = Effect.fn('cli.workflow.preflight')(function* (request: 
                     .join(', ')}`,
             )
         }
+
+        yield* noteRun({ workflow: request.workflow })
 
         if (Option.isNone(recorded)) {
             yield* cleanWorktree(repository, issuePath)

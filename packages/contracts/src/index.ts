@@ -1,5 +1,5 @@
 export { Agent, AgentError, AgentErrorReason, Quota } from './agent.ts'
-export type { AgentSession, TranscriptItem, TranscriptSink } from './agent.ts'
+export type { AgentSession, TokenUsage, TranscriptItem, TranscriptSink, TurnReport } from './agent.ts'
 export {
     RunConflict,
     RunState,
@@ -25,5 +25,12 @@ export type {
     SpecScenario,
     SpecScenarios,
 } from './spec.ts'
+export {
+    Telemetry,
+    TelemetryError,
+    telemetryInputProblem,
+    telemetryReferencePrefix,
+    type TelemetryLog,
+} from './telemetry.ts'
 export { EventReporter, reportEvent, reportOperation, reportSaved, withEventSource } from './events.ts'
-export type { EventSource, RunEvent } from './events.ts'
+export type { EventResult, EventSource, RunEvent } from './events.ts'

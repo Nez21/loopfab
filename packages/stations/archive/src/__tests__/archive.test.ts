@@ -207,7 +207,7 @@ describe('archive station', () => {
             expect(outcome._tag).toBe('archived')
             expect(events.filter(({ type }) => type === 'check.started' || type === 'check.ended')).toEqual([
                 { type: 'check.started', data: { name: 'archive' } },
-                { type: 'check.ended', data: { name: 'archive', outcome: 'succeeded', exitCode: 0 } },
+                { type: 'check.ended', data: { name: 'archive', outcome: 'succeeded', exitCode: 0, durationMs: 0 } },
             ])
             const head = git('rev-parse', BRANCH)
             expect(outcome).toEqual({ _tag: 'archived', branch: BRANCH, commit: head, tests: 0, removed: 0 })
@@ -260,7 +260,7 @@ describe('archive station', () => {
                 { source: { vm: expect.any(String) }, event: { type: 'check.started', data: { name: 'archive' } } },
                 {
                     source: events[0]?.source,
-                    event: { type: 'check.ended', data: { name: 'archive', outcome: 'failed' } },
+                    event: { type: 'check.ended', data: { name: 'archive', outcome: 'failed', durationMs: 0 } },
                 },
             ])
         }),
@@ -316,8 +316,8 @@ describe('archive station', () => {
                     type: 'check.ended',
                     data:
                         label === 'exits non-zero'
-                            ? { name: 'archive', outcome: 'failed', exitCode: 1 }
-                            : { name: 'archive', outcome: 'timed-out' },
+                            ? { name: 'archive', outcome: 'failed', exitCode: 1, durationMs: 0 }
+                            : { name: 'archive', outcome: 'timed-out', durationMs: 0 },
                 },
             ])
 

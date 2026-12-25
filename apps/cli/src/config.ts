@@ -4,6 +4,7 @@ import { parseDocument } from 'yaml'
 
 import { Refused } from './errors.ts'
 import { git } from './git.ts'
+import { noteRun } from './telemetry.ts'
 import { BUILT_IN_WORKFLOWS, ConfiguredWorkflows, Workflows, resolveWorkflows, workflowProblems } from './workflow.ts'
 import type { Workflow } from './workflow.ts'
 
@@ -207,6 +208,10 @@ export const loadConfig = Effect.fnUntraced(function* (repository: string, base:
     }
 
     if (listed.stdout === '') {
+        // The stored entry tells a missing config (null) apart from an unknown one (no key).
+        // oxlint-disable-next-line unicorn/no-null
+        yield* noteRun({ repository, base, configDigest: null })
+
         return EMPTY_CONFIG
     }
 
@@ -226,7 +231,10 @@ export const loadConfig = Effect.fnUntraced(function* (repository: string, base:
         return yield* refuse(`cannot read it from ${base}`)
     }
 
-    return yield* decodeConfig(blob.stdout)
+    const config = yield* decodeConfig(blob.stdout)
+    yield* noteRun({ repository, base, configDigest: object })
+
+    return config
 })
 
 export const required = <A>(sources: readonly Option.Option<A>[], reason: string) =>

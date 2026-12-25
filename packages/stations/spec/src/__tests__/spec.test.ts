@@ -69,8 +69,8 @@ describe('spec drafting', () => {
             )
 
             expect(events.filter(({ type }) => type === 'check.ended')).toEqual([
-                { type: 'check.ended', data: { name: 'spec-check', outcome: 'failed', exitCode: 1 } },
-                { type: 'check.ended', data: { name: 'spec-check', outcome: 'succeeded', exitCode: 2 } },
+                { type: 'check.ended', data: { name: 'spec-check', outcome: 'failed', exitCode: 1, durationMs: 0 } },
+                { type: 'check.ended', data: { name: 'spec-check', outcome: 'succeeded', exitCode: 2, durationMs: 0 } },
             ])
             expect(outcome).toMatchObject({ _tag: 'published' })
             expect(outcome.checks.map((check) => check.problems)).toEqual([

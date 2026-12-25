@@ -23,6 +23,7 @@ import type { Build } from './run.ts'
 import { DEFAULTS } from './settings.ts'
 import { interviewSpec } from './spec.ts'
 import type { SpecStation } from './spec.ts'
+import { showStats } from './stats.ts'
 import { showStatus } from './status.ts'
 import {
     archiveOutputLines,
@@ -592,6 +593,40 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
         }),
     ).pipe(Command.withDescription('Show recorded runs of every stage'))
 
+    const stats = Command.make(
+        'stats',
+        {
+            id: Argument.String('id').pipe(Argument.withDescription('Work item ID'), Argument.optional),
+            json: Flag.Boolean('json').pipe(
+                Flag.withDescription('Print the stored entries as JSON Lines'),
+                Flag.withDefault(false),
+            ),
+        },
+        Effect.fn(function* ({ id, json }) {
+            if (json && Option.isNone(id)) {
+                return yield* writeDiagnostic(write, 'refused: --json needs a work item ID').pipe(
+                    Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                )
+            }
+
+            const { lines, warnings } = yield* showStats(process.cwd(), id, json).pipe(
+                Effect.catchTags({
+                    Refused: (refused) =>
+                        writeDiagnostic(write, `refused: ${refused.reason}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                        ),
+                    NoTelemetry: (missing) =>
+                        writeDiagnostic(write, `no telemetry recorded for ${missing.id}`).pipe(
+                            Effect.andThen(Effect.fail(new RunEnded({ code: 1 }))),
+                        ),
+                }),
+            )
+
+            yield* printAll((line: string) => write('stderr', line + '\n'), warnings)
+            yield* printAll((line: string) => write('stdout', line + '\n'), lines)
+        }),
+    ).pipe(Command.withDescription('Show recorded turns, tokens and time per work item'))
+
     const evidence = Command.make(
         'evidence',
         { id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a workflow run')) },
@@ -767,5 +802,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
     ).pipe(Command.withDescription('Verify a published build with acceptance tests written from its spec scenarios'))
 
-    return Command.make('loopfab').pipe(Command.withSubcommands([run, spec, build, review, verify, status, evidence]))
+    return Command.make('loopfab').pipe(
+        Command.withSubcommands([run, spec, build, review, verify, status, stats, evidence]),
+    )
 }

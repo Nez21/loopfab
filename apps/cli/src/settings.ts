@@ -7,6 +7,7 @@ import { Effect, Option } from 'effect'
 import { CONFIG_PATH, dependencyChangesOf, hasAgentNetwork, protectedOf, required } from './config.ts'
 import type { RepositoryConfig } from './config.ts'
 import type { AgentRequest, ReviewRequest, RunRequest, SpecRequest, VerifyRequest } from './request.ts'
+import { noteRun } from './telemetry.ts'
 
 export const DEFAULTS = {
     agentTimeoutSeconds: 1800,
@@ -132,6 +133,7 @@ const agentSettings = Effect.fnUntraced(function* (
         [request.agentImage, configured(config.agent?.image)],
         missing('agent image', '--agent-image', Option.some('LOOPFAB_AGENT_IMAGE'), 'agent.image'),
     )
+    yield* noteRun({ model })
 
     return {
         model,

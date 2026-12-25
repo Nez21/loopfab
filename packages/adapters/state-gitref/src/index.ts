@@ -301,3 +301,5 @@ export const makeGitRunState = (repository: string, stage: string): Layer.Layer<
         list: list(repository, namespace),
     })
 }
+
+export { makeGitTelemetry } from './telemetry.ts'

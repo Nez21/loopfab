@@ -35,7 +35,7 @@ it.effect('frames split UTF-8 and records across stderr, CRLF, and EOF', () =>
     Effect.gen(function* () {
         const item = encoder.encode(`${JSON.stringify({ type: 'item.completed', item: { text: '雪' } })}\r\n`)
         const split = item.indexOf(233) + 1
-        yield* outcome(
+        const report = yield* outcome(
             stdout('{"type":"turn.started"}\n'),
             stdout(item.subarray(0, split)),
             stderr(quota),
@@ -44,6 +44,29 @@ it.effect('frames split UTF-8 and records across stderr, CRLF, and EOF', () =>
             stdout(completion.slice(18)),
             exit(0),
         )
+        expect(report).toEqual({
+            usage: { input: 23_834, cachedInput: 22_272, cacheWriteInput: 0, output: 67, reasoningOutput: 0 },
+        })
+    }),
+)
+
+it.effect('returns the usage of a completion without a cache-write count', () =>
+    Effect.gen(function* () {
+        const report = yield* outcome(
+            stdout(
+                `${JSON.stringify({
+                    type: 'turn.completed',
+                    usage: {
+                        input_tokens: 1200,
+                        cached_input_tokens: 800,
+                        output_tokens: 300,
+                        reasoning_output_tokens: 120,
+                    },
+                })}\n`,
+            ),
+            exit(0),
+        )
+        expect(report).toEqual({ usage: { input: 1200, cachedInput: 800, output: 300, reasoningOutput: 120 } })
     }),
 )
 

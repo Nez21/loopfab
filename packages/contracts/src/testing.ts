@@ -1,19 +1,21 @@
-import { Effect, Layer, Option, Schema } from 'effect'
+import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { Agent } from './agent.ts'
+import type { AgentError, Quota, TranscriptSink, TurnReport } from './agent.ts'
 import { RunConflict, RunState, RunStateError, isRunFilePath } from './run-state.ts'
 import type { StoredRun } from './run-state.ts'
 import { Spec, listProblems } from './spec.ts'
 import type { SpecError, SpecProblem } from './spec.ts'
+import { Telemetry, TelemetryError, telemetryInputProblem } from './telemetry.ts'
 import { WorkItemId } from './work-item.ts'
 import type { WorkItem } from './work-item.ts'
 
 export const makeAgentFake = (
-    run: Agent['Service']['run'],
+    run: (prompt: string, transcript?: TranscriptSink) => Effect.Effect<TurnReport | void, Quota | AgentError>,
     session: Partial<Pick<Agent['Service'], 'save' | 'restore'>> = {},
 ): Layer.Layer<Agent> =>
     Layer.succeed(Agent, {
-        run,
+        run: (prompt, transcript) => Effect.map(run(prompt, transcript), (report) => report ?? {}),
         save: session.save ?? Effect.succeed(Option.none()),
         restore: session.restore ?? (() => Effect.void),
     })
@@ -64,6 +66,29 @@ export const makeRunStateFake = (): Layer.Layer<RunState> =>
                     .toArray()
                     .toSorted((left, right) => left.id.localeCompare(right.id)),
             ),
+        }
+    })
+
+export const makeTelemetryFake = (): Layer.Layer<Telemetry> =>
+    Layer.sync(Telemetry, () => {
+        const logs = new Map<string, { entries: string[]; appendedAt: number }>()
+
+        return {
+            append: (id, entry) =>
+                Effect.suspend(() => {
+                    const problem = telemetryInputProblem(id, entry)
+
+                    if (problem !== undefined) {
+                        return Effect.fail(new TelemetryError({ operation: 'validate', id, detail: problem }))
+                    }
+
+                    return Effect.map(Clock.currentTimeMillis, (appendedAt) => {
+                        logs.set(id, { entries: [...(logs.get(id)?.entries ?? []), entry], appendedAt })
+                    })
+                }),
+            read: (id) =>
+                Effect.sync(() => Option.fromNullishOr(logs.get(id)).pipe(Option.map(({ entries }) => [...entries]))),
+            list: Effect.sync(() => [...logs].map(([id, { appendedAt }]) => ({ id, appendedAt }))),
         }
     })
 

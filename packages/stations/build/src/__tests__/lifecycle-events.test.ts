@@ -35,7 +35,7 @@ it.effect('reports an interrupted turn and releases its VM', (context) =>
         const exit = yield* Fiber.await(fiber)
 
         expect(exit._tag === 'Failure' && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-        expect(events).toContainEqual({ type: 'turn.ended', data: { outcome: 'interrupted' } })
+        expect(events).toContainEqual({ type: 'turn.ended', data: { outcome: 'interrupted', durationMs: 0 } })
         expect(vm.events.at(-1)?._tag).toBe('Released')
         expect(existsSync(source)).toBe(false)
         expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
@@ -123,7 +123,7 @@ it.effect('reports a turn execution deadline as timeout', (context) =>
         )
         expect(events).toContainEqual({
             type: 'turn.ended',
-            data: { outcome: 'timeout', reason: 'timeout', exitCode: 7 },
+            data: { outcome: 'timeout', reason: 'timeout', exitCode: 7, durationMs: 0 },
         })
     }),
 )
@@ -157,7 +157,7 @@ it.effect('ends the check as failed when check VM setup fails', (context) =>
             { source: { vm: expect.any(String) }, event: { type: 'check.started', data: { name: 'build-check' } } },
             {
                 source: checks[0]?.source,
-                event: { type: 'check.ended', data: { name: 'build-check', outcome: 'failed' } },
+                event: { type: 'check.ended', data: { name: 'build-check', outcome: 'failed', durationMs: 0 } },
             },
         ])
     }),

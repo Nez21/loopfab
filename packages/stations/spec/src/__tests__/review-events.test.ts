@@ -78,7 +78,7 @@ it.effect('correlates parallel review groups with independent VM turns', (contex
         expect(starts).toHaveLength(reviewers.length)
         expect(ends).toHaveLength(reviewers.length)
         expect(ends.map(({ event }) => event.data)).toEqual(
-            expect.arrayContaining(reviewers.map(({ id }) => ({ name: id, outcome: 'complete' }))),
+            expect.arrayContaining(reviewers.map(({ id }) => ({ name: id, outcome: 'complete', durationMs: 0 }))),
         )
         expect(events.indexOf(starts[1]!)).toBeLessThan(events.indexOf(ends[0]!))
         const messages = brainstorming.filter(

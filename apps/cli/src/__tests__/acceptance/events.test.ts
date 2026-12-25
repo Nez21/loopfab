@@ -192,7 +192,7 @@ it.effect('[sc:cbc6c9ed] colors prefixes, transcripts and failures on a color-ca
         resetColorEnvironment(context)
         const outcomes: SourcedEvent[] = ['failed', 'refused', 'quota', 'published'].map((outcome) => [
             build,
-            { type: 'stage.ended', data: { outcome } },
+            { type: 'stage.ended', data: { outcome, durationMs: 0 } },
         ])
         const lines = yield* capture(
             [

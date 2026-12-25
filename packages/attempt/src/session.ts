@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 import { Agent, reportEvent, reportOperation, withEventSource } from '@loopfab/contracts'
-import type { AgentSession } from '@loopfab/contracts'
+import type { AgentSession, EventResult, TokenUsage } from '@loopfab/contracts'
 import {
     Sandbox,
     SOURCE,
@@ -150,9 +150,11 @@ export const runAgentTurn = (agent: Agent['Service'], vm: string, prompt: string
                 Effect.result(agent.run(prompt, reportEvent)),
                 { type: 'turn.started', data: {} },
                 (data) => ({ type: 'turn.ended', data }),
-                (result) => {
+                (result): EventResult & { readonly usage?: TokenUsage } => {
                     if (result._tag === 'Success') {
-                        return { outcome: 'succeeded' }
+                        const { usage } = result.success
+
+                        return { outcome: 'succeeded', ...(usage !== undefined && { usage }) }
                     }
 
                     const failure = result.failure

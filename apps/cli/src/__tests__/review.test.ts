@@ -684,7 +684,7 @@ describe('loopfab review', () => {
 
                 if (mode === 'refused') {
                     expect(events).toContainEqual(
-                        expect.objectContaining({ type: 'stage.ended', data: { outcome: 'refused' } }),
+                        expect.objectContaining({ type: 'stage.ended', data: { outcome: 'refused', durationMs: 0 } }),
                     )
                 }
 

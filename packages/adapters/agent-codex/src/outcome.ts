@@ -1,5 +1,5 @@
 import { AgentError, Quota } from '@loopfab/contracts'
-import type { TranscriptSink } from '@loopfab/contracts'
+import type { TokenUsage, TranscriptSink, TurnReport } from '@loopfab/contracts'
 import type { ExecEvent } from '@loopfab/sandbox'
 import { Effect, Option, Schema, Stream } from 'effect'
 
@@ -89,6 +89,8 @@ type Terminal = 'completed' | 'failed' | 'quota'
 
 class Outcome {
     private terminal: Terminal | undefined
+
+    private usage: TokenUsage | undefined
 
     private exit: number | undefined
 
@@ -194,8 +196,21 @@ class Outcome {
             }
 
             case 'turn.completed': {
-                if (this.terminal !== undefined || Option.isNone(decodeCompletion(json.value))) {
+                const completion = decodeCompletion(json.value)
+
+                if (this.terminal !== undefined || Option.isNone(completion)) {
                     return false
+                }
+
+                const { usage } = completion.value
+                this.usage = {
+                    input: usage.input_tokens,
+                    cachedInput: usage.cached_input_tokens,
+                    ...(usage.cache_write_input_tokens !== undefined && {
+                        cacheWriteInput: usage.cache_write_input_tokens,
+                    }),
+                    output: usage.output_tokens,
+                    reasoningOutput: usage.reasoning_output_tokens,
                 }
 
                 this.terminal = 'completed'
@@ -272,7 +287,7 @@ class Outcome {
         }
     }
 
-    finish(): Effect.Effect<void, Quota | AgentError> {
+    finish(): Effect.Effect<TurnReport, Quota | AgentError> {
         const exitCode = this.exit
 
         if (exitCode === undefined) {
@@ -281,7 +296,7 @@ class Outcome {
 
         if (exitCode === 0) {
             return this.terminal === 'completed'
-                ? Effect.void
+                ? Effect.succeed(this.usage === undefined ? {} : { usage: this.usage })
                 : Effect.fail(new AgentError({ reason: 'protocol', exitCode }))
         }
 
@@ -306,12 +321,13 @@ export const readOutcome = <E>(
     expected: string | undefined,
     record: (thread: string) => Effect.Effect<void>,
     transcript?: TranscriptSink,
-): Effect.Effect<void, E | AgentError | Quota> => {
+): Effect.Effect<TurnReport, E | AgentError | Quota> => {
     const outcome = new Outcome(expected, transcript)
 
     return Effect.gen(function* () {
         yield* Stream.runForEach(events, (event) => outcome.push(event))
-        yield* outcome.finish()
+
+        return yield* outcome.finish()
     }).pipe(
         Effect.ensuring(Effect.suspend(() => (outcome.thread === undefined ? Effect.void : record(outcome.thread)))),
     )

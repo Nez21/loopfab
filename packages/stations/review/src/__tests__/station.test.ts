@@ -75,8 +75,8 @@ describe('review station', () => {
             expect(events.filter(({ type }) => type !== 'run.state.saved')).toEqual([
                 { type: 'review.group.started', data: { name: 'group-1' } },
                 { type: 'turn.started', data: {} },
-                { type: 'turn.ended', data: { outcome: turn } },
-                { type: 'review.group.ended', data: { name: 'group-1', outcome: group } },
+                { type: 'turn.ended', data: { outcome: turn, durationMs: 0 } },
+                { type: 'review.group.ended', data: { name: 'group-1', outcome: group, durationMs: 0 } },
             ])
         }).pipe(
             Effect.provide(Layer.merge(sandbox, makeRunStateFake())),
@@ -885,7 +885,10 @@ it.effect('correlates fake transcripts with two distinct group turns and journal
                 source,
                 event: { type: 'agent.message', data: { itemId: 'reviewing', text: source.turnLabel } },
             })
-            expect(events[end]).toEqual({ source, event: { type: 'turn.ended', data: { outcome: 'succeeded' } } })
+            expect(events[end]).toEqual({
+                source,
+                event: { type: 'turn.ended', data: { outcome: 'succeeded', durationMs: 0 } },
+            })
         }
 
         const saves = events.filter(({ event }) => event.type === 'run.state.saved').map(({ event }) => event.data)
@@ -915,9 +918,12 @@ it.effect('ends the review turn and its group when interrupted', (context) => {
             { source: { group: 'group-1', turn: expect.any(String) }, event: { type: 'turn.started' } },
             {
                 source: { group: 'group-1', turn: expect.any(String) },
-                event: { type: 'turn.ended', data: { outcome: 'interrupted' } },
+                event: { type: 'turn.ended', data: { outcome: 'interrupted', durationMs: 0 } },
             },
-            { source: { group: 'group-1' }, event: { type: 'review.group.ended', data: { outcome: 'interrupted' } } },
+            {
+                source: { group: 'group-1' },
+                event: { type: 'review.group.ended', data: { outcome: 'interrupted', durationMs: 0 } },
+            },
         ])
     }).pipe(
         Effect.provide(Layer.merge(sandbox, makeRunStateFake())),

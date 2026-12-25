@@ -210,11 +210,14 @@ it.for([
                             }),
                             { turn: 'a' },
                         )
-                        yield* reportEvent({ type: 'check.ended', data: { name: 'lint', outcome: 'failed' } })
-                        yield* reportEvent({ type: 'turn.ended', data: { outcome: 'refused' } })
+                        yield* reportEvent({
+                            type: 'check.ended',
+                            data: { name: 'lint', outcome: 'failed', durationMs: 0 },
+                        })
+                        yield* reportEvent({ type: 'turn.ended', data: { outcome: 'refused', durationMs: 0 } })
                         yield* Effect.forEach(
                             ['quota', 'published', 'clean', 'passed', 'archived', 'skipped'],
-                            (outcome) => reportEvent({ type: 'stage.ended', data: { outcome } }),
+                            (outcome) => reportEvent({ type: 'stage.ended', data: { outcome, durationMs: 0 } }),
                         )
 
                         return { outcome: 'failed', exitCode: 4 }
@@ -433,7 +436,7 @@ it.effect.each([false, true])(
                         yield* withEventSource(
                             reportEvent({
                                 type: 'review.group.ended',
-                                data: { name: 'lens-command\u{1B}', outcome: 'passed', exitCode: 0 },
+                                data: { name: 'lens-command\u{1B}', outcome: 'passed', exitCode: 0, durationMs: 0 },
                             }),
                             { stage: 'review', group: 'lens-command\u{1B}' },
                         )
@@ -461,7 +464,7 @@ it.effect.each([false, true])(
                     {
                         type: 'review.group.ended',
                         group: 'lens-[redacted]\u{1B}',
-                        data: { name: 'lens-command\u{1B}', outcome: 'passed', exitCode: 0 },
+                        data: { name: 'lens-command\u{1B}', outcome: 'passed', exitCode: 0, durationMs: 0 },
                     },
                     { type: 'command.ended', stage: 'command' },
                 ])

@@ -38,10 +38,22 @@ export type TranscriptItem =
 
 export type TranscriptSink = (item: TranscriptItem) => Effect.Effect<void>
 
+export interface TokenUsage {
+    readonly input: number
+    readonly cachedInput: number
+    readonly cacheWriteInput?: number
+    readonly output: number
+    readonly reasoningOutput: number
+}
+
+export interface TurnReport {
+    readonly usage?: TokenUsage
+}
+
 export class Agent extends Context.Service<
     Agent,
     {
-        readonly run: (prompt: string, transcript?: TranscriptSink) => Effect.Effect<void, Quota | AgentError>
+        readonly run: (prompt: string, transcript?: TranscriptSink) => Effect.Effect<TurnReport, Quota | AgentError>
         readonly save: Effect.Effect<Option.Option<AgentSession>, AgentError>
         readonly restore: (session: AgentSession) => Effect.Effect<void, AgentError>
     }

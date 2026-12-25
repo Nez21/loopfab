@@ -106,7 +106,7 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                                     )
                                 }
 
-                                yield* Effect.zip(
+                                const [, report] = yield* Effect.zip(
                                     process.write(prompt).pipe(Effect.andThen(process.closeStdin)),
                                     readOutcome(
                                         process.events.pipe(
@@ -120,6 +120,8 @@ export const makeCodexAgent = (vm: Vm, options: CodexOptions): Layer.Layer<Agent
                                     ),
                                     { concurrent: true },
                                 )
+
+                                return report
                             }),
                         ).pipe(
                             Effect.catchTag('RuntimeFailure', () => Effect.fail(new AgentError({ reason: 'runtime' }))),

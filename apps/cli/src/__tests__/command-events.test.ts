@@ -295,7 +295,7 @@ describe('JSON command output', () => {
                         type: 'stage.ended',
                         stage: 'build',
                         step: 'build',
-                        data: { outcome: stageOutcome },
+                        data: { outcome: stageOutcome, durationMs: expect.any(Number) },
                     }),
                 )
                 expect(events.at(-1)).toMatchObject({

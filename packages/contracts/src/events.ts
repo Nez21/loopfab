@@ -1,6 +1,6 @@
-import { Cause, Context, Effect, Option } from 'effect'
+import { Cause, Clock, Context, Effect, Option } from 'effect'
 
-import type { AgentErrorReason, TranscriptItem } from './agent.ts'
+import type { AgentErrorReason, TokenUsage, TranscriptItem } from './agent.ts'
 import type { RunStatus } from './run-state.ts'
 import { runReferencePrefixes } from './run-state.ts'
 
@@ -15,11 +15,13 @@ export interface EventSource {
     readonly reviewer?: string
 }
 
-interface EventResult {
+export interface EventResult {
     readonly outcome: string
     readonly reason?: AgentErrorReason
     readonly exitCode?: number
 }
+
+type Timed<Data> = Data & { readonly durationMs: number }
 
 interface Question {
     readonly question: string
@@ -46,11 +48,12 @@ interface ReviewPreview {
 
 type LifecycleEvent =
     | { readonly type: 'stage.started' | 'turn.started'; readonly data: Record<string, never> }
-    | { readonly type: 'stage.ended' | 'turn.ended'; readonly data: EventResult }
+    | { readonly type: 'stage.ended'; readonly data: Timed<EventResult> }
+    | { readonly type: 'turn.ended'; readonly data: Timed<EventResult & { readonly usage?: TokenUsage }> }
     | { readonly type: 'check.started' | 'review.group.started'; readonly data: { readonly name: string } }
     | {
           readonly type: 'check.ended' | 'review.group.ended'
-          readonly data: EventResult & { readonly name: string }
+          readonly data: Timed<EventResult> & { readonly name: string }
       }
     | {
           readonly type: 'question.asked'
@@ -100,21 +103,29 @@ export const withEventSource = <A, E, R>(effect: Effect.Effect<A, E, R>, source:
         effect.pipe(Effect.provideService(RunEventSource, { ...parent, ...source })),
     )
 
-export const reportOperation = <A, E, R>(
+export const reportOperation = <A, E, R, Result extends EventResult = EventResult>(
     operation: Effect.Effect<A, E, R>,
     start: Extract<RunEvent, { readonly type: `${string}.started` }>,
-    ended: (result: EventResult) => RunEvent,
-    result: (value: A) => EventResult,
+    ended: (result: Timed<Result | EventResult>) => RunEvent,
+    result: (value: A) => Result,
     failure: (cause: Cause.Cause<E>) => EventResult = (cause) => ({
         outcome: Cause.hasInterruptsOnly(cause) ? 'interrupted' : 'failed',
     }),
 ) =>
     Effect.uninterruptibleMask((restore) =>
         restore(reportEvent(start)).pipe(
-            Effect.andThen(
+            Effect.andThen(Clock.currentTimeMillis),
+            Effect.flatMap((startedAt) =>
                 restore(operation).pipe(
                     Effect.onExit((exit) =>
-                        reportEvent(ended(exit._tag === 'Success' ? result(exit.value) : failure(exit.cause))),
+                        Effect.flatMap(Clock.currentTimeMillis, (endedAt) =>
+                            reportEvent(
+                                ended({
+                                    ...(exit._tag === 'Success' ? result(exit.value) : failure(exit.cause)),
+                                    durationMs: Math.max(0, Math.round(endedAt - startedAt)),
+                                }),
+                            ),
+                        ),
                     ),
                 ),
             ),

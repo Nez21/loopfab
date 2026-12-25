@@ -250,7 +250,7 @@ describe('verify declarations', () => {
             const vm = sandboxFixture({ candidates: () => candidate })
             const input = {
                 ...fixture.input,
-                bindAgent: () => makeAgentFake(() => Effect.sync(() => (turns += 1))),
+                bindAgent: () => makeAgentFake(() => Effect.sync(() => void (turns += 1))),
             }
 
             yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
@@ -315,7 +315,7 @@ describe('verify preserved scenarios', () => {
             })
             const input = {
                 ...fixture.input,
-                bindAgent: () => makeAgentFake(() => Effect.sync(() => (turns += 1))),
+                bindAgent: () => makeAgentFake(() => Effect.sync(() => void (turns += 1))),
             }
 
             yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
@@ -359,7 +359,7 @@ describe('verify record', () => {
             })
             const input = {
                 ...fixture.input,
-                bindAgent: () => makeAgentFake(() => Effect.sync(() => (turns += 1))),
+                bindAgent: () => makeAgentFake(() => Effect.sync(() => void (turns += 1))),
             }
             const first = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
             const again = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
