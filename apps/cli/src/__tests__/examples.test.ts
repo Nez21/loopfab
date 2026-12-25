@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 
+import { loadBenchmark } from '../benchmarks.ts'
 import { decodeConfig, protectedOf, workflowsOf } from '../config.ts'
 import { loadInstructions } from '../instructions.ts'
 import { loadScorers } from '../scorers.ts'
@@ -122,6 +123,45 @@ describe('configuration examples', () => {
                 { name: 'scope', target: 'change', passingScore: 1 },
                 { name: 'test-first', target: 'build', passingScore: 0.5 },
             ])
+        }),
+    )
+
+    it.effect('loads the example benchmark suite', (context) =>
+        Effect.gen(function* () {
+            const { repository, git, base } = repositoryFixture(context)
+            write(repository, 'test/empty-input.test.js', 'later\n')
+            git('add', 'test')
+            git('commit', '-m', 'solution')
+            const solution = git('rev-parse', 'HEAD')
+            const task = 'benchmarks/fixes/tasks/empty-input.md'
+            const paths = [
+                'config.yaml',
+                'scorers/scope.md',
+                'scorers/test-first.md',
+                'benchmarks/fixes/suite.yaml',
+                task,
+            ]
+
+            for (const path of paths) {
+                write(
+                    repository,
+                    `.loopfab/${path}`,
+                    example(`full/.loopfab/${path}`)
+                        .replace('1'.repeat(40), () => base)
+                        .replace('2'.repeat(40), () => solution),
+                )
+            }
+
+            git('add', '.loopfab')
+            git('commit', '-m', 'suite')
+
+            expect(yield* loadBenchmark(repository, 'fixes')).toMatchObject({
+                workflow: 'fix',
+                trials: 3,
+                scorers: ['scope'],
+                tasks: [{ name: 'empty-input', base }],
+                configurations: [{ name: 'current' }, { name: 'solo-review' }],
+            })
         }),
     )
 })

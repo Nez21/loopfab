@@ -1,5 +1,6 @@
 import { Effect } from 'effect'
 import { parseDocument } from 'yaml'
+import type { Document } from 'yaml'
 
 import { Refused } from './errors.ts'
 import { gitBytes } from './git.ts'
@@ -62,6 +63,21 @@ export const decodeUtf8 = (path: string, bytes: Uint8Array) =>
         catch: () => new Refused({ reason: `${path}: is not UTF-8 text` }),
     })
 
+export const parseYaml = (path: string, text: string) => {
+    const document = parseDocument(text, { uniqueKeys: true, merge: false, schema: 'core' })
+    const [error] = document.errors
+
+    return error === undefined
+        ? Effect.succeed(document)
+        : refusePath(path, (error.message.split('\n', 1)[0] ?? '').replace(/:$/, ''))
+}
+
+export const yamlValue = (path: string, document: Document) =>
+    Effect.try({
+        try: (): unknown => document.toJS({ maxAliasCount: 0 }),
+        catch: () => new Refused({ reason: `${path}: aliases are not allowed` }),
+    })
+
 export const readFrontmatter = Effect.fnUntraced(function* (path: string, text: string) {
     const [matched = '', header] = FRONTMATTER.exec(text) ?? []
 
@@ -69,12 +85,5 @@ export const readFrontmatter = Effect.fnUntraced(function* (path: string, text: 
         return yield* refusePath(path, 'needs YAML frontmatter between `---` lines')
     }
 
-    const document = parseDocument(header, { uniqueKeys: true, merge: false, schema: 'core' })
-    const [error] = document.errors
-
-    if (error !== undefined) {
-        return yield* refusePath(path, (error.message.split('\n', 1)[0] ?? '').replace(/:$/, ''))
-    }
-
-    return { document, body: text.slice(matched.length) }
+    return { document: yield* parseYaml(path, header), body: text.slice(matched.length) }
 })

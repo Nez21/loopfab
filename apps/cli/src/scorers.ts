@@ -1,6 +1,6 @@
 import { Effect, Schema } from 'effect'
 
-import { decodeUtf8, listBaseFiles, readBaseFile, readFrontmatter, refusePath } from './base-files.ts'
+import { decodeUtf8, listBaseFiles, readBaseFile, readFrontmatter, refusePath, yamlValue } from './base-files.ts'
 import type { BaseFile } from './base-files.ts'
 import { Text, describeIssues } from './config-fields.ts'
 import { Refused } from './errors.ts'
@@ -74,10 +74,7 @@ const readScorer = Effect.fnUntraced(function* (repository: string, file: BaseFi
         path,
         yield* decodeUtf8(path, yield* readBaseFile(repository, file)),
     )
-    const value = yield* Effect.try({
-        try: (): unknown => document.toJS({ maxAliasCount: 0 }),
-        catch: () => new Refused({ reason: `${path}: aliases are not allowed` }),
-    })
+    const value = yield* yamlValue(path, document)
     const fields = yield* Schema.decodeUnknownEffect(ScorerFields, { onExcessProperty: 'error', errors: 'all' })(
         value,
     ).pipe(Effect.mapError((error) => new Refused({ reason: `${path}: ${describeIssues(error.issue)}` })))

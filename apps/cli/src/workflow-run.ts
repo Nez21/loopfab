@@ -43,6 +43,7 @@ import { reviewResultLines, selectionOf } from './review.ts'
 import type { Review } from './review.ts'
 import type { Build } from './run.ts'
 import { buildSettings, reviewSettings, scriptSettings, specSettings, verifySettings } from './settings.ts'
+import type { SettingsSource } from './settings.ts'
 import { loadSkills } from './skills.ts'
 import type { SpecStation } from './spec.ts'
 import { branchOf } from './stage.ts'
@@ -832,6 +833,55 @@ const runStep = (
     )
 }
 
+export const workflowSettings = Effect.fnUntraced(function* (
+    request: WorkflowRequest,
+    source: SettingsSource,
+    workflow: Workflow,
+    id: string,
+) {
+    const stages = new Set(Object.values(workflow.steps).map((step) => kindOf(step)))
+
+    return {
+        build:
+            stages.has('build') || stages.has('archive') || stages.has('script')
+                ? Option.some(
+                      yield* buildSettings({ ...request, maxRepairs: Option.none(), feedback: Option.none() }, source),
+                  )
+                : Option.none(),
+        spec: stages.has('spec')
+            ? Option.some(
+                  yield* specSettings(
+                      {
+                          ...request,
+                          checkTimeoutSeconds: Option.none(),
+                          maxRepairs: Option.none(),
+                          maxQuestionRounds: Option.none(),
+                      },
+                      source,
+                  ),
+              )
+            : Option.none(),
+        review: stages.has('review')
+            ? Option.some(
+                  yield* reviewSettings({ ...request, id: id, rounds: Option.none(), effort: Option.none() }, source),
+              )
+            : Option.none(),
+        verify: stages.has('verify')
+            ? Option.some(
+                  yield* verifySettings(
+                      {
+                          ...request,
+                          id,
+                          acceptance: { command: request.acceptance, timeoutSeconds: Option.none() },
+                          maxRepairs: Option.none(),
+                      },
+                      source,
+                  ),
+              )
+            : Option.none(),
+    }
+})
+
 export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     request: WorkflowRequest,
     stations: WorkflowStations,
@@ -839,59 +889,14 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
     rerunArgs?: readonly string[],
 ) {
     const { prepared, workflow, recorded } = yield* prepareWorkflow(request)
-    const stages = new Set(Object.values(workflow.steps).map((step) => kindOf(step)))
     const { id } = prepared.workItem
-    const context = yield* Effect.gen(function* (): Effect.fn.Return<WorkflowContext, Refused> {
-        return {
-            request,
-            prepared,
-            workflow,
-            name: request.workflow,
-            build:
-                stages.has('build') || stages.has('archive') || stages.has('script')
-                    ? Option.some(
-                          yield* buildSettings(
-                              { ...request, maxRepairs: Option.none(), feedback: Option.none() },
-                              prepared,
-                          ),
-                      )
-                    : Option.none(),
-            spec: stages.has('spec')
-                ? Option.some(
-                      yield* specSettings(
-                          {
-                              ...request,
-                              checkTimeoutSeconds: Option.none(),
-                              maxRepairs: Option.none(),
-                              maxQuestionRounds: Option.none(),
-                          },
-                          prepared,
-                      ),
-                  )
-                : Option.none(),
-            review: stages.has('review')
-                ? Option.some(
-                      yield* reviewSettings(
-                          { ...request, id: prepared.workItem.id, rounds: Option.none(), effort: Option.none() },
-                          prepared,
-                      ),
-                  )
-                : Option.none(),
-            verify: stages.has('verify')
-                ? Option.some(
-                      yield* verifySettings(
-                          {
-                              ...request,
-                              id,
-                              acceptance: { command: request.acceptance, timeoutSeconds: Option.none() },
-                              maxRepairs: Option.none(),
-                          },
-                          prepared,
-                      ),
-                  )
-                : Option.none(),
-        }
-    }).pipe(withRefusalWorkItem(id))
+    const context: WorkflowContext = {
+        request,
+        prepared,
+        workflow,
+        name: request.workflow,
+        ...(yield* workflowSettings(request, prepared, workflow, id).pipe(withRefusalWorkItem(id))),
+    }
     const state = makeGitRunState(prepared.repository, WORKFLOW_NAMESPACE)
 
     let record: WorkflowRecord = Option.match(recorded, {

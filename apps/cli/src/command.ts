@@ -7,6 +7,9 @@ import type { Prompt } from 'effect/cli'
 
 import { redirectAsk } from './ask.ts'
 import type { Ask } from './ask.ts'
+import { refuseOverrides, runBench } from './bench.ts'
+import { comparisonLines, planLines, readResults } from './benchmark-results.ts'
+import { loadBenchmark } from './benchmarks.ts'
 import { Count, Seconds } from './config-fields.ts'
 import { Refused, RunEnded } from './errors.ts'
 import { showEvidence } from './evidence.ts'
@@ -687,7 +690,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
         }),
     ).pipe(Command.withDescription('Show what the agent was asked, said and ran in each turn of a work item'))
 
-    const printWorkflows = (lines: ReturnType<typeof checkWorkflows>) =>
+    const printWorkflows = <R>(lines: Effect.Effect<readonly string[], Refused, R>) =>
         lines.pipe(
             Effect.catchTag('Refused', (refused) =>
                 writeDiagnostic(write, `refused: ${refused.reason}`).pipe(
@@ -966,6 +969,79 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             ),
     ).pipe(Command.withDescription('Judge a published build with the scorers of the repository'))
 
+    const bench = Command.make(
+        'bench',
+        {
+            suite: Argument.String('suite').pipe(
+                Argument.withDescription('Name of a folder in .loopfab/benchmarks/ at HEAD'),
+            ),
+            plan: Flag.Boolean('plan').pipe(
+                Flag.withDescription('Print the stored and missing trials without running any'),
+                Flag.withDefault(false),
+            ),
+            report: Flag.Boolean('report').pipe(
+                Flag.withDescription('Print the comparison of the stored trials without running any'),
+                Flag.withDefault(false),
+            ),
+            json: Flag.Boolean('json').pipe(
+                Flag.withDescription('With --report, print every stored result as JSON Lines'),
+                Flag.withDefault(false),
+            ),
+            maxTokens: Flag.Int('max-tokens').pipe(
+                Flag.withSchema(Seconds),
+                Flag.withDescription('Input and output tokens this command may use (default maxTokens of the suite)'),
+                Flag.optional,
+            ),
+            baseUrl: agentFlags.baseUrl,
+            dns: agentFlags.dns,
+            dnsAllowPrivate: agentFlags.dnsAllowPrivate,
+        },
+        ({ suite, plan, report, json, maxTokens, baseUrl, dns, dnsAllowPrivate }) => {
+            if (plan && report) {
+                return printWorkflows(Effect.fail(new Refused({ reason: 'use either --plan or --report' })))
+            }
+
+            if (json && !report) {
+                return printWorkflows(Effect.fail(new Refused({ reason: '--json needs --report' })))
+            }
+
+            if (plan || report) {
+                return printWorkflows(
+                    Effect.gen(function* () {
+                        if (plan) {
+                            yield* refuseOverrides
+                        }
+
+                        const benchmark = yield* loadBenchmark(process.cwd(), suite)
+                        const { lines, results } = yield* readResults(benchmark)
+
+                        if (plan) {
+                            return planLines(
+                                benchmark,
+                                results,
+                                Option.getOrElse(maxTokens, () => benchmark.maxTokens),
+                            )
+                        }
+
+                        return json ? lines : comparisonLines(benchmark, results)
+                    }),
+                )
+            }
+
+            return runWithOutput(false, 'bench', write, (key) =>
+                runBench({ cwd: process.cwd(), suite, maxTokens, baseUrl, dns, dnsAllowPrivate, key }, stations).pipe(
+                    Effect.catchTags({
+                        Refused: (refused) => endRefused(refused),
+                        TrialFailure: ({ reason }) =>
+                            output
+                                .error(`failed: ${reason}`)
+                                .pipe(Effect.andThen(Effect.fail(new RunEnded({ code: 1 })))),
+                    }),
+                ),
+            )
+        },
+    ).pipe(Command.withDescription('Compare configurations on the tasks of a benchmark suite'))
+
     return Command.make('loopfab').pipe(
         Command.withSubcommands([
             run,
@@ -974,6 +1050,7 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
             review,
             verify,
             score,
+            bench,
             workflow,
             status,
             stats,

@@ -41,6 +41,12 @@ Node's `styleText` follows the stdout stream and environment. Color-capable term
 
 `runWithOutput` also passes every event to `makeTranscriber` in `transcripts.ts`, which collects a turn from `turn.started` to `turn.ended` and stores it before the end event is printed. It redacts before it shortens output, so a cut cannot leave part of the key. A turn is one JSON Lines text: a header with the prompt, then its messages, commands and file edits. Edits come from the patch tool of the agent; a file changed by a shell command shows only as that command. `loadConfig` notes `transcripts` as `keepsTranscripts`. `protectEvent` drops the prompt from printed events. A failed store prints one warning per command and keeps the exit code. Tests swap the store through `TranscriptStore`.
 
+## Benchmarks
+
+`loadBenchmark` in `benchmarks.ts` reads and refuses a suite from `HEAD` before any VM starts. `trial-repository.ts` makes each trial's temporary repository: `base` fetched alone, plus a commit with the `.loopfab/` of `HEAD` and the configuration's changes, without suites and scorers. `bench.ts` runs each trial through `runWorkflow` and `scoreWork` in the same process, each inside its own `runWithOutput`, so transcripts and redaction work as in a normal run. Before the judge runs, a second commit restores the plain `.loopfab/`, because `scoreWork` reads its config from `HEAD`.
+
+The meter counts `usage` of `turn.ended` events. At the limit it holds the next `turn.started` and interrupts the trial, so turns already running still finish and can pass the limit. Failed turns report no usage and are not counted. A result is stored only for a finished trial, under a version that digests the task, the trial's `.loopfab/`, the workflow, the scorers, the judge and the check settings; `missingTrials` in `benchmark-results.ts` compares versions, so any change to these asks for new trials.
+
 ## Real end-to-end smoke
 
 Build the agent image as documented in `images/agent-codex/AGENTS.md`, then:

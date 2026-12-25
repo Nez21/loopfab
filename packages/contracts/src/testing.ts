@@ -2,6 +2,7 @@ import { Clock, Effect, Layer, Option, Schema } from 'effect'
 
 import { Agent } from './agent.ts'
 import type { AgentError, Quota, TranscriptSink, TurnReport } from './agent.ts'
+import { Benchmarks, BenchmarksError } from './benchmarks.ts'
 import { logInputProblem } from './log.ts'
 import { RunConflict, RunState, RunStateError, isRunFilePath } from './run-state.ts'
 import type { StoredRun } from './run-state.ts'
@@ -95,22 +96,27 @@ export const makeTelemetryFake = (): Layer.Layer<Telemetry> =>
         }
     })
 
+const makeLogFake = <E>(fail: (failure: { operation: string; id: string; detail: string }) => E) => {
+    const logs = new Map<string, readonly string[]>()
+
+    return {
+        append: (id: string, entry: string) =>
+            Effect.suspend(() => {
+                const problem = logInputProblem(id, entry)
+
+                return problem === undefined
+                    ? Effect.sync(() => void logs.set(id, [...(logs.get(id) ?? []), entry]))
+                    : Effect.fail(fail({ operation: 'validate', id, detail: problem }))
+            }),
+        read: (id: string) => Effect.sync(() => Option.fromNullishOr(logs.get(id))),
+    }
+}
+
 export const makeScoresFake = (): Layer.Layer<Scores> =>
-    Layer.sync(Scores, () => {
-        const logs = new Map<string, readonly string[]>()
+    Layer.sync(Scores, () => makeLogFake((failure) => new ScoresError(failure)))
 
-        return {
-            append: (id, entry) =>
-                Effect.suspend(() => {
-                    const problem = logInputProblem(id, entry)
-
-                    return problem === undefined
-                        ? Effect.sync(() => void logs.set(id, [...(logs.get(id) ?? []), entry]))
-                        : Effect.fail(new ScoresError({ operation: 'validate', id, detail: problem }))
-                }),
-            read: (id) => Effect.sync(() => Option.fromNullishOr(logs.get(id))),
-        }
-    })
+export const makeBenchmarksFake = (): Layer.Layer<Benchmarks> =>
+    Layer.sync(Benchmarks, () => makeLogFake((failure) => new BenchmarksError(failure)))
 
 const withTranscriptId = <A>(id: string, use: () => A) =>
     Effect.suspend(() => {

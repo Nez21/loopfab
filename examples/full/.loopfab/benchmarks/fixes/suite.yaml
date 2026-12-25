@@ -1,0 +1,31 @@
+# A benchmark suite: `loopfab bench fixes` runs every task with every configuration
+# and compares them. Suites are read from the commit at HEAD.
+#
+#   loopfab bench fixes --plan      stored and missing trials; starts nothing
+#   loopfab bench fixes             runs the missing trials
+#   loopfab bench fixes --report    the comparison of the stored trials
+
+# A workflow of .loopfab/config.yaml. A workflow that pauses for a question or an
+# approval leaves its trial unsolved, so use one that needs no answer.
+workflow: fix
+
+# 1 to 10 names. Each holds only its changes to .loopfab/config.yaml: maps merge,
+# lists and single values replace. `{}` is the config as it is.
+configurations:
+  current: {}
+  solo-review:
+    review:
+      effort: solo
+
+# Trials of each task with each configuration, 1 to 20 (default 1). Agents vary from
+# run to run: one trial shows that a suite works, not which configuration is better.
+trials: 3
+
+# Input and output tokens one command may use, judges included. At the limit no new
+# turn starts and the unfinished trial is dropped; the same command continues later.
+# Cached input counts in full. `--max-tokens` overrides it.
+maxTokens: 2000000
+
+# Scorers of .loopfab/scorers/ that judge each published build. They always use the
+# judge of .loopfab/config.yaml, whatever a configuration changes.
+scorers: [scope]

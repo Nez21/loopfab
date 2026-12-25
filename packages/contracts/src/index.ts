@@ -26,6 +26,7 @@ export type {
     SpecScenarios,
 } from './spec.ts'
 export { logInputProblem } from './log.ts'
+export { Benchmarks, BenchmarksError, benchmarksReferencePrefix } from './benchmarks.ts'
 export { Scores, ScoresError, scoresReferencePrefix } from './scores.ts'
 export { Telemetry, TelemetryError, telemetryReferencePrefix, type TelemetryLog } from './telemetry.ts'
 export { TranscriptError, Transcripts, transcriptInputProblem, transcriptReferencePrefix } from './transcripts.ts'

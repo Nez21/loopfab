@@ -51,7 +51,7 @@ export interface AgentSettings {
     readonly skills?: readonly SkillFile[]
 }
 
-interface SettingsSource {
+export interface SettingsSource {
     readonly config: RepositoryConfig
     readonly instructions: StageInstructions
     readonly skills: StageSkills
@@ -207,6 +207,22 @@ export const scriptSettings = (step: ScriptStep, build: BuildSettings) => ({
     resources: resourcesOf(step),
     allow: allowOf(step.allow ?? []),
     dependencies: build.dependencies,
+})
+
+export const checkSettings = Effect.fnUntraced(function* (command: string, config: RepositoryConfig) {
+    const check = config.build?.check
+
+    return {
+        command,
+        image: yield* required(
+            [configured(check?.image), configured(config.build?.agent?.image), configured(config.agent?.image)],
+            `set the check image with build.check.image or agent.image in ${CONFIG_PATH}`,
+        ),
+        timeoutMs: (check?.timeoutSeconds ?? DEFAULTS.buildCheckTimeoutSeconds) * 1000,
+        resources: resourcesOf(check),
+        allow: [],
+        dependencies: dependencyInputOf(config),
+    }
 })
 
 export const effortOf = (effort: Option.Option<EffortMode>, config: RepositoryConfig): EffortSettings => ({
