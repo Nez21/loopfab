@@ -6,6 +6,9 @@ import type { SpecOutcome } from '@loopfab/spec'
 import type { VerifyOutcome } from '@loopfab/verify'
 import { Schema } from 'effect'
 
+import { resolvePaths } from './paths.ts'
+import type { PathGroups } from './paths.ts'
+
 type Routable<Outcome extends { readonly _tag: string }> = Exclude<Outcome['_tag'], 'quota' | 'questions'>
 
 const SPEC_ROUTES: Record<Routable<SpecOutcome>, true> = {
@@ -82,6 +85,7 @@ const StageStep = Schema.Struct({
 
 const GateStep = Schema.Struct({
     gate: Schema.Literal('approval'),
+    when: Schema.optionalKey(Schema.Struct({ paths: Schema.Array(Schema.String.check(Schema.isMinLength(1))) })),
     on: Schema.optionalKey(Routes),
 })
 
@@ -278,6 +282,82 @@ export const resolveWorkflows = (
     return { workflows, problems }
 }
 
+export const resolveGatePaths = (
+    workflows: Readonly<Record<string, Workflow>>,
+    groups: PathGroups | undefined,
+): { readonly workflows: Record<string, Workflow>; readonly problems: string[] } => {
+    const problems: string[] = []
+
+    const resolveStep = (path: string, step: WorkflowStep): WorkflowStep => {
+        if (!isGate(step) || step.when === undefined) {
+            return step
+        }
+
+        const setting = `${path}.when.paths`
+
+        if (step.when.paths.length === 0) {
+            problems.push(`${setting}: needs at least one path`)
+        }
+
+        const resolved = resolvePaths(setting, step.when.paths, groups)
+        problems.push(...resolved.problems)
+
+        return { ...step, when: { paths: resolved.paths } }
+    }
+
+    const entries = Object.entries(workflows).map(([name, workflow]) => {
+        const steps = Object.entries(workflow.steps).map(([stepName, step]) => [
+            stepName,
+            resolveStep(`workflows.${name}.steps.${stepName}`, step),
+        ])
+
+        return [name, { ...workflow, steps: Object.fromEntries(steps) }]
+    })
+
+    return { workflows: Object.fromEntries(entries), problems }
+}
+
+// In the order of discovery: a step comes after the first step that leads to it.
+export const reachableFrom = (
+    starts: readonly string[],
+    next: (step: string) => readonly string[],
+): ReadonlySet<string> => {
+    const seen = new Set(starts)
+    let size = 0
+
+    while (size < seen.size) {
+        size = seen.size
+        const targets = [...seen].flatMap((step) => next(step))
+
+        for (const target of targets) {
+            seen.add(target)
+        }
+    }
+
+    return seen
+}
+
+// Where a step can go without running a stage or asking a person, so without any limit.
+const freeTargets = (step: WorkflowStep | undefined): readonly string[] => {
+    if (step === undefined) {
+        return []
+    }
+
+    if (isTool(step)) {
+        return Object.values(step.on ?? {})
+    }
+
+    const approved = isGate(step) && step.when !== undefined ? step.on?.['approved'] : undefined
+
+    return approved === undefined ? [] : [approved]
+}
+
+const freeLoop = (workflow: Workflow): readonly string[] => {
+    const next = (step: string) => freeTargets(Object.hasOwn(workflow.steps, step) ? workflow.steps[step] : undefined)
+
+    return Object.keys(workflow.steps).filter((step) => reachableFrom(next(step), next).has(step))
+}
+
 const stepProblems = (path: string, names: ReadonlySet<string>, step: WorkflowStep): string[] => {
     const problems: string[] = []
 
@@ -342,6 +422,12 @@ export const workflowProblems = (workflows: Readonly<Record<string, Workflow>>):
             }
 
             problems.push(...stepProblems(stepPath, names, step))
+        }
+
+        const loop = freeLoop(workflow)
+
+        if (loop.length > 0) {
+            problems.push(`${path}.steps: ${loop.join(', ')} can loop without running a stage`)
         }
 
         return problems

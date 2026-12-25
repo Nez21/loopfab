@@ -31,6 +31,7 @@ export { issueDigest, StageFailure } from '@loopfab/attempt'
 export type { CheckResult } from '@loopfab/attempt'
 export { loadRun } from './journal.ts'
 export { DISPUTES } from './intake.ts'
+export { isPathMatch } from './paths.ts'
 export type { RecordedRun } from './journal.ts'
 export type { BuildCandidate, BuildInput, BuildOutcome, FixedDirectory, PathRules } from './model.ts'
 

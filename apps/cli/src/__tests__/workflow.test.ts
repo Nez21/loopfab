@@ -387,3 +387,63 @@ describe('workflows that extend a built-in', () => {
         }),
     )
 })
+
+const gateLoop = (steps: string) => reasonOf(config(`  w:\n    start: a\n    steps:\n${steps}`))
+const BUILD_TO = (target: string) => `      a: { stage: build, on: { published: ${target} } }\n`
+
+describe('gates with paths', () => {
+    it.effect('replaces groups in the paths of a gate', () =>
+        Effect.gen(function* () {
+            const decoded = yield* decodeConfig(
+                'version: 1\npaths: { db: [migrations/, "*.sql"] }\nworkflows:\n  w:\n    start: a\n    steps:\n' +
+                    BUILD_TO('g') +
+                    '      g: { gate: approval, when: { paths: ["@db", infra/] }, on: { approved: done } }\n',
+            )
+
+            expect(workflowsOf(decoded)['w']!.steps['g']).toMatchObject({
+                when: { paths: ['migrations/', '*.sql', 'infra/'] },
+            })
+        }),
+    )
+
+    it.effect.each([
+        [
+            'an unknown group',
+            BUILD_TO('g') + '      g: { gate: approval, when: { paths: ["@db"] } }\n',
+            'workflows.w.steps.g.when.paths: no path group named @db',
+        ],
+        [
+            'an empty list',
+            BUILD_TO('g') + '      g: { gate: approval, when: { paths: [] } }\n',
+            'workflows.w.steps.g.when.paths: needs at least one path',
+        ],
+        ['when on a stage step', '      a: { stage: build, when: { paths: [src/] } }\n', 'workflows.w.steps.a'],
+        [
+            'two gates that approve each other',
+            BUILD_TO('g') +
+                '      g: { gate: approval, when: { paths: [a/] }, on: { approved: h } }\n' +
+                '      h: { gate: approval, when: { paths: [b/] }, on: { approved: g } }\n',
+            'workflows.w.steps: g, h can loop without running a stage',
+        ],
+        [
+            'an archive step that routes to itself',
+            BUILD_TO('z') + '      z: { tool: archive, on: { archived: done, archive-failed: z } }\n',
+            'workflows.w.steps: z can loop without running a stage',
+        ],
+    ])('refuses %s', ([, steps, reason]) =>
+        Effect.gen(function* () {
+            expect(yield* gateLoop(steps)).toContain(reason)
+        }),
+    )
+
+    it.effect.each([
+        [
+            'a loop through a build',
+            BUILD_TO('g') + '      g: { gate: approval, when: { paths: [a/] }, on: { approved: a } }\n',
+        ],
+        [
+            'a gate that always waits and routes to itself',
+            BUILD_TO('g') + '      g: { gate: approval, on: { approved: done, rejected: g } }\n',
+        ],
+    ])('accepts %s', ([, steps]) => decodeConfig(config(`  w:\n    start: a\n    steps:\n${steps}`)))
+})

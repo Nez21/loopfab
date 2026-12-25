@@ -31,8 +31,9 @@
 # Required. The format version; only 1 exists.
 version: 1
 
-# Named groups of paths, for use as "@name" in `build.protected`. Names have
-# lowercase letters, digits and single hyphens; a group cannot name another.
+# Named groups of paths, for use as "@name" in `build.protected` and in
+# `when.paths` of an approval gate. Names have lowercase letters, digits and
+# single hyphens; a group cannot name another.
 #
 # Entries are globs (Node path.matchesGlob) from the repository root. Write
 # `**/name` to match a file name in any folder, and `folder/` for a folder and
@@ -41,6 +42,10 @@ paths:
   ci:
     - .github/
     - "**/*.config.*"
+
+  data:
+    - migrations/
+    - "**/schema.sql"
 
   # Built in, with these entries, and always protected: Codex offers the skills
   # in these folders to every agent, so a build could steer its own reviewers.
@@ -402,8 +407,23 @@ commits:
 #                          with exit code 6 and you rerun with --answers <file>
 #                          holding `yes` or the reasons to reject. A rejection
 #                          becomes feedback for the next step.
+#                          `when: { paths: [...] }` makes the gate wait only
+#                          when a file changed since the workflow base matches
+#                          one of these globs or `@name` groups, and names the
+#                          files. Otherwise it is recorded as `skipped` and the
+#                          run follows `approved`. Put it after a build: before
+#                          one, only the spec has changed. Don't list paths of
+#                          `build.protected`: a build that changes them stops
+#                          as `gate-changed` and never reaches the gate.
 #   tool: archive          archive the built spec change on the build branch,
 #                          offline, with no agent.
+#
+# Archive steps and gates with `when` may not loop among themselves: they don't
+# count against `maxSteps`, so such a loop would never end.
+#
+# `loopfab workflow check` checks this file before you commit it, and
+# `loopfab workflow show <name>` prints a workflow with its inherited steps
+# (`--mermaid` for a diagram).
 #
 # `on` maps an outcome of the step to the next step, `done` or `stop`. An
 # outcome with no route stops the workflow. `quota` and `questions` always
@@ -419,7 +439,8 @@ commits:
 #   archive:  archived, skipped, archive-failed, invalid-candidate,
 #             branch-conflict
 workflows:
-  # The built-in feature workflow with an approval gate after the spec.
+  # The built-in feature workflow with an approval gate after the spec, and one
+  # after the review for changes to the `data` paths.
   gated:
     extends: feature
     steps:
@@ -434,6 +455,18 @@ workflows:
       revise:
         on:
           published: approve
+      review:
+        on:
+          clean: approve-data
+          incomplete: approve-data
+      approve-data:
+        gate: approval
+        when:
+          paths:
+            - "@data"
+        on:
+          approved: verify
+          rejected: fix
 
   # A feature workflow where a person approves the spec before it is built.
   reviewed:

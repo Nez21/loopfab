@@ -1896,3 +1896,127 @@ describe('stage agents in a workflow', () => {
         }).pipe(Effect.provide(sandbox)),
     )
 })
+
+const CAREFUL =
+    'version: 1\nworkflows:\n  careful:\n    start: build\n    steps:\n' +
+    '      build: { stage: build, on: { published: approve } }\n' +
+    '      approve: { gate: approval, when: { paths: [migrations/] }, on: { approved: done, rejected: fix } }\n' +
+    '      fix: { stage: build, feedback: true, on: { published: approve } }\n'
+
+function carefulFixture(context: Parameters<typeof repositoryFixture>[0]) {
+    const fixture = workflowFixture(context, 'careful')
+    write(fixture.repository, '.loopfab/config.yaml', CAREFUL)
+    write(fixture.repository, 'migrations/001.sql', 'create table widgets (id integer primary key, name text);\n')
+    fixture.git('add', '.loopfab', 'migrations')
+    fixture.git('commit', '-m', 'config')
+
+    const commitOn = (parent: string, change: () => void) => {
+        fixture.git('checkout', '--quiet', '--detach', parent)
+        change()
+        fixture.git('add', '--all', '--', '.', ':!issues')
+        fixture.git('commit', '-m', 'build')
+        const commit = fixture.git('rev-parse', 'HEAD')
+        fixture.git('checkout', '--quiet', 'main')
+
+        return commit
+    }
+
+    return { ...fixture, commitOn }
+}
+
+const builds =
+    (...commits: string[]) =>
+    (call: number) => ({ ...buildPublished, commit: commits[call - 1] })
+
+describe('gates with paths', () => {
+    it.effect('waits for a matching change, names it and continues once approved', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, record, commitOn } = carefulFixture(context)
+            const commit = commitOn('main', () => write(repository, 'migrations/002.sql', 'select 1;\n'))
+            const fake = stations(specPublished(1), builds(commit), { shouldMark: false })
+            const events: RunEvent[] = []
+
+            expect(
+                yield* runAll(request, fake.stations).pipe(
+                    Effect.provideService(EventReporter, (_, event) => Effect.sync(() => void events.push(event))),
+                ),
+            ).toMatchObject({ _tag: 'awaiting-approval', step: 'approve', commit })
+            expect(JSON.stringify(events.filter((event) => event.type === 'question.asked'))).toContain(
+                'Matching files: migrations/002.sql.',
+            )
+
+            const line = `approve (approval) waiting for approval of loopfab/build/fix-widget at ${commit}; matching files: migrations/002.sql`
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toContain(`step 2: ${line}`)
+            expect(yield* showEvidence(repository, 'fix-widget')).toContain(`2. ${line}`)
+
+            expect(yield* runAll({ ...request, answers: Option.some('yes') }, fake.stations)).toMatchObject({
+                _tag: 'ended',
+                end: 'done',
+            })
+            expect(record().steps[1]).toMatchObject({ outcome: 'approved', matching: ['migrations/002.sql'] })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('skips the gate when no changed file matches', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, record, commitOn } = carefulFixture(context)
+            const commit = commitOn('main', () => write(repository, 'src/app.ts', 'export {}\n'))
+            const fake = stations(specPublished(1), builds(commit), { shouldMark: false })
+
+            expect(yield* runAll(request, fake.stations)).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(record().steps[1]).toEqual({
+                step: 'approve',
+                stage: 'approval',
+                outcome: 'skipped',
+                branch: 'loopfab/build/fix-widget',
+                commit,
+            })
+            const line = `approve (approval) skipped loopfab/build/fix-widget at ${commit}`
+            expect(yield* showStatus(repository, Option.some('fix-widget'))).toContain(`step 2: ${line}`)
+            expect(yield* showEvidence(repository, 'fix-widget')).toContain(`2. ${line}`)
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect.each([
+        ['deleted', (git: (...args: string[]) => string) => git('rm', '--quiet', 'migrations/001.sql')],
+        ['moved out', (git: (...args: string[]) => string) => git('mv', 'migrations/001.sql', 'old.sql')],
+    ] as const)('waits when a matching file is %s', ([, change], context) =>
+        Effect.gen(function* () {
+            const { request, git, record, commitOn } = carefulFixture(context)
+            const fake = stations(specPublished(1), builds(commitOn('main', () => void change(git))))
+
+            expect(yield* runAll(request, fake.stations)).toMatchObject({ _tag: 'awaiting-approval' })
+            expect(record().steps[1]).toMatchObject({ matching: ['migrations/001.sql'] })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('waits again for a change that an earlier build made', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, record, commitOn } = carefulFixture(context)
+            const first = commitOn('main', () => write(repository, 'migrations/002.sql', 'select 1;\n'))
+            const second = commitOn(first, () => write(repository, 'src/app.ts', 'export {}\n'))
+            const fake = stations(specPublished(1), builds(first, second))
+
+            yield* runAll(request, fake.stations)
+            expect(yield* runAll({ ...request, answers: Option.some('Add a test.') }, fake.stations)).toMatchObject({
+                _tag: 'awaiting-approval',
+                commit: second,
+            })
+            expect(record().steps.at(-1)).toMatchObject({ step: 'approve', matching: ['migrations/002.sql'] })
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('fails without recording the gate when the change cannot be read', (context) =>
+        Effect.gen(function* () {
+            const { request, record } = carefulFixture(context)
+            const fake = stations(specPublished(1), buildPublished)
+
+            expect(yield* runAll(request, fake.stations)).toMatchObject({
+                _tag: 'failed',
+                step: 'approve',
+                failure: { operation: 'list-changed-files' },
+            })
+            expect(record().steps).toHaveLength(1)
+        }).pipe(Effect.provide(sandbox)),
+    )
+})

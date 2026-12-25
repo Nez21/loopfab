@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
-import { StageFailure, issueDigest } from '@loopfab/build'
+import { StageFailure, issueDigest, isPathMatch } from '@loopfab/build'
 import type { BuildOutcome, FixedDirectory } from '@loopfab/build'
 import { RunState, Spec, reportSaved, withEventSource } from '@loopfab/contracts'
 import type { WorkItem } from '@loopfab/contracts'
@@ -12,13 +12,14 @@ import { makeOpenSpec } from '@loopfab/spec-egm-openspec'
 import { makeGitRunState } from '@loopfab/state-gitref'
 import { loadVerify, seriousCount } from '@loopfab/verify'
 import type { AcceptanceItem, VerifyOutcome } from '@loopfab/verify'
-import { Clock, Effect, Layer, Option, Schema } from 'effect'
+import { Clock, Effect, Layer, Option, Result, Schema } from 'effect'
 
 import { agentAccess, attemptInput } from './agent.ts'
 import type { Ask } from './ask.ts'
 import { commitMessage, dependencyChangesOf, loadConfig, workflowsOf } from './config.ts'
 import { Refused, RunEnded, withRefusalWorkItem } from './errors.ts'
 import { withFeedback } from './feedback.ts'
+import { git } from './git.ts'
 import { loadInstructions } from './instructions.ts'
 import { reportQuestions, runStage } from './lifecycle.ts'
 import { output } from './output.ts'
@@ -84,6 +85,7 @@ const StepRecord = Schema.Struct({
     branch: Schema.optionalKey(Schema.String),
     commit: Schema.optionalKey(Schema.String),
     dependencies: Schema.optionalKey(Schema.Array(Schema.String)),
+    matching: Schema.optionalKey(Schema.Array(Schema.String)),
     failing: Schema.optionalKey(Schema.Int),
     disputes: Schema.optionalKey(Schema.String),
 })
@@ -509,7 +511,13 @@ const isDependencyWait = (step: StepRecord | undefined) => step?.stage === 'appr
 const runsOf = (steps: readonly StepRecord[], step: string) =>
     steps.filter((recorded) => recorded.step === step && !isDependencyWait(recorded)).length
 
+const SKIPPED = 'skipped'
+
 const targetAfter = (workflow: Workflow, last: StepRecord) => {
+    if (last.stage === 'approval' && last.outcome === SKIPPED) {
+        return routeOf(workflow, last.step, 'approved')
+    }
+
     if (!isDependencyWait(last)) {
         return routeOf(workflow, last.step, last.outcome ?? '')
     }
@@ -671,14 +679,46 @@ const decide = (reply: string): Option.Option<'approved' | 'rejected'> => {
     return Option.some(trimmed.toLowerCase() === APPROVE ? 'approved' : 'rejected')
 }
 
-const approvalQuestion = (branch: string, commit: string) => ({
+const approvalQuestion = (branch: string, commit: string, matching: readonly string[] = []) => ({
     question: `Approve ${branch} at ${commit}?`,
-    context: `Reply ${APPROVE} to approve, or give the reasons to reject.`,
+    context: `${matching.length === 0 ? '' : `Matching files: ${matching.join(', ')}. `}Reply ${APPROVE} to approve, or give the reasons to reject.`,
 })
 
 const dependencyQuestion = (branch: string, commit: string, files: readonly string[]) => ({
     question: `Approve the dependency changes in ${branch} at ${commit}?`,
     context: `Changed dependency files: ${files.join(', ')}. Reply ${APPROVE} to approve, or give the reasons to reject; a rejection revises the build.`,
+})
+
+// Renames are off so that a file moved out of a guarded folder still shows its old path.
+const changedFiles = Effect.fnUntraced(function* (repository: string, base: string, commit: string) {
+    const listed = yield* git(repository, [
+        'diff-tree',
+        '-r',
+        '-z',
+        '--name-only',
+        '--no-renames',
+        '--ignore-submodules=none',
+        base,
+        commit,
+    ])
+
+    return listed.code === 0
+        ? listed.stdout.split('\0').filter((path) => path !== '')
+        : yield* new StageFailure({ phase: 'input', operation: 'list-changed-files' })
+})
+
+const decideGate = Effect.fnUntraced(function* (context: WorkflowContext, record: WorkflowRecord, step: StepRecord) {
+    const definition = context.workflow.steps[step.step]
+
+    if (definition === undefined || !isGate(definition) || definition.when === undefined) {
+        return step
+    }
+
+    const { paths } = definition.when
+    const changed = yield* changedFiles(context.prepared.repository, record.base, step.commit!)
+    const matching = changed.filter((path) => paths.some((glob) => isPathMatch(path, glob)))
+
+    return matching.length === 0 ? { ...step, outcome: SKIPPED } : { ...step, matching }
 })
 
 const dependencyWait = (context: WorkflowContext, run: StepRun): Option.Option<StepRecord> =>
@@ -852,7 +892,7 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
             const commit = current.commit!
             const questions = [
                 current.dependencies === undefined
-                    ? approvalQuestion(branch, commit)
+                    ? approvalQuestion(branch, commit, current.matching)
                     : dependencyQuestion(branch, commit, current.dependencies),
             ]
             const isAsked = Option.isNone(stageAnswers) && Option.isSome(ask)
@@ -909,7 +949,17 @@ export const runWorkflow = Effect.fn('cli.workflow')(function* <R>(
                 return yield* end(next.end, Option.none(), next.note)
             }
 
-            yield* save('running', { ...record, steps: [...record.steps, next.step] })
+            const reached = yield* decideGate(context, record, next.step).pipe(Effect.result)
+
+            if (Result.isFailure(reached)) {
+                return ended({ _tag: 'failed', step: next.step.step, failure: reached.failure })
+            }
+
+            yield* save('running', { ...record, steps: [...record.steps, reached.success] })
+
+            if (reached.success.outcome !== undefined) {
+                continue
+            }
         }
 
         const current = record.steps.at(-1)!
@@ -1001,7 +1051,9 @@ export const describeStepRecord = (step: StepRecord) => {
     if (step.stage === 'approval') {
         const files = step.dependencies === undefined ? '' : `; dependency files: ${step.dependencies.join(', ')}`
 
-        return `${step.outcome ?? 'waiting for approval of'} ${step.branch} at ${step.commit}${files}`
+        const matching = step.matching === undefined ? '' : `; matching files: ${step.matching.join(', ')}`
+
+        return `${step.outcome ?? 'waiting for approval of'} ${step.branch} at ${step.commit}${files}${matching}`
     }
 
     if (step.outcome === undefined) {

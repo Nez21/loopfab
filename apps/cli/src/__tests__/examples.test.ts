@@ -60,6 +60,11 @@ describe('configuration examples', () => {
                 gate: 'approval',
                 on: { approved: 'build', rejected: 'revise' },
             })
+            expect(config.workflows?.['gated']?.steps['approve-data']).toEqual({
+                gate: 'approval',
+                when: { paths: ['migrations/', '**/schema.sql'] },
+                on: { approved: 'verify', rejected: 'fix' },
+            })
             expect(config.workflows?.['gated']?.steps['revise']?.on).toEqual({ published: 'approve' })
         }),
     )

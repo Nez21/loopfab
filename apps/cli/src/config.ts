@@ -6,7 +6,14 @@ import { Refused } from './errors.ts'
 import { git } from './git.ts'
 import { agentSkillPaths, pathGroupProblems, resolvePaths } from './paths.ts'
 import { noteRun } from './telemetry.ts'
-import { BUILT_IN_WORKFLOWS, ConfiguredWorkflows, Workflows, resolveWorkflows, workflowProblems } from './workflow.ts'
+import {
+    BUILT_IN_WORKFLOWS,
+    ConfiguredWorkflows,
+    Workflows,
+    resolveGatePaths,
+    resolveWorkflows,
+    workflowProblems,
+} from './workflow.ts'
 import type { Workflow } from './workflow.ts'
 
 export const CONFIG_PATH = '.loopfab/config.yaml'
@@ -128,7 +135,7 @@ const ConfigFile = Schema.Struct({ ...RepositoryConfig.fields, workflows: Schema
 
 export const EMPTY_CONFIG: RepositoryConfig = { version: 1 }
 
-const refuse = (reason: string) => Effect.fail(new Refused({ reason: `${CONFIG_PATH}: ${reason}` }))
+export const refuse = (reason: string) => Effect.fail(new Refused({ reason: `${CONFIG_PATH}: ${reason}` }))
 
 const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1()
 
@@ -174,11 +181,13 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
     const { workflows: declared, build, ...rest } = file
     const guarded = resolvePaths('build.protected', build?.protected ?? [], file.paths)
     const resolved = resolveWorkflows(declared ?? {})
+    const gated = resolveGatePaths(resolved.workflows, file.paths)
     const problems = [
         ...pathGroupProblems(file.paths ?? {}),
         ...guarded.problems,
         ...resolved.problems,
-        ...workflowProblems(resolved.workflows),
+        ...gated.problems,
+        ...workflowProblems(gated.workflows),
     ]
 
     if (problems.length > 0) {
@@ -190,7 +199,7 @@ export const decodeConfig = Effect.fnUntraced(function* (text: string) {
         ...(build !== undefined && {
             build: { ...build, ...(build.protected !== undefined && { protected: guarded.paths }) },
         }),
-        ...(declared !== undefined && { workflows: resolved.workflows }),
+        ...(declared !== undefined && { workflows: gated.workflows }),
     }
 
     return config

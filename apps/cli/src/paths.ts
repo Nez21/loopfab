@@ -1,4 +1,4 @@
-type PathGroups = Readonly<Record<string, readonly string[]>>
+export type PathGroups = Readonly<Record<string, readonly string[]>>
 
 const AGENT_SKILLS = 'agent-skills'
 

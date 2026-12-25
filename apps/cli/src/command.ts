@@ -44,6 +44,7 @@ import { verifyResultLines, verifyExitCode, verifyOutputLines, verifyWork } from
 import type { Verify } from './verify.ts'
 import { runWorkflow } from './workflow-run.ts'
 import type { Archive, WorkflowResult } from './workflow-run.ts'
+import { checkWorkflows, listWorkflows, showWorkflow } from './workflow-tools.ts'
 
 export interface Stations {
     readonly spec: SpecStation
@@ -627,6 +628,46 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
         }),
     ).pipe(Command.withDescription('Show recorded turns, tokens and time per work item'))
 
+    const printWorkflows = (lines: ReturnType<typeof checkWorkflows>) =>
+        lines.pipe(
+            Effect.catchTag('Refused', (refused) =>
+                writeDiagnostic(write, `refused: ${refused.reason}`).pipe(
+                    Effect.andThen(Effect.fail(new RunEnded({ code: 2 }))),
+                ),
+            ),
+            Effect.flatMap((shown) => printAll((line: string) => write('stdout', line + '\n'), shown)),
+        )
+    const warn = (line: string) => write('stderr', line + '\n')
+
+    const workflow = Command.make('workflow').pipe(
+        Command.withDescription('Check and show the workflows of the worktree config'),
+        Command.withSubcommands([
+            Command.make('check', {}, () => printWorkflows(checkWorkflows(process.cwd(), warn))).pipe(
+                Command.withDescription('Check .loopfab/config.yaml before it is committed'),
+            ),
+            Command.make(
+                'show',
+                {
+                    name: Argument.String('name').pipe(Argument.withDescription('Workflow name'), Argument.optional),
+                    mermaid: Flag.Boolean('mermaid').pipe(
+                        Flag.withDescription('Print the workflow as a Mermaid flowchart'),
+                        Flag.withDefault(false),
+                    ),
+                },
+                ({ name, mermaid }) =>
+                    printWorkflows(
+                        Option.match(name, {
+                            onNone: () =>
+                                mermaid
+                                    ? Effect.fail(new Refused({ reason: '--mermaid needs a workflow name' }))
+                                    : listWorkflows(process.cwd(), warn),
+                            onSome: (selected) => showWorkflow(process.cwd(), warn, selected, mermaid),
+                        }),
+                    ),
+            ).pipe(Command.withDescription('List the workflows or show one with its inherited steps')),
+        ]),
+    )
+
     const evidence = Command.make(
         'evidence',
         { id: Argument.String('id').pipe(Argument.withDescription('Work item ID of a workflow run')) },
@@ -803,6 +844,6 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
     ).pipe(Command.withDescription('Verify a published build with acceptance tests written from its spec scenarios'))
 
     return Command.make('loopfab').pipe(
-        Command.withSubcommands([run, spec, build, review, verify, status, stats, evidence]),
+        Command.withSubcommands([run, spec, build, review, verify, workflow, status, stats, evidence]),
     )
 }
