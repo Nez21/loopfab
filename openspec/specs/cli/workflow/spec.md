@@ -327,6 +327,12 @@ The built-in `feature` workflow SHALL route the verify outcome `plan-disputed` t
 - **WHEN** verify ends `plan-disputed` in `feature`
 - **THEN** the `clarify` step revises the spec with the dispute as feedback, and the build runs again on the new spec
 
+#### Scenario: Build after clarify publishes
+
+- **GIVEN** a build was published before `clarify`
+- **WHEN** the build on the clarified spec passes its check
+- **THEN** `loopfab/build/<id>` points at the new build, whose parent is the clarified spec commit
+
 ### Requirement: Send conformance findings with verify feedback
 
 The feedback of a verify step that ends `failed` SHALL list every conformance finding after the failed scenarios and regressions, with its severity, requirement, message and location.
@@ -432,3 +438,13 @@ When a script step ends `failed`, the workflow feedback SHALL name the step, the
 - **WHEN** a script step without a `failed` route exits 3
 - **THEN** `loopfab run` exits 4 and prints the step, exit code 3 and the end of the output
 - **AND** `loopfab status <id>` shows the step as failed with exit code 3
+
+### Requirement: Start a build over
+
+A build step without `feedback` that runs after the workflow published a build SHALL start from the latest published spec commit, or the workflow base without one, and SHALL replace that build on `loopfab/build/<id>`. A build branch that the workflow did not publish, or that moved since, SHALL end the step as `branch-conflict`.
+
+#### Scenario: Branch from outside the workflow
+
+- **GIVEN** `loopfab/build/<id>` exists and the workflow has published no build
+- **WHEN** its first build step passes the check
+- **THEN** the step ends `branch-conflict` and the branch is unchanged

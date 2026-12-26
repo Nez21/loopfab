@@ -76,7 +76,7 @@ The station SHALL run the caller's trusted check command against the validated, 
 
 ### Requirement: Publish one local host-authored commit
 
-Only after the check exits zero SHALL the station create `loopfab/build/<id>` at one host-authored commit using the checked tree and the fixed base as its only parent. Branch creation SHALL be atomic and SHALL NOT overwrite an existing branch. The station SHALL NOT modify the host checkout, index, or other branches, or push refs.
+Only after the check exits zero SHALL the station create `loopfab/build/<id>` at one host-authored commit using the checked tree and the fixed base as its only parent. Branch creation SHALL be atomic and SHALL NOT overwrite an existing branch, except for a revision or a build that names the commit it replaces. The station SHALL NOT modify the host checkout, index, or other branches, or push refs.
 
 #### Scenario: The check passes and the target branch is absent
 
@@ -376,3 +376,19 @@ A path rule that ends in `/` SHALL match every path in that folder at any depth,
 - **GIVEN** the protected path `.agents/skills/`
 - **WHEN** a candidate that adds `.agents/skills-notes.md` passes its check
 - **THEN** the outcome is `published`
+
+### Requirement: Replace an earlier build
+
+When the input names the commit it replaces, a passing build SHALL move `loopfab/build/<id>` from that commit to the new commit with a compare-and-swap update, keeping the fixed base as the new commit's only parent. A branch that no longer points at the named commit, or no longer exists, SHALL end as `branch-conflict` and stay unchanged.
+
+#### Scenario: Earlier build replaced
+
+- **GIVEN** `loopfab/build/<id>` points at an earlier build that is not the base
+- **WHEN** a build that names that commit passes its check
+- **THEN** the branch points at a new commit whose parent is the base
+
+#### Scenario: Branch moved meanwhile
+
+- **GIVEN** `loopfab/build/<id>` was moved after the build started
+- **WHEN** the build passes its check
+- **THEN** the outcome is `branch-conflict` and the branch is unchanged
