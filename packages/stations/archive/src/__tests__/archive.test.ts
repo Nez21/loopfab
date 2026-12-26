@@ -24,12 +24,12 @@ type Files = Readonly<Record<string, string | undefined>>
 
 const FIXTURE_FILES: Files = { 'specs/fixture/proposal.md': 'why\n' }
 
-function repositoryFixture(context: TestContext, files = FIXTURE_FILES) {
+function repositoryFixture(context: TestContext, files = FIXTURE_FILES, format = 'sha1') {
     const repository = mkdtempSync(join(tmpdir(), 'loopfab-archive-test-'))
     context.onTestFinished(() => rmSync(repository, { force: true, recursive: true }))
 
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim()
-    git('init', '--quiet', '--initial-branch=main', '--template=')
+    git('init', '--quiet', '--initial-branch=main', '--template=', `--object-format=${format}`)
     git('config', 'user.name', 'Fixture')
     git('config', 'user.email', 'fixture@example.test')
     git('config', 'commit.gpgSign', 'false')
@@ -150,6 +150,7 @@ function sandboxFixture(
     return { layer: Layer.merge(sandbox, makeSpecFake()), events: fake.events, commands }
 }
 
+const ACCENTED_TEST = 'tests/acceptance/tést.test.js'
 const OLD_TEST = 'tests/acceptance/old.test.js'
 const TEST_FILES: Files = { 'tests/acceptance/a.test.js': 'a\n', 'tests/acceptance/b.test.js': 'b\n' }
 
@@ -179,7 +180,7 @@ function testsFixture(
     const commit = git('rev-parse', 'HEAD')
     git('checkout', '--quiet', 'main')
     const listed = Object.keys(files).map((path) => {
-        const [mode = '', , blob = ''] = git('ls-tree', commit, '--', path).split(/\s/u, 3)
+        const [mode = '', , blob = ''] = git('ls-tree', '-z', commit, '--', path).split(/\s/u, 3)
 
         return { path, mode, blob }
     })
@@ -480,6 +481,111 @@ describe('acceptance tests at archive', () => {
 
             expect(outcome).toEqual({ _tag: 'invalid-candidate', path: OLD_TEST })
             expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
+        }),
+    )
+
+    it.effect('leaves the branch on the build commit when the tests commit fails, so that a rerun works', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = fixture.candidate(ARCHIVED)
+            const tests = testsFixture(fixture)
+            const broken = Option.map(tests, (value) => ({
+                ...value,
+                files: value.files.map((file) => ({ ...file, blob: '1'.repeat(40) })),
+            }))
+            const failure = yield* runArchive({ ...fixture.input, tests: broken }).pipe(
+                Effect.provide(sandboxFixture(fixture.base, candidate).layer),
+                Effect.flip,
+            )
+
+            expect(failure).toMatchObject({ _tag: 'StageFailure', operation: 'write-tests-tree' })
+            expect(fixture.git('rev-parse', BRANCH)).toBe(fixture.base)
+
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(
+                Effect.provide(sandboxFixture(fixture.base, candidate).layer),
+            )
+            expect(outcome).toMatchObject({ _tag: 'archived', tests: 2 })
+        }),
+    )
+
+    it.effect('reports one publication for the archive and its tests', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = fixture.candidate(ARCHIVED)
+            const tests = testsFixture(fixture)
+            const events: RunEvent[] = []
+            yield* runArchive({ ...fixture.input, tests }).pipe(
+                Effect.provide(sandboxFixture(fixture.base, candidate).layer),
+                Effect.provideService(EventReporter, (_source: EventSource, event: RunEvent) =>
+                    Effect.sync(() => {
+                        events.push(event)
+                    }),
+                ),
+            )
+
+            expect(events.filter((event) => event.type === 'published')).toEqual([
+                { type: 'published', data: { branch: BRANCH, commit: fixture.git('rev-parse', BRANCH) } },
+            ])
+        }),
+    )
+
+    it.effect('reports a branch that moved while the archive ran as branch-conflict', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = fixture.candidate(ARCHIVED)
+            const tests = testsFixture(fixture)
+            const moved = fixture.git('rev-parse', 'tests')
+            const sandbox = sandboxFixture(fixture.base, candidate, () =>
+                Effect.sync(() => {
+                    fixture.git('update-ref', `refs/heads/${BRANCH}`, moved)
+
+                    return { exitCode: 0, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false }
+                }),
+            )
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(Effect.provide(sandbox.layer))
+
+            expect(outcome).toEqual({ _tag: 'branch-conflict' })
+            expect(fixture.git('rev-parse', BRANCH)).toBe(moved)
+        }),
+    )
+
+    it.effect('skips a test file with a non-ASCII name that is already present', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, { [ACCENTED_TEST]: 'a\n' })
+            const tests = testsFixture(fixture, { files: { [ACCENTED_TEST]: 'a\n' } })
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(
+                Effect.provide(sandboxFixture(fixture.base).layer),
+            )
+
+            expect(outcome).toEqual({ _tag: 'skipped' })
+        }),
+    )
+
+    it.effect('refuses a test file with a non-ASCII name and other content', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, { [ACCENTED_TEST]: 'other\n' })
+            const tests = testsFixture(fixture, { files: { [ACCENTED_TEST]: 'a\n' } })
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(
+                Effect.provide(sandboxFixture(fixture.base).layer),
+            )
+
+            expect(outcome).toEqual({ _tag: 'invalid-candidate', path: ACCENTED_TEST })
+        }),
+    )
+
+    it.effect.each([
+        ['a non-ASCII name', ACCENTED_TEST, 'sha1'],
+        ['SHA-256 object names', OLD_TEST, 'sha256'],
+    ] as const)('removes a retired test file with %s', ([, path, format], context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context, { [path]: 'old\n' }, format)
+            const tests = testsFixture(fixture, { files: {}, retired: { [path]: 'old\n' } })
+            const outcome = yield* runArchive({ ...fixture.input, tests }).pipe(
+                Effect.provide(sandboxFixture(fixture.base).layer),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'archived', tests: 0, removed: 1 })
+            expect(fixture.git('ls-tree', '-r', '-z', '--name-only', BRANCH)).not.toContain(path)
         }),
     )
 })

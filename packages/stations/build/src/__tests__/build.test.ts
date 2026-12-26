@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { describe, expect, it } from '@effect/vitest'
 import { AgentError, Quota, RunState } from '@loopfab/contracts'
 import { makeAgentFake, makeRunStateFake } from '@loopfab/contracts/testing'
-import { CommandTimeout } from '@loopfab/sandbox'
+import { CommandTimeout, Sandbox } from '@loopfab/sandbox'
 import type { Command } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import type { FakeEvent } from '@loopfab/sandbox/testing'
@@ -715,6 +715,129 @@ describe('changed dependency files', () => {
             const outcome = yield* runBuild(protecting(repository.input, [], key)).pipe(Effect.provide(vm.layer))
 
             expect(outcome).toMatchObject({ _tag: 'published', dependencyFiles: [] })
+        }),
+    )
+})
+
+const PACKAGE = 'node_modules/a/package.json'
+
+const withIgnoredPackage = (context: TestContext, files: Readonly<Record<string, string>> = {}) => {
+    const repository = fixture(context, { '.gitignore': '/node_modules/\n', 'pnpm-lock.yaml': 'base\n' })
+
+    const added = { [PACKAGE]: '{}\n', 'src/a.ts': 'export {}\n', ...files }
+
+    for (const [path, contents] of Object.entries(added)) {
+        mkdirSync(dirname(join(repository.repository, path)), { recursive: true })
+        writeFileSync(join(repository.repository, path), contents)
+    }
+
+    writeFileSync(join(repository.repository, '.gitignore'), '')
+    repository.git('add', '.')
+    repository.git('commit', '-m', 'stop ignoring')
+
+    return { ...repository, candidate: repository.bundle() }
+}
+
+describe('ignored additions', () => {
+    it.effect.each([
+        ['a protected path', PACKAGE, ['**/package.json']],
+        ['the loopfab configuration', '.loopfab/local.yaml', []],
+    ] as const)('do not end the build under %s', ([, path, globs], context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context, { '.gitignore': '/node_modules/\n/.loopfab/local.yaml\n' })
+            mkdirSync(dirname(join(repository.repository, path)), { recursive: true })
+            writeFileSync(join(repository.repository, path), '{}\n')
+            writeFileSync(join(repository.repository, 'code.ts'), 'export {}\n')
+            repository.git('add', '--force', '.')
+            repository.git('commit', '-m', 'add an ignored file')
+            const vm = sandboxFixture(repository.base, repository.bundle())
+            const outcome = yield* runBuild(protecting(repository.input, globs)).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('published')
+            expect(repository.git('diff', '--name-only', repository.base, 'loopfab/build/fixture')).toBe('code.ts')
+        }),
+    )
+
+    it.effect('do not hide a protected addition next to them', (context) =>
+        Effect.gen(function* () {
+            const repository = withIgnoredPackage(context, { 'packages/b/package.json': '{}\n' })
+            const vm = sandboxFixture(repository.base, repository.candidate)
+            const outcome = yield* runBuild(protecting(repository.input, ['**/package.json'])).pipe(
+                Effect.provide(vm.layer),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'gate-changed', path: 'packages/b/package.json' })
+            expect(labels(vm.events)).not.toContain('build-check')
+        }),
+    )
+
+    it.effect('are not dependency changes', (context) =>
+        Effect.gen(function* () {
+            const repository = withIgnoredPackage(context)
+            const vm = sandboxFixture(repository.base, repository.candidate)
+            const outcome = yield* runBuild(protecting(repository.input, [], ['**/package.json'])).pipe(
+                Effect.provide(vm.layer),
+            )
+
+            expect(outcome).toMatchObject({ _tag: 'published', dependencyFiles: [] })
+        }),
+    )
+
+    it.effect('are not in the tree whose dependencies are fetched', (context) =>
+        Effect.gen(function* () {
+            const repository = withIgnoredPackage(context, { 'pnpm-lock.yaml': 'candidate\n' })
+            const vm = sandboxFixture(repository.base, repository.candidate, undefined, fetchReplies('ok')())
+            const branches: string[] = []
+            const service = yield* Effect.provide(Sandbox, vm.sandbox)
+            const observed = Layer.succeed(Sandbox, {
+                ...service,
+                create: (spec) => {
+                    if (spec.label === 'dependencies') {
+                        const source = spec.mounts?.find((mount) => mount.guest === '/source')?.host ?? ''
+                        branches.push(
+                            repository.git(
+                                '--git-dir',
+                                source,
+                                'for-each-ref',
+                                '--format=%(objectname) %(tree)',
+                                'refs/heads',
+                            ),
+                        )
+                    }
+
+                    return service.create(spec)
+                },
+            })
+            const outcome = yield* runBuild(withDependencies(repository.input, cacheRoot(context))).pipe(
+                Effect.provide(Layer.merge(observed, makeRunStateFake())),
+            )
+            const checkouts = vm.events.flatMap((event) =>
+                event._tag === 'Exec' && event.vm.startsWith('dependencies') && event.command.args?.includes('checkout')
+                    ? [event.command.args.at(-1)]
+                    : [],
+            )
+            const tree = repository.git('rev-parse', 'loopfab/build/fixture^{tree}')
+
+            expect(outcome._tag).toBe('published')
+            expect(branches.at(-1)).toContain(`${checkouts.at(-1)} ${tree}`)
+        }),
+    )
+
+    it.effect('reuse the delta of the base when no other key file changed', (context) =>
+        Effect.gen(function* () {
+            const repository = withIgnoredPackage(context)
+            const vm = sandboxFixture(repository.base, repository.candidate, undefined, fetchReplies('ok')())
+            const input = withDependencies(repository.input, cacheRoot(context))
+            const settings = Option.getOrThrow(input.dependencies)
+            yield* runBuild({
+                ...input,
+                dependencies: Option.some({
+                    ...settings,
+                    settings: { ...settings.settings, key: ['pnpm-lock.yaml', '**/package.json'] },
+                }),
+            }).pipe(Effect.provide(vm.layer))
+
+            expect(labels(vm.events)).toEqual(['dependencies', 'build-agent', 'build-check'])
         }),
     )
 })

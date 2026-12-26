@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New files that `.gitignore` ignores no longer end a build as `gate-changed`, count as dependency changes or cause a dependency fetch. They were already left out of the published build.
+- A paused run with a very large agent session can be resumed. Before, a run whose files together passed 64 MiB was saved but could not be read again.
+- Archiving a change with acceptance tests moves the build branch once, after both commits exist. Before, a failure between them left the branch on the archive commit and every rerun ended `branch-conflict`. Events report one `published` instead of two.
+- Acceptance test files with non-ASCII names are recognised when a change is archived, and retired tests can be removed in repositories that use SHA-256 object names.
 - **Breaking:** the API key is sent only in the `Authorization` header. Before, an agent could put its placeholder in any header of a request to the model endpoint and the real key was filled in. A gateway that reads the key from another header no longer works.
 - **Breaking:** loopfab commits an agent's work without reading the Git folder the agent could change. Git filters set there no longer run, and files hidden through `.git/info/exclude` are now part of the candidate; `.gitignore` works as before. A commit or export command that hangs ends after 10 minutes.
 - Dependency bundles are refused when `tar` could unpack other files than the ones loopfab checked. Processes that the fetch command left running are stopped before the bundle is packed, and stored bundles are checked before each use and fetched again when refused.

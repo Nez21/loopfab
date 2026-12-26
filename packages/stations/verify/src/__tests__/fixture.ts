@@ -52,13 +52,13 @@ interface TestReply {
     readonly junit?: string
 }
 
-export function repositoryFixture(context: TestContext) {
+export function repositoryFixture(context: TestContext, format = 'sha1') {
     type Files = Readonly<Record<string, string | undefined>>
     const repository = mkdtempSync(join(tmpdir(), 'loopfab-verify-test-'))
     context.onTestFinished(() => rmSync(repository, { force: true, recursive: true }))
 
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim()
-    git('init', '--quiet', '--initial-branch=main', '--template=')
+    git('init', '--quiet', '--initial-branch=main', '--template=', `--object-format=${format}`)
     git('config', 'user.name', 'Fixture')
     git('config', 'user.email', 'fixture@example.test')
     git('config', 'commit.gpgSign', 'false')

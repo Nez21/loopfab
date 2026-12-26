@@ -10,6 +10,7 @@ import {
     git,
     issueDigest,
     keepCheckpoint,
+    makeCommit,
     openSession,
     publishTree,
     runCheck,
@@ -35,6 +36,15 @@ export { DISPUTES } from './intake.ts'
 export { isPathMatch } from './paths.ts'
 export type { RecordedRun } from './journal.ts'
 export type { BuildCandidate, BuildInput, BuildOutcome, FixedDirectory, PathRules } from './model.ts'
+
+const CHECKED_REF = 'refs/heads/loopfab-checked'
+
+const checkedCommit = Effect.fnUntraced(function* (input: BuildInput, source: string, tree: string) {
+    const commit = yield* makeCommit('check', input, source, tree, 'Loopfab check snapshot')
+    yield* git('check', source, 'keep-checked-commit', ['update-ref', CHECKED_REF, commit])
+
+    return commit
+})
 
 export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
     const workItem = yield* Schema.decodeUnknownEffect(WorkItem)(request.workItem, { onExcessProperty: 'error' }).pipe(
@@ -170,7 +180,13 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                 }
 
                 const dependencies = Option.isSome(input.dependencies)
-                    ? yield* checkDependencies(input.dependencies.value, 'check', input.checkImage, source, commit)
+                    ? yield* checkDependencies(
+                          input.dependencies.value,
+                          'check',
+                          input.checkImage,
+                          source,
+                          yield* checkedCommit(input, source, candidate.tree),
+                      )
                     : undefined
                 const failedCommand = dependencies?._tag === 'failed' ? dependencies.command : input.check.command
                 const check =

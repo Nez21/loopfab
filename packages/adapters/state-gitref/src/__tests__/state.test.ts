@@ -75,6 +75,35 @@ describe('git ref run state', () => {
         }).pipe(Effect.provide(makeGitReferenceState(path, 'build')))
     })
 
+    it.effect(
+        'loads a run whose files together exceed 64 MiB',
+        (context) => {
+            const session = Buffer.alloc(64 * 1024 * 1024, 'session\n')
+            const output = Buffer.alloc(1024 * 1024, 'output\n')
+
+            return Effect.gen(function* () {
+                const state = yield* RunState
+                yield* state.save('fix-widget', snapshot('paused', { session, output, empty: '' }), Option.none())
+                const { files } = Option.getOrThrow(yield* state.load('fix-widget'))
+
+                expect(files.size).toBe(3)
+                expect(session.equals(files.get('session') ?? new Uint8Array())).toBe(true)
+                expect(output.equals(files.get('output') ?? new Uint8Array())).toBe(true)
+                expect(files.get('empty')).toHaveLength(0)
+            }).pipe(Effect.provide(makeGitReferenceState(repository(context), 'build')))
+        },
+        30_000,
+    )
+
+    it.effect('loads a run without files', (context) =>
+        Effect.gen(function* () {
+            const state = yield* RunState
+            yield* state.save('fix-widget', snapshot('running'), Option.none())
+
+            expect(Option.getOrThrow(yield* state.load('fix-widget')).files.size).toBe(0)
+        }).pipe(Effect.provide(makeGitReferenceState(repository(context), 'build'))),
+    )
+
     it.effect('keeps every save in first-parent history', (context) => {
         const path = repository(context)
 

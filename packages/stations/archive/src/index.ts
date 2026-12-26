@@ -9,7 +9,8 @@ import {
     fromSandbox,
     git,
     inspectTree,
-    publishTree,
+    makeCommit,
+    publishCommit,
     reportCheck,
     scratchDirectory,
     seedSource,
@@ -25,7 +26,6 @@ export { StageFailure } from '@loopfab/attempt'
 
 const MAX_OUTPUT_BYTES = 64 * 1024
 const LITERAL = { GIT_LITERAL_PATHSPECS: '1' }
-const NO_BLOB = '0'.repeat(40)
 
 export interface AcceptanceTestFile {
     readonly path: string
@@ -144,7 +144,6 @@ const ended = (outcome: ArchiveOutcome) => ({ _tag: 'ended', outcome }) as const
 const archiveFolder = Effect.fnUntraced(function* (
     input: ArchiveInput,
     archive: SpecArchive,
-    repository: string,
     source: string,
     scratch: string,
 ) {
@@ -192,21 +191,27 @@ const archiveFolder = Effect.fnUntraced(function* (
     const treeId = (yield* git('intake', source, 'read-tree-id', ['rev-parse', ran.commit + '^{tree}']))
         .toString('utf8')
         .trim()
-    const published = yield* publishTree(input, repository, source, treeId, input.branch, Option.some(input.base))
 
-    return published._tag === 'published'
-        ? ({ _tag: 'continue', commit: Option.some(published.commit) } as const)
-        : ended({ _tag: 'branch-conflict' })
+    return {
+        _tag: 'continue',
+        commit: Option.some(yield* makeCommit('publish', input, source, treeId, input.message)),
+    } as const
 })
 
 const entryOf = (file: AcceptanceTestFile) => `${file.mode} blob ${file.blob}\t${file.path}`
 
 const listedAt = Effect.fnUntraced(function* (commit: string, source: string, file: AcceptanceTestFile) {
-    const listed = yield* git('intake', source, 'find-test', ['ls-tree', '--full-tree', commit, '--', file.path], {
-        env: LITERAL,
-    })
+    const listed = yield* git(
+        'intake',
+        source,
+        'find-test',
+        ['ls-tree', '-z', '--full-tree', commit, '--', file.path],
+        {
+            env: LITERAL,
+        },
+    )
 
-    return listed.toString('utf8').trim()
+    return listed.toString('utf8').replace(/\0$/u, '')
 })
 
 const pendingTests = Effect.fnUntraced(function* (input: ArchiveInput, repository: string, source: string) {
@@ -264,7 +269,7 @@ const overlayTests = Effect.fnUntraced(function* (
         input: Buffer.from(
             [
                 ...files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`),
-                ...removed.map((file) => `0 ${NO_BLOB}\t${file.path}\0`),
+                ...removed.map((file) => `0 ${'0'.repeat(commit.length)}\t${file.path}\0`),
             ].join(''),
         ),
     })
@@ -300,29 +305,29 @@ const archiveChange = Effect.fnUntraced(function* (input: ArchiveInput) {
         return invalid(tests.path)
     }
 
-    const archived = yield* archiveFolder(input, archive, repository, source, scratch)
+    const archived = yield* archiveFolder(input, archive, source, scratch)
 
     if (archived._tag === 'ended') {
         return archived.outcome
     }
 
-    const head = Option.getOrElse(archived.commit, () => input.base)
+    const parent = Option.getOrElse(archived.commit, () => input.base)
+    const hasTests = tests.files.length > 0 || tests.removed.length > 0
+    const head = hasTests
+        ? yield* makeCommit(
+              'publish',
+              { ...input, base: parent },
+              source,
+              yield* overlayTests(scratch, source, parent, tests.files, tests.removed),
+              tests.message,
+          )
+        : parent
 
-    if (tests.files.length === 0 && tests.removed.length === 0) {
-        return Option.isSome(archived.commit)
-            ? ({ _tag: 'archived', branch: input.branch, commit: head, tests: 0, removed: 0 } satisfies ArchiveOutcome)
-            : ({ _tag: 'skipped' } satisfies ArchiveOutcome as ArchiveOutcome)
+    if (head === input.base) {
+        return { _tag: 'skipped' } satisfies ArchiveOutcome as ArchiveOutcome
     }
 
-    const tree = yield* overlayTests(scratch, source, head, tests.files, tests.removed)
-    const published = yield* publishTree(
-        { ...input, base: head, message: tests.message },
-        repository,
-        source,
-        tree,
-        input.branch,
-        Option.some(head),
-    )
+    const published = yield* publishCommit(repository, source, head, input.branch, Option.some(input.base))
 
     return published._tag === 'published'
         ? ({

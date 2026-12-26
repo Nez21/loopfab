@@ -41,7 +41,7 @@ export const overlayTree = Effect.fnUntraced(function* (
         env,
         input: Buffer.from(
             [
-                ...removed.map((file) => `0 ${NO_BLOB}\t${file.path}\0`),
+                ...removed.map((file) => `0 ${'0'.repeat(commit.length)}\t${file.path}\0`),
                 ...files.map((file) => `${file.mode} ${file.blob}\t${file.path}\0`),
             ].join(''),
         ),
@@ -49,8 +49,6 @@ export const overlayTree = Effect.fnUntraced(function* (
 
     return (yield* git('scratch', source, 'write-overlay-tree', ['write-tree'], { env })).toString('utf8').trim()
 })
-
-const NO_BLOB = '0'.repeat(40)
 
 const TREE_ENTRY = /^(\d+) blob ([\da-f]+)\t(.+)$/su
 

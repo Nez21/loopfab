@@ -28,6 +28,7 @@ export interface GitResult {
 export interface GitOptions {
     readonly input?: Buffer | string
     readonly env?: Readonly<Record<string, string>>
+    readonly maxOutputBytes?: number
 }
 
 export const stateError = (operation: string, id: string | undefined, detail?: string): RunStateError => {
@@ -71,7 +72,7 @@ export const runGit = (
                     encoding: 'buffer',
                     timeout: 60_000,
                     killSignal: 'SIGKILL',
-                    maxBuffer: MAX_OUTPUT_BYTES,
+                    maxBuffer: options?.maxOutputBytes ?? MAX_OUTPUT_BYTES,
                 },
                 (error, stdout, stderr) => {
                     if (error === null) {

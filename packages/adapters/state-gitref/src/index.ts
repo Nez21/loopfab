@@ -10,6 +10,7 @@ import { git, runGit, stateError } from './git.ts'
 
 const RECORD = 'run.json'
 const FILES = 'files/'
+const MAX_OBJECT_HEADER_BYTES = 128
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const isWorkItemId = Schema.is(WorkItemId)
 const decodeRecord = Schema.decodeUnknownOption(
@@ -38,6 +39,7 @@ const readObjects = Effect.fnUntraced(function* (
     operation: string,
     id: string | undefined,
     names: readonly string[],
+    maxOutputBytes?: number,
 ) {
     if (names.length === 0) {
         return []
@@ -45,6 +47,7 @@ const readObjects = Effect.fnUntraced(function* (
 
     const output = yield* git(repository, operation, id, ['cat-file', '--batch'], {
         input: names.map((name) => `${name}\n`).join(''),
+        ...(maxOutputBytes !== undefined && { maxOutputBytes }),
     })
     const objects: Buffer[] = []
     let offset = 0
@@ -92,6 +95,7 @@ const load = (repository: string, namespace: Namespace) =>
         const entries = (yield* git(repository, 'read-tree', id, [
             'ls-tree',
             '-r',
+            '-l',
             '-z',
             '--full-tree',
             revision.value,
@@ -101,9 +105,9 @@ const load = (repository: string, namespace: Namespace) =>
             .filter((entry) => entry !== '')
             .map((entry) => {
                 const tab = entry.indexOf('\t')
-                const [mode, type, object] = entry.slice(0, tab).split(' ', 3)
+                const [mode, type, object, size] = entry.slice(0, tab).split(/ +/u, 4)
 
-                return { mode, type, object: object ?? '', path: entry.slice(tab + 1) }
+                return { mode, type, object: object ?? '', size: Number(size), path: entry.slice(tab + 1) }
             })
         const files = entries.filter(({ path }) => path.startsWith(FILES))
         const hasRecord = entries.some(({ path }) => path === RECORD)
@@ -116,10 +120,13 @@ const load = (repository: string, namespace: Namespace) =>
             return yield* stateError('read-tree', id, 'unexpected run tree')
         }
 
-        const [record = Buffer.alloc(0), ...contents] = yield* readObjects(repository, 'read-files', id, [
-            `${revision.value}:${RECORD}`,
-            ...files.map(({ object }) => object),
-        ])
+        const [record = Buffer.alloc(0), ...contents] = yield* readObjects(
+            repository,
+            'read-files',
+            id,
+            [`${revision.value}:${RECORD}`, ...files.map(({ object }) => object)],
+            entries.reduce((total, { size }) => total + size + MAX_OBJECT_HEADER_BYTES, 0),
+        )
         const decoded = decodeRecord(record.toString('utf8'))
 
         if (Option.isNone(decoded)) {

@@ -1,6 +1,7 @@
 import { join, posix } from 'node:path'
 
 import { git, ignoredAdditions, inspectTree } from '@loopfab/attempt'
+import type { Tree } from '@loopfab/attempt'
 import { Effect, Option } from 'effect'
 
 import type { FixedDirectory, PathRules } from './model.ts'
@@ -59,6 +60,25 @@ const readDisputes = Effect.fnUntraced(function* (source: string, blob: string |
     }
 })
 
+const withoutIgnored = Effect.fnUntraced(function* (
+    directory: string,
+    source: string,
+    original: Tree,
+    additions: readonly string[],
+) {
+    if (additions.length === 0) {
+        return { kept: additions, ignored: [] }
+    }
+
+    const output = yield* ignoredAdditions(directory, source, original, additions)
+    const ignored = new Set(output.toString('latin1').split('\0'))
+
+    return {
+        kept: additions.filter((path) => !ignored.has(path)),
+        ignored: additions.filter((path) => ignored.has(path)),
+    }
+})
+
 export const validateCandidate = Effect.fnUntraced(function* (
     directory: string,
     source: string,
@@ -80,7 +100,6 @@ export const validateCandidate = Effect.fnUntraced(function* (
         return invalid
     }
 
-    const additions: string[] = []
     const tests: string[] = []
     const dependencyFiles: string[] = []
     let changed = 0
@@ -109,11 +128,13 @@ export const validateCandidate = Effect.fnUntraced(function* (
 
     const disputesEntry = original.has(DISPUTES) ? undefined : candidate.get(DISPUTES)
 
-    for (const path of candidate.keys()) {
-        if (path === DISPUTES || original.has(path)) {
-            continue
-        }
+    const added = candidate
+        .keys()
+        .filter((path) => path !== DISPUTES && !original.has(path))
+        .toArray()
+    const { kept, ignored } = yield* withoutIgnored(directory, source, original, added)
 
+    for (const path of kept) {
         if (isProtected(path)) {
             return { _tag: 'gate-changed', path: utf8(path) } as const
         }
@@ -121,11 +142,9 @@ export const validateCandidate = Effect.fnUntraced(function* (
         if (isDependency(path)) {
             dependencyFiles.push(utf8(path))
         }
-
-        additions.push(path)
     }
 
-    if (changed === 0 && additions.length === 0) {
+    if (changed === 0 && kept.length === 0) {
         return { _tag: 'no-changes' } as const
     }
 
@@ -140,24 +159,13 @@ export const validateCandidate = Effect.fnUntraced(function* (
     const index = { env: { GIT_INDEX_FILE: join(directory, 'filtered.index') } }
     yield* git('intake', source, 'read-candidate-tree', ['read-tree', commit], index)
 
-    if (additions.length > 0) {
-        const ignored = yield* ignoredAdditions(directory, source, original, additions)
+    const dropped = [...ignored, ...(disputesEntry === undefined ? [] : [DISPUTES])]
 
-        if (ignored.length > 0) {
-            const paths = ignored.toString('latin1').split('\0')
-            paths.pop()
-            const removal = `0 ${'0'.repeat(base.length)}\t`
-            yield* git('intake', source, 'remove-ignored-additions', ['update-index', '-z', '--index-info'], {
-                ...index,
-                input: Buffer.from(`${removal}${paths.join(`\0${removal}`)}\0`, 'latin1'),
-            })
-        }
-    }
-
-    if (disputesEntry !== undefined) {
-        yield* git('intake', source, 'remove-disputes', ['update-index', '-z', '--index-info'], {
+    if (dropped.length > 0) {
+        const removal = `0 ${'0'.repeat(base.length)}\t`
+        yield* git('intake', source, 'remove-dropped-additions', ['update-index', '-z', '--index-info'], {
             ...index,
-            input: Buffer.from(`0 ${'0'.repeat(base.length)}\t${DISPUTES}\0`, 'latin1'),
+            input: Buffer.from(dropped.map((path) => `${removal}${path}\0`).join(''), 'latin1'),
         })
     }
 

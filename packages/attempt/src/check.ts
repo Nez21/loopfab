@@ -100,15 +100,13 @@ export const runInterpretedCheck = Effect.fnUntraced(function* <A extends CheckR
     )
 })
 
-export const publishTree = Effect.fnUntraced(function* (
-    input: CommitInput,
+export const publishCommit = Effect.fnUntraced(function* (
     repository: string,
     source: string,
-    tree: string,
+    commit: string,
     branch: string,
-    expected: Option.Option<string> = Option.none(),
+    expected: Option.Option<string>,
 ) {
-    const commit = yield* makeCommit('publish', input, source, tree, input.message)
     const reference = `refs/heads/${branch}`
     const operation = Option.isSome(expected) ? 'update-branch' : 'create-branch'
     yield* git('publish', repository, 'transfer-commit', fetchArgs(source, commit))
@@ -150,6 +148,19 @@ export const publishTree = Effect.fnUntraced(function* (
         exitCode: update.code,
         detail: update.stderr.toString('utf8'),
     })
+})
+
+export const publishTree = Effect.fnUntraced(function* (
+    input: CommitInput,
+    repository: string,
+    source: string,
+    tree: string,
+    branch: string,
+    expected: Option.Option<string> = Option.none(),
+) {
+    const commit = yield* makeCommit('publish', input, source, tree, input.message)
+
+    return yield* publishCommit(repository, source, commit, branch, expected)
 })
 
 export const reportCheck = <A extends CheckResult, E, R>(
