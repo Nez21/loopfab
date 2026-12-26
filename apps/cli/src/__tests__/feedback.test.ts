@@ -53,7 +53,7 @@ describe('loopfab build --feedback', () => {
             expect(fake.inputs).toHaveLength(1)
             expect(fake.inputs[0]).toMatchObject({
                 base: head,
-                revision: true,
+                replaces: Option.some(head),
                 message: 'loopfab: fix-widget feedback 1',
                 workItem: { id: 'fix-widget', body: withFeedback(ISSUE, FEEDBACK) },
             })
@@ -84,7 +84,11 @@ describe('loopfab build --feedback', () => {
 
             const ran = yield* runIssue(feedbackRequest, fake.build)
 
-            expect(fake.inputs[0]).toMatchObject({ base, message: 'loopfab: fix-widget feedback 1', revision: true })
+            expect(fake.inputs[0]).toMatchObject({
+                base,
+                message: 'loopfab: fix-widget feedback 1',
+                replaces: Option.some(base),
+            })
             expect(ran).toMatchObject({ round: Option.some(1), resumed: true })
         }).pipe(Effect.provide(sandbox)),
     )

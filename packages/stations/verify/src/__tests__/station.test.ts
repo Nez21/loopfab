@@ -625,6 +625,145 @@ describe('verify regressions', () => {
     )
 })
 
+const LOAD_ERROR = { name: TEST_FILE, failure: 'SyntaxError: no export named greet' }
+
+describe('verify tests that do not load', () => {
+    it.effect('reports an earlier test file that does not load as a regression', (context) =>
+        Effect.gen(function* () {
+            const { candidate, input } = withEarlierTests(context)
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) =>
+                    earlierReply(label, {
+                        exitCode: 1,
+                        junit: junitOf({ name: EARLIER_FILE, failure: 'SyntaxError: no export named greet' }),
+                    }),
+            })
+            const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(outcome).toMatchObject({
+                _tag: 'failed',
+                items: [{ id: TOKEN, verdict: 'pass' }],
+                regressions: [{ id: EARLIER_FILE, message: 'SyntaxError: no export named greet' }],
+            })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('fails a scenario on every rerun in which its frozen test file does not load', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture)
+            let isLoading = true
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) => (isLoading ? failsOnBase(label) : { exitCode: 1, junit: junitOf(LOAD_ERROR) }),
+            })
+            yield* runVerify(fixture.input).pipe(Effect.provide(layers(vm.sandbox)))
+            isLoading = false
+
+            for (const contents of ['broken\n', 'still broken\n']) {
+                const head = fixture.apply({ 'src/app.js': contents })
+                const rerun = yield* runVerify({ ...fixture.input, head }).pipe(Effect.provide(layers(vm.sandbox)))
+
+                expect(rerun).toMatchObject({
+                    _tag: 'failed',
+                    items: [
+                        {
+                            id: TOKEN,
+                            verdict: 'fail',
+                            message: `${TEST_FILE}: SyntaxError: no export named greet`,
+                        },
+                    ],
+                })
+            }
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('keeps a scenario that never had a test case missing on a rerun', (context) =>
+        Effect.gen(function* () {
+            const fixture = repositoryFixture(context)
+            const candidate = writeTests(fixture)
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: () => ({ exitCode: 1, junit: junitOf(LOAD_ERROR) }),
+            })
+            yield* runVerify(fixture.input).pipe(Effect.provide(layers(vm.sandbox)))
+            const head = fixture.apply({ 'src/app.js': 'newer\n' })
+            const rerun = yield* runVerify({ ...fixture.input, head }).pipe(Effect.provide(layers(vm.sandbox)))
+
+            expect(rerun).toMatchObject({ _tag: 'inconclusive', items: [{ id: TOKEN, verdict: 'missing' }] })
+            expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head', 'head'])
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
+const publishThenReplan = (context: TestContext) => {
+    const fixture = repositoryFixture(context)
+    let current = writeTests(fixture)
+    let isOutOfQuota = false
+    let turns = 0
+    const vm = sandboxFixture({ candidates: () => current, tests: failsOnBase })
+    const revised = specLayer(() =>
+        Effect.succeed(SCENARIOS.map((scenario) => ({ ...scenario, text: `${scenario.text}\n- AND it exits 0` }))),
+    )
+    const input = {
+        ...fixture.input,
+        bindAgent: () =>
+            makeAgentFake(() =>
+                Effect.suspend(() => {
+                    turns += 1
+
+                    return isOutOfQuota ? Effect.fail(new Quota()) : Effect.void
+                }),
+            ),
+    }
+
+    return {
+        fixture,
+        first: runVerify(input).pipe(Effect.provide(layers(vm.sandbox))),
+        replan: (head: string, hasQuota = true) =>
+            Effect.suspend(() => {
+                isOutOfQuota = !hasQuota
+                current = fixture.candidate(head, { [TEST_FILE]: 'revised\n' })
+
+                return runVerify({ ...input, head }).pipe(Effect.provide(layers(vm.sandbox, revised)))
+            }),
+        turns: () => turns,
+    }
+}
+
+describe('verify after a new plan', () => {
+    it.effect('moves its branch to the new tests after a quota pause', (context) =>
+        Effect.gen(function* () {
+            const { fixture, first, replan } = publishThenReplan(context)
+            yield* first
+            const head = fixture.apply({ 'src/app.js': 'clarified\n' })
+
+            expect(yield* replan(head, false)).toMatchObject({ _tag: 'quota' })
+            expect(yield* replan(head)).toMatchObject({ _tag: 'passed' })
+            expect(fixture.git('show', `loopfab/verify/fixture:${TEST_FILE}`)).toBe('revised')
+            expect(fixture.git('rev-parse', 'loopfab/verify/fixture^')).toBe(head)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('does not reuse tests that ended in a branch conflict', (context) =>
+        Effect.gen(function* () {
+            const { fixture, first, replan, turns } = publishThenReplan(context)
+            yield* first
+            fixture.git('update-ref', 'refs/heads/loopfab/verify/fixture', fixture.base)
+
+            expect(yield* replan(fixture.apply({ 'src/app.js': 'clarified\n' }))).toMatchObject({
+                _tag: 'branch-conflict',
+            })
+            expect(yield* replan(fixture.apply({ 'src/app.js': 'later\n' }))).toMatchObject({
+                _tag: 'branch-conflict',
+            })
+            expect(turns()).toBe(3)
+            expect(fixture.git('rev-parse', 'loopfab/verify/fixture')).toBe(fixture.base)
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+})
+
 describe('verify agent mounts', () => {
     it.effect('reach the agent but not the dependency and acceptance VMs', (context) =>
         Effect.gen(function* () {

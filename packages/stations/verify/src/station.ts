@@ -35,7 +35,15 @@ import type { AcceptancePlan } from './plan.ts'
 import { rejectionPrompt, repairPrompt, rewritePrompt, rulingPrompt, writePrompt } from './prompt.ts'
 import type { DisputeEvidence } from './prompt.ts'
 import { earlierTests, overlayTree, retiredTests, runTests } from './run.ts'
-import { judgeItem, NO_DECLARATIONS, requiresRepair, orphansOf, outcomeOf, regressionsOf } from './verdict.ts'
+import {
+    failLostItems,
+    judgeItem,
+    NO_DECLARATIONS,
+    requiresRepair,
+    orphansOf,
+    outcomeOf,
+    regressionsOf,
+} from './verdict.ts'
 import type { Declarations, ItemVerdict, RunResults } from './verdict.ts'
 
 const PLAN_TIMEOUT_MS = 120_000
@@ -221,6 +229,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
         )
         yield* git('scratch', source, 'seed-verify-base', fetchArgs(repository, input.base))
         const spec = yield* Spec
+        const earlierCommit = Option.getOrUndefined(recorded)?.progress.published
         let progress: VerifyProgress = {
             base: input.base,
             head: input.head,
@@ -235,6 +244,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 onNone: () => ({}),
                 onSome: (stored) => ({ rounds: stored.progress.rounds, junit: stored.progress.junit }),
             }),
+            ...(earlierCommit !== undefined && { published: earlierCommit }),
         }
 
         const finish = Effect.fnUntraced(function* (outcome: VerifyOutcome) {
@@ -280,7 +290,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             const run = yield* runTests(input, 'regression', directory, source, tree, files)
             record('regression', run.junit)
 
-            return run.results
+            return run
         })
 
         const checkSpec = Effect.fnUntraced(function* (items: readonly ItemVerdict[]) {
@@ -321,8 +331,10 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             verdicts: ReturnType<typeof judge>,
             tests: Option.Option<{ readonly branch: string; readonly commit: string }>,
         ) {
-            const earlier = head._tag === 'ran' ? yield* runEarlier() : undefined
-            const regressions = earlier === undefined ? [] : regressionsOf(progress.plan, earlier)
+            const earlierRun = head._tag === 'ran' ? yield* runEarlier() : undefined
+            const earlier = earlierRun?.results
+            const regressions =
+                earlierRun === undefined ? [] : regressionsOf(progress.plan, earlierRun.results, earlierRun.failures)
             const isEarlierBlocked = earlier?._tag === 'blocked'
             const conformance = head._tag === 'ran' ? yield* checkSpec(verdicts.items) : undefined
 
@@ -371,7 +383,7 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                 source,
                 tree,
                 `loopfab/verify/${input.id}`,
-                Option.flatMap(recorded, (stored) => Option.fromNullishOr(stored.progress.published)),
+                Option.fromNullishOr(progress.published),
             )
 
             if (published._tag !== 'published') {
@@ -521,11 +533,12 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
             if (rewrite.length === 0) {
                 const headRun = yield* runTests(input, 'head', directory, source, tree, files)
                 record('head', headRun.junit)
+                const judged = judge(plan, baseResults, headRun.results, declared)
 
                 return yield* conclude(
                     baseResults,
                     headRun.results,
-                    judge(plan, baseResults, headRun.results, declared),
+                    { ...judged, items: failLostItems(judged.items, stored.rounds, headRun.failures) },
                     Option.some(published),
                 )
             }
@@ -680,10 +693,13 @@ export const runVerify = Effect.fn('verify.run')(function* (input: VerifyInput) 
                         turnSource,
                         headTree,
                         `loopfab/verify/${input.id}`,
-                        Option.flatMap(recorded, (stored) => Option.fromNullishOr(stored.progress.published)),
+                        Option.fromNullishOr(progress.published),
                     )
 
                     if (published._tag !== 'published') {
+                        const { tests: _tests, baseResults: _baseResults, ...dropped } = progress
+                        progress = dropped
+
                         return { _tag: 'ended', outcome: ended({ _tag: 'branch-conflict' }) } as const
                     }
 

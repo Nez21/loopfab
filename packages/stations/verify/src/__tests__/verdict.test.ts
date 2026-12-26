@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
+import { failuresWithoutToken } from '../junit.ts'
 import type { TokenResult } from '../junit.ts'
 import type { AcceptanceItem } from '../plan.ts'
 import {
+    failLostItems,
     judgeItem,
     NO_DECLARATIONS,
     orphansOf,
@@ -175,6 +177,46 @@ describe('regressionsOf', () => {
 
     it('finds none in a blocked run', () => {
         expect(regressionsOf([item()], blocked)).toStrictEqual([])
+    })
+
+    it('names failing cases without a token once each', () => {
+        const failures = failuresWithoutToken([
+            { name: 'old.test.ts', state: 'error', message: 'SyntaxError' },
+            { name: 'old.test.ts', state: 'failure', message: 'again' },
+            { name: '', state: 'failure' },
+            { name: ' \u{1B}[31mred\nname ', state: 'failure' },
+            { name: 'fine', state: 'pass' },
+            { name: 'planned [sc:0000abcd]', state: 'failure' },
+        ])
+
+        expect(regressionsOf([item()], ran(failure), failures)).toStrictEqual([
+            { id: 'old.test.ts', message: 'SyntaxError' },
+            { id: 'unnamed test case' },
+            { id: '[31mred name' },
+        ])
+    })
+})
+
+const roundsOf = (...verdicts: readonly ItemVerdict['verdict'][]) =>
+    verdicts.map((verdict) => ({ items: [{ id: 'sc:0000abcd', verdict }] }))
+
+describe('failLostItems', () => {
+    const missing: ItemVerdict = { id: 'sc:0000abcd', verdict: 'missing' }
+    it.each([
+        { earlier: ['pass'], expected: 'fail' },
+        { earlier: ['fail', 'blocked'], expected: 'fail' },
+        { earlier: ['inconclusive'], expected: 'fail' },
+        { earlier: ['missing'], expected: 'missing' },
+        { earlier: ['blocked'], expected: 'missing' },
+        { earlier: ['pass', 'missing'], expected: 'missing' },
+    ] as const)('turns missing into $expected after $earlier', ({ earlier, expected }) => {
+        expect(failLostItems([missing], roundsOf(...earlier), [])).toStrictEqual([{ ...missing, verdict: expected }])
+    })
+
+    it('keeps a scenario that is not testable', () => {
+        const declared: ItemVerdict = { id: 'sc:0000abcd', verdict: 'not-testable', message: 'needs a real model' }
+
+        expect(failLostItems([declared], roundsOf('pass'), [])).toStrictEqual([declared])
     })
 })
 

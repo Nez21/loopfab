@@ -1,19 +1,24 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { describe, expect, it } from '@effect/vitest'
 import type { ArchiveInput, ArchiveOutcome } from '@loopfab/archive'
-import { StageFailure } from '@loopfab/build'
+import { StageFailure, runBuild } from '@loopfab/build'
 import type { BuildInput, BuildOutcome } from '@loopfab/build'
 import { Agent, EventReporter, RunState } from '@loopfab/contracts'
 import type { RunEvent } from '@loopfab/contracts'
+import { makeAgentFake } from '@loopfab/contracts/testing'
 import { ReviewRefused } from '@loopfab/review'
 import type { ReviewInput, ReviewOutcome } from '@loopfab/review'
+import { Sandbox } from '@loopfab/sandbox'
 import type { Vm } from '@loopfab/sandbox'
 import { makeSandboxFake } from '@loopfab/sandbox/testing'
 import type { ScriptInput, ScriptOutcome } from '@loopfab/script'
 import type { SpecInput, SpecOutcome } from '@loopfab/spec'
 import type { VerifyInput, VerifyOutcome } from '@loopfab/verify'
-import { Effect, Option, Terminal } from 'effect'
+import { Effect, Layer, Option, Stream, Terminal } from 'effect'
+import { TestClock } from 'effect/testing'
 
 import type { Ask } from '../ask.ts'
 import { outsideCommits, showEvidence } from '../evidence.ts'
@@ -31,6 +36,7 @@ import { repositoryFixture, write } from './fixture.ts'
 const sandbox = makeSandboxFake().layer
 const SPEC_COMMIT = (round: number) => String(round).repeat(40)
 const BUILD_COMMIT = 'b'.repeat(40)
+const CANDIDATE_REF = 'refs/heads/loopfab-candidate'
 const ARCHIVE_COMMIT = 'a'.repeat(40)
 
 const mark = (id: string) =>
@@ -1064,7 +1070,7 @@ describe('dependency approval', () => {
             expect(asked).toHaveLength(2)
             expect(asked[0]).toContain('pnpm-lock.yaml')
             expect(fake.buildInputs).toHaveLength(2)
-            expect(fake.buildInputs[1]).toMatchObject({ revision: true, base: '1'.repeat(40) })
+            expect(fake.buildInputs[1]).toMatchObject({ replaces: Option.some('1'.repeat(40)), base: '1'.repeat(40) })
             expect(fake.buildInputs[1]!.workItem.body).toContain('use the built-in util.styleText instead of kleur')
         }).pipe(Effect.provide(sandbox)),
     )
@@ -1145,9 +1151,9 @@ describe('review steps', () => {
                 'openspec/changes/fix-widget',
                 'openspec/changes/fix-widget',
             ])
-            expect(fake.buildInputs.map((input) => [input.base, input.revision])).toEqual([
-                [SPEC_COMMIT(1), false],
-                [BUILD_COMMIT, true],
+            expect(fake.buildInputs.map((input) => [input.base, input.replaces])).toEqual([
+                [SPEC_COMMIT(1), Option.none()],
+                [BUILD_COMMIT, Option.some(BUILD_COMMIT)],
             ])
             expect(fake.buildInputs[1]).toMatchObject({
                 fixed: Option.some({ directory: 'openspec/changes/fix-widget', editable: ['tasks.md'] }),
@@ -1191,7 +1197,7 @@ describe('review steps', () => {
             expect(body).toContain('- sc:0badf00d')
             expect(body).toContain('expected Hello, Ada')
             expect(body).not.toContain('sc:600dcafe')
-            expect(fake.buildInputs[1]).toMatchObject({ base: BUILD_COMMIT, revision: true })
+            expect(fake.buildInputs[1]).toMatchObject({ base: BUILD_COMMIT, replaces: Option.some(BUILD_COMMIT) })
             expect(fake.verifyInputs.map((input) => [input.base, input.head])).toEqual([
                 [base, BUILD_COMMIT],
                 [base, FIX_COMMIT],
@@ -1344,7 +1350,10 @@ describe('review steps', () => {
             const feedback = Option.getOrThrow(fake.specInputs[1]!.feedback)
             expect(feedback).toContain('Builder quoted: "it greets by name"')
             expect(feedback).toContain('Reviewer: the scenario does not say where the greeting goes')
-            expect(fake.buildInputs[1]?.base).toBe(SPEC_COMMIT(2))
+            expect(fake.buildInputs[1]).toMatchObject({
+                base: SPEC_COMMIT(2),
+                replaces: Option.some(BUILD_COMMIT),
+            })
             expect(record().steps.map((step: StepRecord) => step.step)).toEqual([
                 'spec',
                 'build',
@@ -1697,7 +1706,11 @@ describe('review steps', () => {
                 [base, BUILD_COMMIT],
                 [base, FIX_COMMIT],
             ])
-            expect(fake.buildInputs[1]).toMatchObject({ base: BUILD_COMMIT, revision: true, fixed: Option.none() })
+            expect(fake.buildInputs[1]).toMatchObject({
+                base: BUILD_COMMIT,
+                replaces: Option.some(BUILD_COMMIT),
+                fixed: Option.none(),
+            })
         }).pipe(Effect.provide(sandbox)),
     )
 
@@ -2252,6 +2265,116 @@ describe('script steps', () => {
 
             expect(packet).toContain('script runs: 2 (1 failed)')
             expect(packet).toContain('2. audit (script) failed; exit code: 1')
+        }).pipe(Effect.provide(sandbox)),
+    )
+})
+
+const realBuilds = (repository: string) => {
+    const run = (args: readonly string[], input?: string) =>
+        execFileSync('git', args, { cwd: repository, encoding: 'utf8', ...(input !== undefined && { input }) }).trim()
+
+    const commitOn = (parent: string, name: string) => {
+        const blob = run(['hash-object', '-w', '--stdin'], `${name}\n`)
+        const tree = run(['mktree'], `${run(['ls-tree', parent])}\n100644 blob ${blob}\t${name}.txt\n`)
+
+        return run(['commit-tree', tree, '-p', parent, '-m', name])
+    }
+
+    const bundleOf = (base: string, commit: string) => {
+        const path = join(repository, '.git', 'candidate.bundle')
+        run(['update-ref', CANDIDATE_REF, commit])
+        run(['bundle', 'create', '--quiet', path, CANDIDATE_REF, `^${base}`])
+        run(['update-ref', '-d', CANDIDATE_REF])
+
+        return readFileSync(path)
+    }
+
+    let builds = 0
+
+    const build: Build = (input) => {
+        builds += 1
+        const candidate = commitOn(input.base, `build-${builds}`)
+        const bytes = bundleOf(input.base, candidate)
+        const fake = makeSandboxFake({
+            scripts: [
+                {
+                    argv: ['git'],
+                    reply: ({ args = [] }) => ({ stdout: args.includes('log') ? input.base : candidate }),
+                },
+                { argv: ['rm'], reply: {} },
+                { argv: ['true'], reply: {} },
+                { argv: ['sh'], reply: {} },
+            ],
+        })
+        const vms = Layer.succeed(Sandbox, {
+            ...fake.service,
+            create: (spec) =>
+                fake.service.create(spec).pipe(
+                    Effect.map((vm) => ({
+                        ...vm,
+                        listDirectory: (path) =>
+                            path === '/tmp/loopfab'
+                                ? Effect.succeed([{ name: 'candidate.bundle', size: bytes.length, kind: 'file' }])
+                                : vm.listDirectory(path),
+                        readFile: (path) =>
+                            path === '/tmp/loopfab/candidate.bundle' ? Stream.make(bytes) : vm.readFile(path),
+                    })),
+                ),
+        })
+
+        return runBuild({ ...input, bindAgent: () => makeAgentFake(() => Effect.void) }).pipe(Effect.provide(vms))
+    }
+
+    return { build, commitOn }
+}
+
+describe('workflows with the real build station', () => {
+    it.effect('publishes the build that follows a clarified spec', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, base, git, record } = workflowFixture(context)
+            const real = realBuilds(repository)
+            yield* TestClock.setTime(Date.UTC(2026, 0, 1))
+            const specs = [real.commitOn(base, 'spec-1'), real.commitOn(base, 'spec-2')]
+            const fake = stations((call) => ({ ...specPublished(call), commit: specs[call - 1] }), buildPublished, {
+                verify: (call) =>
+                    call === 1
+                        ? {
+                              _tag: 'plan-disputed',
+                              disputes: [{ id: 'sc:0badf00d', ruling: 'spec-ambiguous', reason: 'unclear' }],
+                          }
+                        : verifyPassed,
+            })
+
+            const result = yield* runAll(request, { ...fake.stations, build: real.build }, none)
+
+            expect(result).toMatchObject({ _tag: 'ended', end: 'done' })
+            expect(
+                record()
+                    .steps.filter((step: StepRecord) => step.stage === 'build')
+                    .map((step: StepRecord) => step.outcome),
+            ).toEqual(['published', 'published'])
+            expect(git('rev-parse', 'loopfab/build/fix-widget^@')).toBe(specs[1])
+            expect(git('show', 'loopfab/build/fix-widget:build-2.txt')).toBe('build-2')
+        }).pipe(Effect.provide(sandbox)),
+    )
+
+    it.effect('does not replace a build branch that the workflow did not publish', (context) =>
+        Effect.gen(function* () {
+            const { request, repository, base, git } = workflowFixture(context)
+            const real = realBuilds(repository)
+            yield* TestClock.setTime(Date.UTC(2026, 0, 1))
+            const outside = real.commitOn(base, 'outside')
+            const spec = real.commitOn(base, 'spec-1')
+            const fake = stations(() => {
+                git('branch', 'loopfab/build/fix-widget', outside)
+
+                return { ...specPublished(1), commit: spec }
+            }, buildPublished)
+
+            const result = yield* runAll(request, { ...fake.stations, build: real.build }, none)
+
+            expect(result).toMatchObject({ last: Option.some({ outcome: { _tag: 'branch-conflict' } }) })
+            expect(git('rev-parse', 'loopfab/build/fix-widget')).toBe(outside)
         }).pipe(Effect.provide(sandbox)),
     )
 })

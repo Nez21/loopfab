@@ -493,14 +493,20 @@ describe('verify in a workflow', () => {
                 { id: 'sc:bbbbbbbb', verdict: 'pass' },
             ],
             orphans: [],
-            regressions: [{ id: 'sc:eeeeeeee', message: 'expected "hi"' }, { id: 'sc:dddddddd' }],
+            regressions: [
+                { id: 'sc:eeeeeeee', message: 'expected "hi"' },
+                { id: 'tests/old.test.ts', message: 'SyntaxError' },
+            ],
         }
 
         expect(verifyResultLines(outcome, PLAN)).toEqual(
-            expect.arrayContaining(['[regression] sc:eeeeeeee', '    expected "hi"', '[regression] sc:dddddddd']),
+            expect.arrayContaining(['[regression] sc:eeeeeeee', '    expected "hi"', '[regression] tests/old.test.ts']),
         )
         expect(verifyFeedback(outcome, PLAN)).toContain(
             '- earlier acceptance test sc:eeeeeeee now fails\n  Observed:\n    expected "hi"',
+        )
+        expect(verifyFeedback(outcome, PLAN)).toContain(
+            '- earlier acceptance test tests/old.test.ts now fails\n  Observed:\n    SyntaxError',
         )
         expect(describeVerify(outcome)).toBe('failed, 2 of 2 scenario(s) passed, 2 regression(s)')
     })

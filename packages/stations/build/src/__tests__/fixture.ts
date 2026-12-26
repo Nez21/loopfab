@@ -54,7 +54,7 @@ export function fixture(context: TestContext, files: Readonly<Record<string, str
         check: { command: 'node --test', timeoutMs: 1000, resources: {} },
         maxRepairs: 0,
         fixed: Option.none(),
-        revision: false,
+        replaces: Option.none(),
         paths: { protected: [], dependencyKey: [] },
         dependencies: Option.none(),
     }

@@ -185,5 +185,9 @@ export const resultsByToken = (cases: readonly TestCase[]): ReadonlyMap<string, 
     return results
 }
 
-export const hasFailingCase = (cases: readonly TestCase[]) =>
-    cases.some((testCase) => testCase.state === 'error' || testCase.state === 'failure')
+const isFailing = (testCase: TestCase) => testCase.state === 'error' || testCase.state === 'failure'
+
+export const hasFailingCase = (cases: readonly TestCase[]) => cases.some((testCase) => isFailing(testCase))
+
+export const failuresWithoutToken = (cases: readonly TestCase[]): readonly TestCase[] =>
+    cases.filter((testCase) => isFailing(testCase) && tokenOf(testCase.name) === undefined)

@@ -19,7 +19,8 @@ import type { DependencyInput, PreparedDependencies } from '@loopfab/dependencie
 import { Sandbox, WORK, SOURCE, cloneWorkspace, exportFile } from '@loopfab/sandbox'
 import { Effect, Option } from 'effect'
 
-import { hasFailingCase, readJunit, resultsByToken } from './junit.ts'
+import { failuresWithoutToken, hasFailingCase, readJunit, resultsByToken } from './junit.ts'
+import type { TestCase } from './junit.ts'
 import type { AcceptanceFile, AcceptanceSettings } from './model.ts'
 import type { RunResults } from './verdict.ts'
 
@@ -110,6 +111,7 @@ interface TestRun {
     readonly check: CheckResult
     readonly junit?: string
     readonly results: RunResults
+    readonly failures: readonly TestCase[]
 }
 
 const resultsOf = (check: CheckResult, junit: string | undefined): RunResults => {
@@ -139,6 +141,7 @@ const FETCH_DETAIL_BYTES = 2000
 const NO_FILES: TestRun = {
     check: { _tag: 'exited', exitCode: 0, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false },
     results: { _tag: 'ran', results: new Map() },
+    failures: [],
 }
 
 const fetchFailure = (prepared: Extract<PreparedDependencies, { _tag: 'failed' }>, timeoutMs: number): TestRun => {
@@ -160,6 +163,7 @@ const fetchFailure = (prepared: Extract<PreparedDependencies, { _tag: 'failed' }
             _tag: 'blocked',
             detail: `the dependency fetch \`${prepared.command}\` ${ended}: ${output.trim().slice(-FETCH_DETAIL_BYTES)}`,
         },
+        failures: [],
     }
 }
 
@@ -272,5 +276,10 @@ export const runTests = Effect.fnUntraced(function* (
           })
         : undefined
 
-    return { check, results: resultsOf(check, junit), ...(junit !== undefined && { junit }) } satisfies TestRun
+    return {
+        check,
+        results: resultsOf(check, junit),
+        failures: failuresWithoutToken((junit === undefined ? undefined : readJunit(junit)) ?? []),
+        ...(junit !== undefined && { junit }),
+    } satisfies TestRun
 })

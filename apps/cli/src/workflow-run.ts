@@ -387,7 +387,7 @@ const runBuildStep = Effect.fnUntraced(function* (
             paths: settings.paths,
             dependencies: settings.dependencies,
             fixed,
-            revision: isRevision,
+            replaces: latestBuildCommit(steps),
         })
         .pipe(Effect.provide(makeGitRunState(prepared.repository, namespace)))
 }, Effect.scoped)

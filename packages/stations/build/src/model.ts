@@ -9,7 +9,7 @@ export interface BuildInput extends AttemptInput {
     readonly check: { readonly command: string; readonly timeoutMs: number; readonly resources: VmResources }
     readonly maxRepairs: number
     readonly fixed: Option.Option<FixedDirectory>
-    readonly revision: boolean
+    readonly replaces: Option.Option<string>
     readonly paths: PathRules
     readonly dependencies: Option.Option<DependencyInput>
 }

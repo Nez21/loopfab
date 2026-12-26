@@ -36,7 +36,7 @@ export const runIssue = Effect.fn('cli.run')(function* (request: RunRequest, bui
             paths: settings.paths,
             dependencies: settings.dependencies,
             fixed: prepared.fixed,
-            revision: Option.isSome(prepared.round),
+            replaces: Option.map(prepared.round, () => prepared.base),
         }),
         { workItem: prepared.workItem.id, stage: 'build', step: 'build' },
         (outcome) => outcome._tag,

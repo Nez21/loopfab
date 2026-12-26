@@ -571,7 +571,10 @@ describe('check and publication', () => {
             repository.git('branch', 'loopfab/build/fixture', repository.base)
             writeCommit(repository, 'candidate.txt', 'candidate\n')
             const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
-            const outcome = yield* runBuild({ ...repository.input, revision: true }).pipe(Effect.provide(vm.layer))
+            const outcome = yield* runBuild({
+                ...repository.input,
+                replaces: Option.some(repository.base),
+            }).pipe(Effect.provide(vm.layer))
 
             expect(outcome._tag).toBe('published')
             expect(repository.git('rev-parse', 'loopfab/build/fixture^')).toBe(repository.base)
@@ -591,10 +594,45 @@ describe('check and publication', () => {
                     return passed
                 }),
             )
-            const outcome = yield* runBuild({ ...repository.input, revision: true }).pipe(Effect.provide(vm.layer))
+            const outcome = yield* runBuild({
+                ...repository.input,
+                replaces: Option.some(repository.base),
+            }).pipe(Effect.provide(vm.layer))
 
             expect(outcome._tag).toBe('branch-conflict')
             expect(repository.git('rev-parse', 'loopfab/build/fixture')).toBe(moved)
+        }),
+    )
+
+    it.effect('replaces an earlier build that is not the base', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            const earlier = repository.git('commit-tree', repository.base + '^{tree}', '-m', 'earlier build')
+            repository.git('branch', 'loopfab/build/fixture', earlier)
+            writeCommit(repository, 'candidate.txt', 'candidate\n')
+            const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+            const outcome = yield* runBuild({ ...repository.input, replaces: Option.some(earlier) }).pipe(
+                Effect.provide(vm.layer),
+            )
+
+            expect(outcome._tag).toBe('published')
+            expect(repository.git('rev-parse', 'loopfab/build/fixture^@')).toBe(repository.base)
+            expect(repository.git('show', 'loopfab/build/fixture:candidate.txt')).toBe('candidate')
+        }),
+    )
+
+    it.effect('ends branch-conflict when the build to replace has no branch any more', (context) =>
+        Effect.gen(function* () {
+            const repository = fixture(context)
+            writeCommit(repository, 'candidate.txt', 'candidate\n')
+            const vm = sandboxFixture(repository.base, repository.bundle(), () => Effect.succeed(passed))
+            const outcome = yield* runBuild({
+                ...repository.input,
+                replaces: Option.some(repository.base),
+            }).pipe(Effect.provide(vm.layer))
+
+            expect(outcome._tag).toBe('branch-conflict')
+            expect(repository.git('branch', '--list', 'loopfab/build/*')).toBe('')
         }),
     )
 

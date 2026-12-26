@@ -199,7 +199,7 @@ export const runBuild = Effect.fn('build.run')(function* (request: BuildInput) {
                         source,
                         candidate.tree,
                         `loopfab/build/${workItem.id}`,
-                        input.revision ? Option.some(input.base) : Option.none(),
+                        input.replaces,
                     )
 
                     return {
