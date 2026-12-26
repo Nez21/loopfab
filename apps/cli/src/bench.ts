@@ -6,11 +6,19 @@ import { EventReporter, withEventSource } from '@loopfab/contracts'
 import type { EventSource, RunEvent } from '@loopfab/contracts'
 import type { ScriptOutcome } from '@loopfab/script'
 import { makeGitRunState } from '@loopfab/state-gitref'
-import { Clock, Config, Deferred, Effect, Exit, Option, Result } from 'effect'
+import { Cause, Clock, Config, Deferred, Effect, Exit, Option, Result } from 'effect'
 
 import type { Ask } from './ask.ts'
-import { appendResult, comparisonLines, formatCount, missingTrials, readResults } from './benchmark-results.ts'
-import type { PlannedTrial, Tally, TrialResult } from './benchmark-results.ts'
+import {
+    RAISE_LIMIT,
+    appendResult,
+    comparisonLines,
+    formatCount,
+    missingTrials,
+    readResults,
+    refusedByLimit,
+} from './benchmark-results.ts'
+import type { PlannedTrial, StepUsage, Tally, TrialResult, UnfinishedTrial } from './benchmark-results.ts'
 import { loadBenchmark, trialScoreRequest, trialWorkflowRequest } from './benchmarks.ts'
 import type { Benchmark, BenchmarkTask } from './benchmarks.ts'
 import { Refused } from './errors.ts'
@@ -44,6 +52,17 @@ interface BenchStations extends WorkflowStations {
 
 type MutableTally = { -readonly [Key in keyof Tally]: Tally[Key] }
 
+interface OpenTrial {
+    readonly id: string
+    readonly directory: string
+    readonly issue: string
+    readonly startedAt: number
+    readonly usage: MutableTally
+    readonly judging: MutableTally
+    readonly steps: StepUsage[]
+    isStored: boolean
+}
+
 type TrialEnd = { readonly _tag: 'finished'; readonly result: TrialResult } | { readonly _tag: 'quota' | 'limited' }
 
 const OVERRIDES = ['LOOPFAB_MODEL', 'LOOPFAB_AGENT_IMAGE']
@@ -61,24 +80,40 @@ export const refuseOverrides = Effect.forEach(
 
 const emptyTally = (): MutableTally => ({ turns: 0, input: 0, cachedInput: 0, output: 0 })
 
+const describeUsage = ({ turns, usage }: Pick<StepUsage, 'turns' | 'usage'>) =>
+    usage === undefined && turns > 0
+        ? 'tokens ?'
+        : `${formatCount((usage?.input ?? 0) + (usage?.output ?? 0))} tokens (${formatCount(usage?.cachedInput ?? 0)} cached)`
+
 const makeMeter = Effect.fnUntraced(function* (maxTokens: number) {
     const blocked = yield* Deferred.make<void>()
     let spent = 0
     let isUnmetered = false
+    let isBlocked = false
+
+    const hasReachedLimit = () => spent >= maxTokens
 
     const stopReason = () => {
         if (isUnmetered) {
             return 'a turn reported no token usage, so the token limit cannot be kept'
         }
 
-        return spent >= maxTokens
+        return hasReachedLimit()
             ? `the token limit is reached: ${formatCount(spent)} of ${formatCount(maxTokens)}`
             : undefined
     }
 
-    const count = (tally: MutableTally, event: Extract<RunEvent, { readonly type: 'turn.ended' }>) => {
+    const count = (
+        tally: MutableTally,
+        step: { tally: MutableTally; hasUsage: boolean } | undefined,
+        event: Extract<RunEvent, { readonly type: 'turn.ended' }>,
+    ) => {
         const { outcome, usage } = event.data
-        tally.turns += 1
+        const tallies = step === undefined ? [tally] : [tally, step.tally]
+
+        for (const each of tallies) {
+            each.turns += 1
+        }
 
         if (usage === undefined) {
             isUnmetered ||= outcome === 'succeeded' || outcome === 'timeout'
@@ -86,43 +121,86 @@ const makeMeter = Effect.fnUntraced(function* (maxTokens: number) {
             return
         }
 
-        tally.input += usage.input
-        tally.cachedInput += usage.cachedInput
-        tally.output += usage.output
+        for (const each of tallies) {
+            each.input += usage.input
+            each.cachedInput += usage.cachedInput
+            each.output += usage.output
+        }
+
+        if (step !== undefined) {
+            step.hasUsage = true
+        }
+
         spent += usage.input + usage.output
     }
 
     const metered = <A, E, R>(
         operation: Effect.Effect<A, E, R>,
         tally: MutableTally,
+        steps: StepUsage[],
         progress: (line: string) => Effect.Effect<void>,
-    ) =>
-        Effect.flatMap(EventReporter, (report) =>
+    ) => {
+        const open = new Map<string, { tally: MutableTally; hasUsage: boolean }>()
+
+        const close = (
+            step: string,
+            stage: string,
+            data: { readonly outcome: string; readonly durationMs: number },
+        ) => {
+            const { tally: used, hasUsage } = open.get(step) ?? { tally: emptyTally(), hasUsage: false }
+            const { turns, input, cachedInput, output: written } = used
+            const closed: StepUsage = {
+                stage,
+                step,
+                outcome: data.outcome,
+                durationMs: data.durationMs,
+                turns,
+                ...((turns === 0 || hasUsage) && { usage: { input, cachedInput, output: written } }),
+            }
+            open.delete(step)
+            steps.push(closed)
+
+            return `  ${step}: ${closed.outcome}, ${formatDuration(closed.durationMs)}, ${describeUsage(closed)}, ${formatCount(spent)} of ${formatCount(maxTokens)}`
+        }
+
+        return Effect.flatMap(EventReporter, (report) =>
             operation.pipe(
                 Effect.provideService(EventReporter, (source: EventSource, event: RunEvent) =>
                     Effect.suspend(() => {
+                        const stage = source.stage ?? 'workflow'
+                        const step = source.step ?? stage
+
+                        if (event.type === 'stage.started') {
+                            open.set(step, { tally: emptyTally(), hasUsage: false })
+                        }
+
                         if (event.type === 'turn.started' && stopReason() !== undefined) {
+                            isBlocked = true
+
                             return Effect.andThen(Deferred.done(blocked, Exit.void), Effect.never)
                         }
 
                         if (event.type === 'turn.ended') {
-                            count(tally, event)
+                            count(tally, open.get(step), event)
                         }
 
                         return event.type === 'stage.ended'
-                            ? Effect.andThen(
-                                  report(source, event),
-                                  progress(
-                                      `  ${source.step ?? source.stage}: ${event.data.outcome}, ${formatDuration(event.data.durationMs)}`,
-                                  ),
-                              )
+                            ? Effect.andThen(report(source, event), progress(close(step, stage, event.data)))
                             : report(source, event)
                     }),
                 ),
             ),
         )
+    }
 
-    return { spent: () => spent, stopReason, metered, blocked: Deferred.await(blocked) }
+    return {
+        spent: () => spent,
+        hasReachedLimit,
+        stopReason,
+        metered,
+        isBlocked: () => isBlocked,
+        blocked: Deferred.await(blocked),
+    }
 })
 type Meter = Effect.Success<ReturnType<typeof makeMeter>>
 
@@ -277,36 +355,44 @@ const scoresOf = (results: readonly ScorerResult[]) => ({
         .map(({ scorer, reason }) => ({ scorer, reason })),
 })
 
-const attempt = Effect.fnUntraced(function* (
+const describeTrialError = (error: Refused | TrialFailure | { readonly _tag: string }) =>
+    error instanceof Refused || error instanceof TrialFailure ? error.reason : 'the workflow record could not be saved'
+
+const unfinishedReason = <E extends Parameters<typeof describeTrialError>[0]>(
+    exit: Exit.Exit<TrialEnd, E>,
+    meter: Meter,
+): Pick<UnfinishedTrial, 'unfinished' | 'reason'> | undefined => {
+    if (Exit.isSuccess(exit)) {
+        return exit.value._tag === 'quota' ? { unfinished: 'quota', reason: 'quota reached' } : undefined
+    }
+
+    const error = Cause.findErrorOption(exit.cause)
+
+    if (Option.isSome(error)) {
+        return { unfinished: 'failure', reason: describeTrialError(error.value) }
+    }
+
+    return meter.isBlocked()
+        ? {
+              unfinished: meter.hasReachedLimit() ? 'limit' : 'failure',
+              reason: meter.stopReason() ?? 'the token limit is reached',
+          }
+        : undefined
+}
+
+const runTrial = Effect.fnUntraced(function* (
     benchmark: Benchmark,
     request: BenchRequest,
     stations: BenchStations,
     meter: Meter,
-    author: { readonly name: string; readonly email: string },
     { task, variant }: PlannedTrial,
+    trial: OpenTrial,
 ) {
+    const { id, directory, issue, usage, judging, steps, startedAt } = trial
     const context = yield* Effect.context<never>()
     const progress = (line: string) => output.log(line).pipe(Effect.provideContext(context))
     const warn = (line: string) => output.error(line).pipe(Effect.provideContext(context))
-    const id = `trial-${randomBytes(4).toString('hex')}`
-    const folder = yield* temporaryFolder
-    const directory = join(folder, 'repository')
-    const issue = join(folder, `${id}.md`)
-    yield* createTrialRepository(directory, {
-        repository: benchmark.repository,
-        base: task.base,
-        files: variant.files,
-        author,
-    })
-    yield* Effect.tryPromise({
-        try: () => writeFile(issue, `---\nid: ${id}\n---\n${task.issue}`),
-        catch: () => new TrialFailure({ reason: 'cannot write the issue of a trial' }),
-    })
-
     const host = { baseUrl: request.baseUrl, dns: request.dns, dnsAllowPrivate: request.dnsAllowPrivate }
-    const usage = emptyTally()
-    const judging = emptyTally()
-    const startedAt = yield* Clock.currentTimeMillis
     const { result } = yield* invoke(
         'run',
         (key) =>
@@ -317,6 +403,7 @@ const attempt = Effect.fnUntraced(function* (
                     Option.none<Ask<never>>(),
                 ),
                 usage,
+                steps,
                 progress,
             ),
         warn,
@@ -350,6 +437,7 @@ const attempt = Effect.fnUntraced(function* (
             ...(build.commit !== undefined && { commit: build.commit }),
             ...ended,
             durationMs,
+            steps,
             usage,
             judging,
         }
@@ -363,6 +451,11 @@ const attempt = Effect.fnUntraced(function* (
                             }),
                     ),
                 ),
+            ),
+            Effect.andThen(
+                Effect.sync(() => {
+                    trial.isStored = true
+                }),
             ),
             Effect.uninterruptible,
         )
@@ -399,6 +492,7 @@ const attempt = Effect.fnUntraced(function* (
                               () => Effect.void,
                           ),
                           judging,
+                          steps,
                           progress,
                       ),
                   warn,
@@ -413,6 +507,84 @@ const attempt = Effect.fnUntraced(function* (
         outcome: describeCheck(task.check.command, checked),
         ...scoresOf(scored),
     })
+})
+
+const keepUnfinished = Effect.fnUntraced(function* (
+    benchmark: Benchmark,
+    { task, variant }: PlannedTrial,
+    trial: OpenTrial,
+    ended: Pick<UnfinishedTrial, 'unfinished' | 'reason'>,
+) {
+    const { id, directory, startedAt, steps, usage, judging } = trial
+    const commit = Option.getOrUndefined(yield* Effect.option(lastBuild(directory, id)))?.commit
+    const now = yield* Clock.currentTimeMillis
+    yield* keepTrial(benchmark.repository, { id, directory, commit }).pipe(
+        Effect.andThen(
+            appendResult(benchmark, {
+                trial: id,
+                finishedAt: new Date(now).toISOString(),
+                task: task.name,
+                configuration: variant.name,
+                version: benchmark.versionOf(task, variant),
+                ...(commit !== undefined && { commit }),
+                ...ended,
+                durationMs: Math.max(0, Math.round(now - startedAt)),
+                steps,
+                usage,
+                judging,
+            }),
+        ),
+        Effect.andThen(output.log(`  kept as unfinished: ${id}`)),
+        Effect.catch((error) =>
+            output.error(
+                `warning: cannot keep the unfinished ${id}: ${error instanceof TrialFailure ? error.reason : (error.detail ?? error.operation)}`,
+            ),
+        ),
+    )
+})
+
+const attempt = Effect.fnUntraced(function* (
+    benchmark: Benchmark,
+    request: BenchRequest,
+    stations: BenchStations,
+    meter: Meter,
+    author: { readonly name: string; readonly email: string },
+    planned: PlannedTrial,
+) {
+    const id = `trial-${randomBytes(4).toString('hex')}`
+    const folder = yield* temporaryFolder
+    const directory = join(folder, 'repository')
+    const issue = join(folder, `${id}.md`)
+    yield* createTrialRepository(directory, {
+        repository: benchmark.repository,
+        base: planned.task.base,
+        files: planned.variant.files,
+        author,
+    })
+    yield* Effect.tryPromise({
+        try: () => writeFile(issue, `---\nid: ${id}\n---\n${planned.task.issue}`),
+        catch: () => new TrialFailure({ reason: 'cannot write the issue of a trial' }),
+    })
+    const trial: OpenTrial = {
+        id,
+        directory,
+        issue,
+        startedAt: yield* Clock.currentTimeMillis,
+        usage: emptyTally(),
+        judging: emptyTally(),
+        steps: [],
+        isStored: false,
+    }
+
+    return yield* runTrial(benchmark, request, stations, meter, planned, trial).pipe(
+        Effect.onExit((exit) => {
+            const ended = unfinishedReason(exit, meter)
+
+            return ended === undefined || trial.isStored || trial.usage.turns + trial.judging.turns === 0
+                ? Effect.void
+                : keepUnfinished(benchmark, planned, trial, ended)
+        }),
+    )
 }, Effect.scoped)
 
 export const runBench = Effect.fn('cli.bench')(function* (request: BenchRequest, stations: BenchStations) {
@@ -420,8 +592,18 @@ export const runBench = Effect.fn('cli.bench')(function* (request: BenchRequest,
     const benchmark = yield* loadBenchmark(request.cwd, request.suite)
     yield* checkHost(request)
     const author = yield* authorOf(benchmark.repository)
-    const queue = missingTrials(benchmark, (yield* readResults(benchmark)).results)
-    const meter = yield* makeMeter(Option.getOrElse(request.maxTokens, () => benchmark.maxTokens))
+    const earlier = yield* readResults(benchmark)
+    const queue = missingTrials(benchmark, earlier.results)
+    const maxTokens = Option.getOrElse(request.maxTokens, () => benchmark.maxTokens)
+    const meter = yield* makeMeter(maxTokens)
+    const [first] = queue
+    const refusal = first === undefined ? undefined : refusedByLimit(benchmark, earlier.unfinished, first, maxTokens)
+
+    if (refusal !== undefined) {
+        return yield* new Refused({
+            reason: `${refusal}, so a limit of ${formatCount(maxTokens)} is too low: ${RAISE_LIMIT}`,
+        })
+    }
 
     if (queue.length > 0) {
         yield* checkSandbox
@@ -436,6 +618,8 @@ export const runBench = Effect.fn('cli.bench')(function* (request: BenchRequest,
 
     let failures = 0
     let hasQuota = false
+    let isTooLarge = false
+    let tooLarge: string | undefined
 
     for (const [index, trial] of queue.entries()) {
         if (hasQuota || meter.stopReason() !== undefined) {
@@ -443,23 +627,23 @@ export const runBench = Effect.fn('cli.bench')(function* (request: BenchRequest,
         }
 
         const { task, variant, number } = trial
+        const spentBefore = meter.spent()
+        tooLarge = refusedByLimit(benchmark, earlier.unfinished, trial, maxTokens - spentBefore)
+
+        if (tooLarge !== undefined) {
+            isTooLarge = refusedByLimit(benchmark, earlier.unfinished, trial, maxTokens) !== undefined
+            break
+        }
+
         yield* output.log(`trial ${index + 1} of ${queue.length}: ${task.name}, ${variant.name}, number ${number}`)
         const ended = yield* attempt(benchmark, request, stations, meter, author, trial).pipe(
             Effect.raceFirst(Effect.as(meter.blocked, { _tag: 'limited' } satisfies TrialEnd)),
-            Effect.catch((error: Refused | TrialFailure | { readonly _tag: string }) =>
-                Effect.succeed({
-                    _tag: 'failed',
-                    reason:
-                        error instanceof Refused || error instanceof TrialFailure
-                            ? error.reason
-                            : 'the workflow record could not be saved',
-                } as const),
-            ),
+            Effect.catch((error) => Effect.succeed({ _tag: 'failed', reason: describeTrialError(error) } as const)),
         )
 
         if (ended._tag === 'failed') {
             failures += 1
-            yield* output.error(`  not stored: ${ended.reason}`)
+            yield* output.error(`  failed: ${ended.reason}`)
         } else if (ended._tag === 'finished') {
             const { solved, outcome } = ended.result
             yield* output.log(
@@ -468,10 +652,11 @@ export const runBench = Effect.fn('cli.bench')(function* (request: BenchRequest,
         }
 
         hasQuota = ended._tag === 'quota'
+        isTooLarge = ended._tag === 'limited' && meter.spent() - spentBefore >= maxTokens
     }
 
-    const { results } = yield* readResults(benchmark)
-    yield* Effect.forEach(comparisonLines(benchmark, results), (line) => output.log(line), { discard: true })
+    const found = yield* readResults(benchmark)
+    yield* Effect.forEach(comparisonLines(benchmark, found), (line) => output.log(line), { discard: true })
 
     if (hasQuota) {
         yield* output.log('stopped: quota reached; run the same command later to continue')
@@ -479,11 +664,15 @@ export const runBench = Effect.fn('cli.bench')(function* (request: BenchRequest,
         return { exitCode: 3, outcome: 'quota' }
     }
 
-    const reason = meter.stopReason()
-    const isComplete = missingTrials(benchmark, results).length === 0
+    const reason =
+        meter.stopReason() ??
+        (tooLarge === undefined
+            ? undefined
+            : `${tooLarge}, more than the ${formatCount(maxTokens - meter.spent())} left`)
+    const isComplete = missingTrials(benchmark, found.results).length === 0
 
     if (!isComplete && reason !== undefined) {
-        yield* output.log(`stopped: ${reason}; run the same command to continue`)
+        yield* output.log(`stopped: ${reason}; ${isTooLarge ? RAISE_LIMIT : 'run the same command to continue'}`)
 
         return { exitCode: 3, outcome: 'limited' }
     }

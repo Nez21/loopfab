@@ -22,8 +22,10 @@ configurations:
 trials: 3
 
 # Input and output tokens one command may use, judges included. At the limit no new
-# turn starts and the unfinished trial is dropped; the same command continues later.
-# Cached input counts in full. `--max-tokens` overrides it.
+# turn starts, and the unfinished trial is kept with its tokens but not counted; the
+# same command continues later. Cached input counts in full. `--max-tokens` overrides
+# it. One trial on a real repository can use several million tokens, so run one task
+# first. A trial that this limit cut short needs a higher limit to start again.
 maxTokens: 2000000
 
 # Scorers of .loopfab/scorers/ that judge each published build. They always use the

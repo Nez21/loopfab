@@ -1013,17 +1013,17 @@ export const makeCli = (stations: Stations, write = defaultWriter, argv = proces
                         }
 
                         const benchmark = yield* loadBenchmark(process.cwd(), suite)
-                        const { lines, results } = yield* readResults(benchmark)
+                        const found = yield* readResults(benchmark)
 
                         if (plan) {
                             return planLines(
                                 benchmark,
-                                results,
+                                found,
                                 Option.getOrElse(maxTokens, () => benchmark.maxTokens),
                             )
                         }
 
-                        return json ? lines : comparisonLines(benchmark, results)
+                        return json ? found.lines : comparisonLines(benchmark, found)
                     }),
                 )
             }

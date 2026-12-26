@@ -228,13 +228,19 @@ interface Stored {
     readonly usage: { readonly turns: number; readonly input: number }
     readonly judging: { readonly turns: number; readonly input: number }
     readonly scores: readonly { readonly scorer: string; readonly score: number }[]
+    readonly steps: readonly { readonly step: string; readonly turns: number; readonly usage?: { input: number } }[]
+    readonly unfinished?: string
+    readonly reason?: string
 }
 
-const stored = (repository: string): readonly Stored[] => {
+const entries = (repository: string): readonly Stored[] => {
     const text = fileAt(repository, 'refs/loopfab/benchmarks/fixes', 'results.jsonl')
 
     return text === undefined ? [] : text.split('\n').map((line) => JSON.parse(line) as Stored)
 }
+
+const stored = (repository: string) => entries(repository).filter(({ unfinished }) => unfinished === undefined)
+const cutShort = (repository: string) => entries(repository).filter(({ unfinished }) => unfinished !== undefined)
 
 const temporaryFolders = () => readdirSync(tmpdir()).filter((name) => name.startsWith('loopfab-bench-'))
 
@@ -257,6 +263,8 @@ describe('bench', { timeout: 60_000 }, () => {
             expect(first.output).toContain('current        1/1     110     40      1.0    ')
             expect(first.output).toContain('other          0/1     110     40      1.0    ')
             expect(first.output).toContain('add-result  1/1      0/1')
+            expect(first.output).toContain('110 tokens (40 cached), 110 of 1,000')
+            expect(first.output).toContain('110 tokens (40 cached), 220 of 1,000')
             const results = stored(repository)
 
             expect(results.map(({ configuration, solved, outcome }) => [configuration, solved, outcome])).toEqual([
@@ -448,10 +456,23 @@ dependencies:
             expect(limited.code).toBe(3)
             expect(limited.output).toContain('the token limit is reached: 330 of 300')
             expect(limited.output).toContain('missing: 1 trial of other')
+            expect(limited.output).toContain('run the same command to continue')
             expect(finished).toBe(1)
             expect(stored(repository)).toHaveLength(1)
             expect(temporaryFolders()).toEqual(folders)
-            expect((yield* run()).code).toBe(0)
+
+            const [left] = cutShort(repository)
+
+            expect(left).toMatchObject({ configuration: 'other', unfinished: 'limit', usage: { turns: 1, input: 100 } })
+            expect(left?.steps).toMatchObject([{ step: 'build', turns: 1, usage: { input: 100 } }])
+            expect(limited.output).toContain('unfinished, not counted:')
+            expect(limited.output).toContain(`${left?.trial}  add-result  other  110 tokens`)
+            expect(fileAt(repository, `refs/loopfab/transcripts/${left?.trial}`, '0001.jsonl')).toContain('Work on it.')
+            const rest = yield* run()
+
+            expect(rest.code).toBe(0)
+            expect(rest.output).toContain('other          1/1     220 ')
+            expect(rest.output).toContain(`${left?.trial}  add-result  other  110 tokens`)
             expect(stored(repository)).toHaveLength(2)
         }),
     )
@@ -476,23 +497,73 @@ dependencies:
                     }),
             })
 
-            expect((yield* run('--max-tokens', '150')).code).toBe(3)
+            const limited = yield* run('--max-tokens', '150')
+
+            expect(limited.code).toBe(3)
+            expect(limited.output).toContain('raise maxTokens of the suite or pass --max-tokens')
+            expect(limited.output).toContain('no results')
             expect(ended).toBe(2)
             expect(builds).toHaveLength(1)
             expect(stored(repository)).toHaveLength(0)
+            expect(cutShort(repository)[0]?.steps).toMatchObject([{ step: 'build', turns: 2, usage: { input: 200 } }])
+
+            const again = yield* run('--max-tokens', '220')
+
+            expect(again.code).toBe(2)
+            expect(again.output).toContain('add-result with current was cut short after 220 tokens')
+            expect(again.output).toContain('a limit of 220 is too low')
+            expect(builds).toHaveLength(1)
+            expect((yield* run('--plan', '--max-tokens', '220')).output).toContain('warning: add-result with current')
+            expect((yield* run('--plan')).output).not.toContain('warning')
+            expect((yield* run()).code).toBe(0)
         }),
     )
 
-    it.live('drops a trial that reaches the limit in a judge', (context) =>
+    it.live('starts no later trial that needs more than is left', (context) =>
+        Effect.gen(function* () {
+            const { repository, git, task } = fixture(context)
+            const { run, builds } = bench(context, repository, {
+                build: (input) =>
+                    Effect.as(Effect.andThen(turn(usageOf(100)), turn(usageOf(100))), publish(input, 'solved\n')),
+            })
+
+            const change = (path: string, contents: string) => {
+                write(repository, path, contents)
+                git('commit', '--quiet', '-am', 'change')
+            }
+
+            expect((yield* run('--max-tokens', '300')).code).toBe(3)
+            expect(cutShort(repository)).toMatchObject([{ configuration: 'other', usage: { input: 100 } }])
+
+            change(TASK, `${task}\nAnd more.\n`)
+
+            expect((yield* run('--report')).output).not.toContain('unfinished')
+
+            change(TASK, task)
+            change(SUITE, suiteText().replace('current: {}', 'current: {}\n  third: { build: { maxRepairs: 1 } }'))
+            const stopped = yield* run('--max-tokens', '300')
+
+            expect(stopped.code).toBe(3)
+            expect(stopped.output).toContain('add-result with other was cut short after 110 tokens')
+            expect(stopped.output).toContain('more than the 80 left; run the same command to continue')
+            expect(builds).toHaveLength(3)
+        }),
+    )
+
+    it.live('keeps a trial unfinished that reaches the limit in a judge', (context) =>
         Effect.gen(function* () {
             const { repository } = fixture(context, {}, 'scorers: [scope]\n')
             const { run } = bench(context, repository, {
                 score: () => Effect.as(Effect.andThen(turn(usageOf(100)), turn(usageOf(1))), minimal),
             })
             const { code } = yield* run('--max-tokens', '200')
+            const [left] = cutShort(repository)
 
             expect(code).toBe(3)
             expect(stored(repository)).toHaveLength(0)
+            expect(left).toMatchObject({ unfinished: 'limit', usage: { input: 100 }, judging: { input: 100 } })
+            expect(left?.steps.map(({ step }) => step)).toEqual(['build', 'scope'])
+            expect(fileAt(repository, `refs/loopfab/trials/${left?.trial}`, 'result.txt')).toBe('solved')
         }),
     )
 
@@ -506,7 +577,9 @@ dependencies:
 
             expect(code).toBe(3)
             expect(output).toContain('no token usage')
+            expect(output).toContain('tokens ?, 0 of 1,000')
             expect(stored(repository)).toHaveLength(1)
+            expect(stored(repository)[0]?.steps[0]).not.toHaveProperty('usage')
         }),
     )
 
@@ -515,7 +588,7 @@ dependencies:
             const { repository } = fixture(context)
             const { run, builds } = bench(context, repository, {
                 build: (input) =>
-                    Effect.succeed({
+                    Effect.as(turn(usageOf(990)), {
                         _tag: 'quota',
                         id: input.workItem.id,
                         base: input.base,
@@ -529,6 +602,9 @@ dependencies:
             expect(output).toContain('quota reached')
             expect(builds).toHaveLength(1)
             expect(stored(repository)).toHaveLength(0)
+            expect(cutShort(repository)).toMatchObject([{ unfinished: 'quota', usage: { turns: 1 } }])
+            expect((yield* run()).code).toBe(3)
+            expect(builds).toHaveLength(2)
         }),
     )
 
@@ -549,8 +625,24 @@ dependencies:
             const { code, output } = yield* run()
 
             expect(code).toBe(1)
-            expect(output).toContain('not stored: failed during scratch (create-vm)')
-            expect(stored(repository).map(({ configuration }) => configuration)).toEqual(['other'])
+            expect(output).toContain('failed: failed during scratch (create-vm)')
+            expect(entries(repository).map(({ configuration }) => configuration)).toEqual(['other'])
+        }),
+    )
+
+    it.live('keeps the turns of a trial that a machine failure ended', (context) =>
+        Effect.gen(function* () {
+            const { repository } = fixture(context)
+            const failure = new StageFailure({ phase: 'scratch', operation: 'create-vm' })
+            const { run } = bench(context, repository, {
+                build: () => Effect.andThen(turn(usageOf(100)), Effect.fail(failure)),
+            })
+
+            expect((yield* run()).code).toBe(1)
+            expect(cutShort(repository)).toMatchObject([
+                { configuration: 'current', unfinished: 'failure', reason: 'failed during scratch (create-vm)' },
+                { configuration: 'other', unfinished: 'failure' },
+            ])
         }),
     )
 
@@ -560,7 +652,11 @@ dependencies:
             const folders = temporaryFolders()
             const started = yield* Deferred.make<void>()
             const { run } = bench(context, repository, {
-                build: () => Effect.andThen(Deferred.done(started, Exit.void), Effect.never),
+                build: () =>
+                    turn(usageOf(100)).pipe(
+                        Effect.andThen(Deferred.done(started, Exit.void)),
+                        Effect.andThen(Effect.never),
+                    ),
             })
             const fiber = yield* Effect.forkChild(run())
             yield* Deferred.await(started)
@@ -568,7 +664,7 @@ dependencies:
             expect(temporaryFolders().length).toBeGreaterThan(folders.length)
             yield* Fiber.interrupt(fiber)
             expect(temporaryFolders()).toEqual(folders)
-            expect(stored(repository)).toHaveLength(0)
+            expect(entries(repository)).toHaveLength(0)
         }),
     )
 
