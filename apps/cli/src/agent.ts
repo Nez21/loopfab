@@ -28,7 +28,7 @@ const agentVm = (network: GuestNetwork, settings: Agent, access: Endpoint): Omit
         image: settings.agentImage,
         ...settings.agentResources,
         allow: [{ host, port }, ...settings.agentAllow],
-        secret: { env: API_KEY_ENV, value: access.key, host },
+        secret: { env: API_KEY_ENV, value: access.key, host, headers: ['authorization'] },
         ...Option.match(network.dns, {
             onNone: () => ({}),
             onSome: (nameserver) => ({

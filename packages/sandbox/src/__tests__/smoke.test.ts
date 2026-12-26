@@ -80,7 +80,12 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                                 .filter((host) => host !== undefined)
                                 .map((host) => ({ host, port: 443 })),
                             ...(secretHost !== undefined && {
-                                secret: { env: 'SMOKE_TOKEN', value: Redacted.make(REAL_SECRET), host: secretHost },
+                                secret: {
+                                    env: 'SMOKE_TOKEN',
+                                    value: Redacted.make(REAL_SECRET),
+                                    host: secretHost,
+                                    headers: ['authorization'],
+                                },
                             }),
                             ...(dnsServer !== undefined && {
                                 dns: { nameservers: [dnsServer], rebindProtection: !shouldAllowPrivateAnswers },
@@ -237,6 +242,14 @@ describe.skipIf(!isEnabled)('microsandbox smoke', () => {
                             })
                             expect(echoed.exitCode).toBe(0)
                             expect(echoed.stdout).toContain(REAL_SECRET)
+
+                            const elsewhere = yield* vm.exec({
+                                cmd: 'sh',
+                                args: ['-c', 'wget -q -T 20 -O - --header "X-Copy: $SMOKE_TOKEN" "$1"', 'sh', echoUrl],
+                                timeoutMs: 60_000,
+                            })
+                            expect(elsewhere.stdout).toContain('$MSB_SMOKE_TOKEN')
+                            expect(elsewhere.stdout).not.toContain(REAL_SECRET)
                         }
 
                         return vm.name

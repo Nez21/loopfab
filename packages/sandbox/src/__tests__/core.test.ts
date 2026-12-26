@@ -118,12 +118,22 @@ describe('secret handling', () => {
                     sandbox.create({
                         ...SPEC,
                         allow: [{ host: 'gateway.example', port: 443 }],
-                        secret: { env: 'OPENAI_API_KEY', value: Redacted.make('sk-live-123'), host: 'gateway.example' },
+                        secret: {
+                            env: 'OPENAI_API_KEY',
+                            value: Redacted.make('sk-live-123'),
+                            host: 'gateway.example',
+                            headers: ['authorization'],
+                        },
                     }),
                 ),
             )
 
-            expect(configs[0]?.secret).toEqual({ env: 'OPENAI_API_KEY', value: 'sk-live-123', host: 'gateway.example' })
+            expect(configs[0]?.secret).toEqual({
+                env: 'OPENAI_API_KEY',
+                value: 'sk-live-123',
+                host: 'gateway.example',
+                headers: ['authorization'],
+            })
             expect(error.message).toBe('auth rejected for <redacted>')
         }),
     )

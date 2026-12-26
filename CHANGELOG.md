@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Breaking:** the API key is sent only in the `Authorization` header. Before, an agent could put its placeholder in any header of a request to the model endpoint and the real key was filled in. A gateway that reads the key from another header no longer works.
+- **Breaking:** loopfab commits an agent's work without reading the Git folder the agent could change. Git filters set there no longer run, and files hidden through `.git/info/exclude` are now part of the candidate; `.gitignore` works as before. A commit or export command that hangs ends after 10 minutes.
+- Dependency bundles are refused when `tar` could unpack other files than the ones loopfab checked. Processes that the fetch command left running are stopped before the bundle is packed, and stored bundles are checked before each use and fetched again when refused.
+- Verify refuses new test files whose path starts with `-`, because the test runner could read it as an option. When an earlier acceptance test has such a path, or whitespace in it, the earlier tests are not run and verify ends `blocked` with the path; rename the file.
+- Repositories that use SHA-256 object names can be cloned into a VM.
 - A build step without `feedback` that runs after the workflow published a build, such as the one after `clarify`, now replaces that build on `loopfab/build/<id>`. Before, it always ended `branch-conflict`. A branch that the workflow did not publish, or that moved since, is still left alone.
 - **Breaking:** verify reports a failing test without a scenario token in the earlier acceptance tests as a regression named after the test, and ends `failed`. Before, an earlier test file that no longer loaded was ignored and verify could pass. Tests under `verify.acceptance.paths` that already fail now fail verify; fix them or narrow the paths.
 - A scenario whose accepted test no longer loads after a repair is `fail` instead of `missing`, so the run goes to `repair` rather than to `archive`.

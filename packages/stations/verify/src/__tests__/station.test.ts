@@ -557,7 +557,55 @@ const earlierReply = (
     earlier: { readonly exitCode: number; readonly junit?: string },
 ) => (label === 'regression' ? earlier : failsOnBase(label))
 
+const withEarlierFile = (context: TestContext, file: string) => {
+    const fixture = repositoryFixture(context)
+    const head = fixture.apply({ [file]: 'earlier\n' })
+    const candidate = fixture.candidate(head, { [TEST_FILE]: 'test\n' })
+    const acceptance = { ...fixture.input.acceptance, paths: [...fixture.input.acceptance.paths, '*.test.js'] }
+
+    return { candidate, input: { ...fixture.input, head, acceptance } }
+}
+
 describe('verify regressions', () => {
+    it.effect.each([['--config=evil.test.js'], ['tests/greet by name.test.js']])(
+        'does not run earlier tests when one is named %j',
+        ([file], context) =>
+            Effect.gen(function* () {
+                const { candidate, input } = withEarlierFile(context, file)
+                const vm = sandboxFixture({
+                    candidates: () => candidate,
+                    tests: (label) => earlierReply(label, { exitCode: 0, junit: junitOf({ name: earlierCase }) }),
+                })
+                const outcome = yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))
+
+                expect(outcome).toMatchObject({ _tag: 'blocked' })
+                expect(outcome).toHaveProperty('detail', expect.stringContaining('regression run: '))
+                expect(outcome).toHaveProperty('detail', expect.stringContaining(JSON.stringify(file)))
+                expect(vm.runs.map((run) => run.label)).toEqual(['base', 'head'])
+            }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('runs an earlier test whose path has brackets', (context) =>
+        Effect.gen(function* () {
+            const { candidate, input } = withEarlierFile(context, 'tests/[id].test.js')
+            const vm = sandboxFixture({
+                candidates: () => candidate,
+                tests: (label) => earlierReply(label, { exitCode: 0, junit: junitOf({ name: earlierCase }) }),
+            })
+
+            expect(yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))).toMatchObject({ _tag: 'passed' })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
+    it.effect('a failing scenario still fails when the earlier tests cannot run', (context) =>
+        Effect.gen(function* () {
+            const { candidate, input } = withEarlierFile(context, '--config=evil.test.js')
+            const vm = sandboxFixture({ candidates: () => candidate, tests: () => failsOnBase('base') })
+
+            expect(yield* runVerify(input).pipe(Effect.provide(layers(vm.sandbox)))).toMatchObject({ _tag: 'failed' })
+        }).pipe(Effect.provide(makeRunStateFake())),
+    )
+
     it.effect('reruns earlier acceptance tests on head and fails on a regression', (context) =>
         Effect.gen(function* () {
             const { candidate, input } = withEarlierTests(context)

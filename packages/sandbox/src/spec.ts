@@ -34,10 +34,13 @@ const DnsSettings = Schema.Struct({
     rebindProtection: Schema.optionalKey(Schema.Boolean),
 })
 
+const HeaderName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]+$/))
+
 const SecretBinding = Schema.Struct({
     env: EnvName,
     value: Schema.Redacted(Schema.String),
     host: Hostname,
+    headers: Schema.Array(HeaderName).check(Schema.isMinLength(1)),
 })
 
 export const SandboxSpec = Schema.Struct({
@@ -71,7 +74,12 @@ export interface ResolvedSpec {
     readonly env: Readonly<Record<string, string>>
     readonly allow: readonly AllowedHost[]
     readonly secret:
-        | { readonly env: string; readonly value: Redacted.Redacted<string>; readonly host: string }
+        | {
+              readonly env: string
+              readonly value: Redacted.Redacted<string>
+              readonly host: string
+              readonly headers: readonly string[]
+          }
         | undefined
     readonly dns: { readonly nameservers: readonly string[]; readonly rebindProtection: boolean } | undefined
     readonly cpus: number | undefined

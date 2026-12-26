@@ -82,7 +82,14 @@ const sdkPort: SdkPort = {
         }
 
         if (config.secret !== undefined) {
-            builder = builder.secretEnv(config.secret.env, config.secret.value, config.secret.host)
+            const { env, value, host, headers } = config.secret
+            builder = builder.secret((secretBuilder) =>
+                secretBuilder
+                    .env(env)
+                    .value(value)
+                    .allow(host)
+                    .substituteInHeaderFields([...headers]),
+            )
         }
 
         const vm = await builder.create()

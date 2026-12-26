@@ -18,11 +18,12 @@ describe('acceptance intake', () => {
         ['a symlink', { ...added('tests/link.test.js'), mode: '120000' }, 'is not a regular file'],
         ['a file outside the paths', added('src/greet.test.js'), 'is outside the acceptance paths'],
         ['runner configuration', added('tests/conftest.py'), 'is runner configuration'],
+        ['a path that reads as an option', added('--config=evil.test.js'), 'starts with "-"'],
         ['a path with a space', added('tests/greet by name.test.js'), 'has whitespace or shell characters'],
         ['a path with a quote', added("tests/it's.test.js"), 'has whitespace or shell characters'],
         ['a path with a glob', added('tests/*.test.js'), 'has whitespace or shell characters'],
     ])('rejects %s', (_name, entry, detail) => {
-        const intake = checkAdditions([entry], ['tests/**'])
+        const intake = checkAdditions([entry], ['tests/**', '*.test.js'])
 
         expect(intake).toMatchObject({ _tag: 'rejected', path: entry.path })
         expect(intake._tag === 'rejected' && intake.detail).toContain(detail)

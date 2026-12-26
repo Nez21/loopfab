@@ -3,7 +3,7 @@ import { lstat, mkdir, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
-import { Sandbox, SOURCE, WORK, cloneWorkspace, exportFile } from '@loopfab/sandbox'
+import { Sandbox, SOURCE, WORK, cloneWorkspace, exportFile, stopGuestProcesses } from '@loopfab/sandbox'
 import type { AllowedHost, Mount, Vm } from '@loopfab/sandbox'
 import { Effect } from 'effect'
 
@@ -113,6 +113,8 @@ const runFetch = Effect.fnUntraced(function* (
         })
     }
 
+    yield* stopGuestProcesses(vm)
+
     const packed = yield* vm.exec({ cmd: 'sh', args: ['-c', PACK, 'pack', ...settings.cache] })
 
     if (packed.exitCode !== 0) {
@@ -132,7 +134,14 @@ export const ensureDelta = Effect.fnUntraced(function* (input: {
 }) {
     const target = deltaPath(input.root, input.image, input.key)
 
-    if (yield* exists(target)) {
+    const isStored =
+        (yield* exists(target)) &&
+        (yield* checkBundle(target, input.settings.cache).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+        ))
+
+    if (isStored) {
         return { path: target, fetched: false } as const
     }
 

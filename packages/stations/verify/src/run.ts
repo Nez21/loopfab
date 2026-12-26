@@ -144,6 +144,16 @@ const NO_FILES: TestRun = {
     failures: [],
 }
 
+const READS_AS_OPTION = /^-|\s/
+
+const refusePath = (path: string): TestRun => ({
+    ...NO_FILES,
+    results: {
+        _tag: 'blocked',
+        detail: `the runner could read the path ${JSON.stringify(path)} as an option; it starts with "-" or has whitespace`,
+    },
+})
+
 const fetchFailure = (prepared: Extract<PreparedDependencies, { _tag: 'failed' }>, timeoutMs: number): TestRun => {
     const ended = prepared.timedOut ? `timed out after ${timeoutMs} ms` : `exited ${prepared.exitCode}`
     const output = prepared.stderr.trim() === '' ? prepared.stdout : prepared.stderr
@@ -190,6 +200,12 @@ export const runTests = Effect.fnUntraced(function* (
 ) {
     if (files.length === 0) {
         return NO_FILES
+    }
+
+    const unsafe = files.find((file) => READS_AS_OPTION.test(file.path))
+
+    if (unsafe !== undefined) {
+        return refusePath(unsafe.path)
     }
 
     const commit = yield* makeCommit('check', input, source, tree, 'loopfab acceptance run')

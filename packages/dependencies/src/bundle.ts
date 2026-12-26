@@ -8,6 +8,8 @@ import { BundleRefused } from './errors.ts'
 
 const BLOCK = 512
 const MAX_NAME_BYTES = 64 * 1024
+const READ_BYTES = 1024 * 1024
+const GNU_MAGIC = 'ustar  \0'
 
 class Invalid extends Error {}
 
@@ -44,31 +46,6 @@ const isChecksumValid = (header: Buffer) => {
     return sum === number(header, 148, 8)
 }
 
-const paxPath = (data: string) => {
-    let path: string | undefined
-    let rest = data
-
-    while (rest.length > 0) {
-        const space = rest.indexOf(' ')
-        const length = Math.trunc(Number(rest.slice(0, space)))
-
-        if (space <= 0 || !Number.isSafeInteger(length) || length <= space) {
-            throw new Invalid('bad pax record')
-        }
-
-        const record = rest.slice(space + 1, length - 1)
-        const equals = record.indexOf('=')
-
-        if (record.slice(0, equals) === 'path') {
-            path = record.slice(equals + 1)
-        }
-
-        rest = rest.slice(length)
-    }
-
-    return path
-}
-
 const readAt = async (handle: FileHandle, offset: number, length: number) => {
     const buffer = Buffer.alloc(length)
     const { bytesRead } = await handle.read(buffer, 0, length, offset)
@@ -80,6 +57,16 @@ const readAt = async (handle: FileHandle, offset: number, length: number) => {
     return buffer
 }
 
+const requireZeros = async (handle: FileHandle, start: number, size: number) => {
+    for (let offset = start; offset < size; offset += READ_BYTES) {
+        const chunk = await readAt(handle, offset, Math.min(READ_BYTES, size - offset))
+
+        if (chunk.some((byte) => byte !== 0)) {
+            throw new Invalid('data after the end marker')
+        }
+    }
+}
+
 const regularFiles = async (path: string) => {
     const handle = await open(path, 'r')
 
@@ -87,12 +74,18 @@ const regularFiles = async (path: string) => {
         const { size } = await handle.stat()
         const files: string[] = []
         let offset = 0
-        let override: string | undefined
+        let longName: string | undefined
 
         while (offset + BLOCK <= size) {
             const header = await readAt(handle, offset, BLOCK)
 
             if (header.every((byte) => byte === 0)) {
+                if (longName !== undefined) {
+                    throw new Invalid('long name without a file')
+                }
+
+                await requireZeros(handle, offset, size)
+
                 return files
             }
 
@@ -100,27 +93,33 @@ const regularFiles = async (path: string) => {
                 throw new Invalid('bad header checksum')
             }
 
+            if (header.subarray(257, 265).toString('latin1') !== GNU_MAGIC) {
+                throw new Invalid('not a GNU tar header')
+            }
+
             const kind = String.fromCodePoint(header[156] ?? 0)
             const dataBytes = number(header, 124, 12)
             const dataOffset = offset + BLOCK
             offset = dataOffset + Math.ceil(dataBytes / BLOCK) * BLOCK
 
-            if (kind === 'L' || kind === 'x') {
+            if (offset > size) {
+                throw new Invalid('truncated archive')
+            }
+
+            if (kind === 'L') {
                 if (dataBytes > MAX_NAME_BYTES) {
-                    throw new Invalid('extended header too large')
+                    throw new Invalid('long name too large')
                 }
 
-                const raw = await readAt(handle, dataOffset, dataBytes)
-                const data = raw.toString('utf8')
-                override = kind === 'L' ? data.replace(/\0+$/, '') : (paxPath(data) ?? override)
+                const data = await readAt(handle, dataOffset, dataBytes)
+                longName = text(data, 0, dataBytes)
                 continue
             }
 
-            const prefix = header.subarray(257, 262).toString('latin1') === 'ustar' ? text(header, 345, 155) : ''
-            const name = override ?? (prefix === '' ? text(header, 0, 100) : `${prefix}/${text(header, 0, 100)}`)
-            override = undefined
+            const name = longName ?? text(header, 0, 100)
+            longName = undefined
 
-            if (kind !== '0' && kind !== '\0') {
+            if (kind !== '0' || name.endsWith('/')) {
                 throw new Invalid(`${name} is not a regular file`)
             }
 

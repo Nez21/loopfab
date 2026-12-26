@@ -5,6 +5,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import type { TestContext } from 'vitest'
 
+import type { Vm } from '../sandbox.ts'
 import { cloneWorkspace, commitWorkspace, exportBundle } from '../workspace.ts'
 
 import { makeHostVm } from './host-vm.ts'
@@ -123,15 +124,21 @@ describe('commit', () => {
                 throw new Error('expected a commit')
             }
 
-            expect(runShell('/work', `git rev-parse ${result.commit}^`)).toBe(base)
-            expect(runShell('/work', `git log -1 --format='%an <%ae> %at|%cn <%ce> %ct|%s' ${result.commit}`)).toBe(
-                'loopfab <bot@loopfab.invalid> 1764000000|loopfab <bot@loopfab.invalid> 1764000000|loopfab: build',
+            expect(runShell('/work', `git --git-dir=../tmp/loopfab/candidate.git rev-parse ${result.commit}^`)).toBe(
+                base,
             )
-            expect(runShell('/work', `git ls-tree --name-only ${result.commit}`).split('\n')).toEqual([
-                '.gitignore',
-                'a.txt',
-                'c.txt',
-            ])
+            expect(
+                runShell(
+                    '/work',
+                    `git --git-dir=../tmp/loopfab/candidate.git log -1 --format='%an <%ae> %at|%cn <%ce> %ct|%s' ${result.commit}`,
+                ),
+            ).toBe('loopfab <bot@loopfab.invalid> 1764000000|loopfab <bot@loopfab.invalid> 1764000000|loopfab: build')
+            expect(
+                runShell(
+                    '/work',
+                    `git --git-dir=../tmp/loopfab/candidate.git ls-tree --name-only ${result.commit}`,
+                ).split('\n'),
+            ).toEqual(['.gitignore', 'a.txt', 'c.txt'])
         }),
     )
 
@@ -161,9 +168,9 @@ describe('commit', () => {
             expect(result._tag).toBe('Committed')
 
             if (result._tag === 'Committed') {
-                expect(runShell('/work', `git ls-tree ${result.commit} a.txt`)).toMatch(
-                    /^100755 blob [0-9a-f]+\ta\.txt$/,
-                )
+                expect(
+                    runShell('/work', `git --git-dir=../tmp/loopfab/candidate.git ls-tree ${result.commit} a.txt`),
+                ).toMatch(/^100755 blob [0-9a-f]+\ta\.txt$/)
             }
         }),
     )
@@ -195,12 +202,21 @@ describe('commit', () => {
                 throw new Error('expected a commit')
             }
 
-            expect(runShell('/work', `git rev-list --parents -n1 ${result.commit}`).split(' ')).toEqual([
-                result.commit,
-                base,
-            ])
-            expect(runShell('/work', `git show ${result.commit}:a.txt`)).toBe('agent')
-            expect(runShell('/work', `git ls-tree --name-only ${result.commit}`).split('\n')).toContain('.gitignore')
+            expect(
+                runShell(
+                    '/work',
+                    `git --git-dir=../tmp/loopfab/candidate.git rev-list --parents -n1 ${result.commit}`,
+                ).split(' '),
+            ).toEqual([result.commit, base])
+            expect(runShell('/work', `git --git-dir=../tmp/loopfab/candidate.git show ${result.commit}:a.txt`)).toBe(
+                'agent',
+            )
+            expect(
+                runShell(
+                    '/work',
+                    `git --git-dir=../tmp/loopfab/candidate.git ls-tree --name-only ${result.commit}`,
+                ).split('\n'),
+            ).toContain('.gitignore')
         }),
     )
 
@@ -217,6 +233,145 @@ describe('commit', () => {
             yield* commitWorkspace(vm, base, 'm', IDENTITY)
 
             expect(existsSync(marker)).toBe(false)
+        }),
+    )
+
+    it.effect('Agent configures a filter and hides a file: neither has an effect', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base } = seed(context)
+            const marker = join(root, 'agent-filter-ran')
+
+            yield* cloneWorkspace(vm, base)
+            runShell(
+                '/work',
+                [
+                    `git config filter.x.clean "sh -c 'touch ${marker}; echo replaced'"`,
+                    'git config filter.x.required true',
+                    'git config core.fileMode false',
+                    'mkdir -p .git/info',
+                    'echo "* filter=x" > .git/info/attributes',
+                    'echo hidden.txt > .git/info/exclude',
+                    'echo "*.txt filter=x" > .gitattributes',
+                    String.raw`printf "changed\n" > a.txt`,
+                    'echo hidden > hidden.txt',
+                    'chmod +x b.txt',
+                ].join('\n'),
+            )
+
+            const result = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            if (result._tag !== 'Committed') {
+                throw new Error('expected a commit')
+            }
+
+            const show = (args: string) => runShell('/tmp/loopfab', `git --git-dir=candidate.git ${args}`)
+            expect(existsSync(marker)).toBe(false)
+            expect(show(`show ${result.commit}:a.txt`)).toBe('changed')
+            expect(show(`show ${result.commit}:hidden.txt`)).toBe('hidden')
+            expect(show(`ls-tree ${result.commit} b.txt`)).toMatch(/^100755 /)
+        }),
+    )
+
+    it.effect.each([
+        ['deleted', 'rm -rf .git'],
+        ['replaced by a file', 'rm -rf .git && echo x > .git'],
+        ['without objects', 'rm -rf .git/objects'],
+    ])('Agent leaves .git %s: the edit still leaves in a bundle', ([, script], context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', `${script}\necho edited > a.txt`)
+
+            const result = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            if (result._tag !== 'Committed') {
+                throw new Error('expected a commit')
+            }
+
+            const hostPath = join(root, 'candidate.bundle')
+            yield* exportBundle(vm, { base, commit: result.commit, ref: 'refs/loopfab/candidate', hostPath })
+            runShell('/source', `git fetch -q ${hostPath} refs/loopfab/candidate`)
+            expect(runShell('/source', 'git log -1 --format=%P FETCH_HEAD')).toBe(base)
+            expect(runShell('/source', 'git show FETCH_HEAD:a.txt')).toBe('edited')
+        }),
+    )
+
+    it.effect('commits again after more edits, still on the base', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base } = seed(context)
+
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', 'echo first > a.txt')
+            const first = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+            runShell('/work', 'echo second > a.txt')
+            const second = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            if (first._tag !== 'Committed' || second._tag !== 'Committed') {
+                throw new Error('expected two commits')
+            }
+
+            const hostPath = join(root, 'second.bundle')
+            yield* exportBundle(vm, { base, commit: second.commit, ref: 'refs/loopfab/candidate', hostPath })
+            runShell('/source', `git fetch -q ${hostPath} refs/loopfab/candidate`)
+            expect(second.commit).not.toBe(first.commit)
+            expect(runShell('/source', 'git log -1 --format=%P FETCH_HEAD')).toBe(base)
+        }),
+    )
+
+    it.effect('works in a SHA-256 repository', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root } = makeHostVm(context)
+            runShell(
+                '/source',
+                'git init -q --object-format=sha256 . && echo a > a.txt && git add -A && git commit -qm a',
+            )
+            const base = runShell('/source', 'git rev-parse HEAD')
+
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', 'echo b > a.txt')
+            const result = yield* commitWorkspace(vm, base, 'm', IDENTITY)
+
+            if (result._tag !== 'Committed') {
+                throw new Error('expected a commit')
+            }
+
+            expect(result.commit).toHaveLength(64)
+            const hostPath = join(root, 'sha256.bundle')
+            yield* exportBundle(vm, { base, commit: result.commit, ref: 'refs/loopfab/candidate', hostPath })
+            expect(runShell('/source', `git bundle list-heads ${hostPath}`)).toContain(result.commit)
+        }),
+    )
+
+    it.effect('every command that commits or exports has a time limit', (context) =>
+        Effect.gen(function* () {
+            const { vm, runShell, root, base } = seed(context)
+            const limits: (number | undefined)[] = []
+            yield* cloneWorkspace(vm, base)
+            runShell('/work', 'echo x > a.txt')
+            const recorded: Vm = {
+                ...vm,
+                exec: (command) => {
+                    limits.push(command.timeoutMs)
+
+                    return vm.exec(command)
+                },
+            }
+
+            const result = yield* commitWorkspace(recorded, base, 'm', IDENTITY)
+
+            if (result._tag !== 'Committed') {
+                throw new Error('expected a commit')
+            }
+
+            yield* exportBundle(recorded, {
+                base,
+                commit: result.commit,
+                ref: 'refs/loopfab/candidate',
+                hostPath: join(root, 'limited.bundle'),
+            })
+            expect(limits.length).toBeGreaterThan(5)
+            expect(new Set(limits)).toEqual(new Set([600_000]))
         }),
     )
 

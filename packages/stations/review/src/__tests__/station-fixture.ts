@@ -31,7 +31,12 @@ const AGENT_VM: Omit<SandboxSpec, 'mounts'> = {
     image: 'example.test/agent@sha256:' + 'a'.repeat(64),
     env: {},
     allow: [{ host: 'api.example.test', port: 443 }],
-    secret: { env: 'OPENAI_API_KEY', value: Redacted.make('secret'), host: 'api.example.test' },
+    secret: {
+        env: 'OPENAI_API_KEY',
+        value: Redacted.make('secret'),
+        host: 'api.example.test',
+        headers: ['authorization'],
+    },
 }
 
 const readTree = (root: string): Record<string, string> => {

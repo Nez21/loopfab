@@ -31,10 +31,11 @@ const program = Effect.gen(function* () {
 
 - Images must be pinned by digest unless the spec sets `allowUnpinned`.
 - Mounts are read-only unless `writable`. `cloneWorkspace` needs a read-only mount at `/source`. Don't give agent VMs writable mounts: results leave through `exportFolder`/`exportFile`, which read the guest's disk after `stopGuestProcesses`. No mount may cover, contain or sit inside `/tmp/loopfab` (`BUNDLE_DIRECTORY`), where `exportBundle` writes the bundle.
+- `commitWorkspace` and `exportBundle` never read `/work/.git`, which the agent controls: a filter there would run after the agent has stopped, and an exclude list would hide files. They use a new Git folder in `/tmp/loopfab` that borrows the objects of `/source`, so call `exportBundle` after `commitWorkspace` in the same VM. Each of their commands ends after 10 minutes.
 - Exports write to a host path that must not exist yet, build it in a temp sibling and rename it into place, so it is complete or absent. They accept plain files and folders only (symlinks, FIFOs, devices, control characters and case-only name clashes are `ExportRejected`), within 1,000 entries, 10 MiB per file, 50 MiB total and depth 16; callers can only lower these. `exportBundle` copies the bundle with its own 512 MiB file limit.
 - Egress is denied unless `allow` lists a host and port. Names outside the list don't resolve, and TLS on allowed ports is intercepted by the microsandbox CA, which the guest trusts. A TCP connect in the guest succeeds even to a denied host, so test reachability with real requests.
 - `dns` sets the upstream nameservers (one to three IP addresses) used to resolve allowed names, for a host only a private resolver knows, such as a gateway on Tailscale (`100.100.100.100`). It needs at least one allowed host. `rebindProtection` stays on unless set to `false`; turning it off lets allowed names resolve to private addresses, so do it only for a gateway you trust. It never opens other names, and private addresses stay unreachable by IP.
-- A `secret` reaches the guest only as a placeholder (`$MSB_<ENV>`); the proxy substitutes the real value on requests to its host. The value is `Redacted` and scrubbed from error messages.
+- A `secret` reaches the guest only as a placeholder (`$MSB_<ENV>`); the proxy substitutes the real value on requests to its host, only in the header fields named in `secret.headers` (at least one). In any other header the placeholder arrives as it is. The value is `Redacted` and scrubbed from error messages.
 
 ## Tests
 
@@ -50,7 +51,7 @@ pnpm exec vitest run smoke
 
 Add `LOOPFAB_SANDBOX_SMOKE_NET=github.com` (any HTTPS host except example.com) to also check the allow list, that the guest sees only the secret placeholder and that the real value is in no file on the VM's root filesystem, and that TLS to the allowed host chains to the microsandbox CA. An empty value means offline.
 
-With networking on, also set `LOOPFAB_SANDBOX_SMOKE_ECHO_URL` to an HTTPS endpoint that echoes request headers to bind the secret to that host and check that the proxy substitutes the real value. This sends the fixed fake test value to that service:
+With networking on, also set `LOOPFAB_SANDBOX_SMOKE_ECHO_URL` to an HTTPS endpoint that echoes request headers to bind the secret to that host and check that the proxy substitutes the real value in `Authorization` and in no other header. This sends the fixed fake test value to that service:
 
 ```sh
 LOOPFAB_SANDBOX_SMOKE=1 \

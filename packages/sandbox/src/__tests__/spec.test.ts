@@ -113,7 +113,31 @@ describe('reserved bundle folder', () => {
 })
 
 describe('one secret bound to one host', () => {
-    const secret = { env: 'OPENAI_API_KEY', value: Redacted.make('sk-very-secret'), host: 'gateway.example' }
+    const secret = {
+        env: 'OPENAI_API_KEY',
+        value: Redacted.make('sk-very-secret'),
+        host: 'gateway.example',
+        headers: ['authorization'],
+    }
+
+    it.effect.each([
+        ['no header', []],
+        ['a header name with a colon', ['authorization:']],
+        ['an empty header name', ['']],
+    ])('refuses a secret with %s', ([, headers]) =>
+        Effect.gen(function* () {
+            const allow = [{ host: 'gateway.example', port: 443 }]
+            const message = yield* invalidMessage({
+                label: 'b',
+                image: DIGEST,
+                allow,
+                secret: { ...secret, headers },
+            })
+
+            expect(message).toContain('headers')
+            expect(message).not.toContain('sk-very-secret')
+        }),
+    )
 
     it.effect('Secret host not allowed by the network policy is invalid', () =>
         Effect.gen(function* () {

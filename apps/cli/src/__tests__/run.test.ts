@@ -57,7 +57,7 @@ describe('runIssue', () => {
                 agentVm: {
                     image: IMAGE,
                     allow: [{ host: 'api.example', port: 443 }],
-                    secret: { env: 'OPENAI_API_KEY', host: 'api.example' },
+                    secret: { env: 'OPENAI_API_KEY', host: 'api.example', headers: ['authorization'] },
                 },
             })
             expect(input?.agentVm.dns).toBeUndefined()

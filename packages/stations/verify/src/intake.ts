@@ -74,6 +74,10 @@ export const checkAdditions = (
             return { _tag: 'rejected', path: entry.path, detail: `${entry.path} is outside the acceptance paths` }
         }
 
+        if (entry.path.startsWith('-')) {
+            return { _tag: 'rejected', path: entry.path, detail: `${entry.path} starts with "-"` }
+        }
+
         if (UNSAFE_PATH.test(entry.path)) {
             return { _tag: 'rejected', path: entry.path, detail: `${entry.path} has whitespace or shell characters` }
         }

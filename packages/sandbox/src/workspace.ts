@@ -13,6 +13,12 @@ const COMMIT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/
 const REF = /^refs\/[A-Za-z0-9._/-]+$/
 const STDERR_CAP = 4096
 const MAX_BUNDLE_BYTES = 512 * 1024 * 1024
+const CANDIDATE_TIMEOUT_MS = 10 * 60 * 1000
+const CANDIDATE_REPOSITORY = `${BUNDLE_DIRECTORY}/candidate.git`
+const CANDIDATE_BUNDLE = `${BUNDLE_DIRECTORY}/candidate.bundle`
+const CANDIDATE_ENV = { GIT_DIR: CANDIDATE_REPOSITORY, GIT_WORK_TREE: WORK }
+
+const BORROW_OBJECTS = `mkdir -p "$2/objects/info" && printf '%s\\n' "$1" > "$2/objects/info/alternates"`
 
 const GIT_ENV = {
     GIT_CONFIG_NOSYSTEM: '1',
@@ -68,7 +74,12 @@ const stepError = (vm: Vm, step: WorkspaceStep, message: string, result?: ExecRe
 
 const git = (vm: Vm, step: WorkspaceStep, args: readonly string[], env: Readonly<Record<string, string>> = {}) =>
     vm
-        .exec({ cmd: 'git', args: [...GIT_FLAGS, ...args], env: { ...GIT_ENV, ...env } })
+        .exec({
+            cmd: 'git',
+            args: [...GIT_FLAGS, ...args],
+            env: { ...GIT_ENV, ...env },
+            ...(step !== 'clone' && { timeoutMs: CANDIDATE_TIMEOUT_MS }),
+        })
         .pipe(
             Effect.flatMap((result) =>
                 result.exitCode === 0
@@ -77,17 +88,12 @@ const git = (vm: Vm, step: WorkspaceStep, args: readonly string[], env: Readonly
             ),
         )
 
-const requireMount = (vm: Vm, step: WorkspaceStep, guest: string, isWritable: boolean) => {
-    const mount = vm.mounts.find((candidate) => candidate.guest === guest)
+const sourceFormat = (vm: Vm, step: WorkspaceStep) => git(vm, step, ['-C', SOURCE, 'rev-parse', '--show-object-format'])
 
-    if (mount === undefined || mount.writable !== isWritable) {
-        return Effect.fail(
-            stepError(vm, step, `${step} needs a ${isWritable ? 'writable' : 'read-only'} mount at ${guest}`),
-        )
-    }
-
-    return Effect.succeed(mount)
-}
+const requireSource = (vm: Vm, step: WorkspaceStep) =>
+    vm.mounts.some(({ guest, writable }) => guest === SOURCE && !writable)
+        ? Effect.void
+        : Effect.fail(stepError(vm, step, `${step} needs a read-only mount at ${SOURCE}`))
 
 const checkCommitId = (commit: string) =>
     COMMIT_ID.test(commit)
@@ -97,18 +103,58 @@ const checkCommitId = (commit: string) =>
 export const cloneWorkspace = (vm: Vm, base: string): Effect.Effect<void, Failure | InvalidSpec> =>
     Effect.gen(function* () {
         yield* checkCommitId(base)
-        yield* requireMount(vm, 'clone', SOURCE, false)
+        yield* requireSource(vm, 'clone')
 
-        const run = Effect.gen(function* () {
+        const clone = Effect.gen(function* () {
             yield* vm.exec({ cmd: 'rm', args: ['-rf', `${WORK}/.git`] })
-            yield* git(vm, 'clone', ['init', '--quiet', '--template=', WORK])
+            const format = yield* sourceFormat(vm, 'clone')
+            yield* git(vm, 'clone', ['init', '--quiet', '--template=', `--object-format=${format}`, WORK])
             yield* git(vm, 'clone', ['-C', WORK, 'remote', 'add', 'origin', SOURCE])
             yield* git(vm, 'clone', ['-C', WORK, 'fetch', '--quiet', 'origin'])
             yield* git(vm, 'clone', ['-C', WORK, 'checkout', '--quiet', '--force', '--detach', base])
             yield* git(vm, 'clone', ['-C', WORK, 'remote', 'remove', 'origin'])
         })
 
-        yield* run.pipe(Effect.tapError(() => vm.exec({ cmd: 'rm', args: ['-rf', WORK] }).pipe(Effect.ignore)))
+        yield* clone.pipe(Effect.tapError(() => vm.exec({ cmd: 'rm', args: ['-rf', WORK] }).pipe(Effect.ignore)))
+    })
+
+const run = (vm: Vm, step: WorkspaceStep, what: string, command: string, args: readonly string[]) =>
+    vm
+        .exec({ cmd: command, args, timeoutMs: CANDIDATE_TIMEOUT_MS })
+        .pipe(
+            Effect.flatMap((result) =>
+                result.exitCode === 0 ? Effect.void : Effect.fail(stepError(vm, step, `could not ${what}`, result)),
+            ),
+        )
+
+const createCandidateRepository = (vm: Vm) =>
+    Effect.gen(function* () {
+        const format = yield* sourceFormat(vm, 'commit')
+        const objects = yield* git(vm, 'commit', [
+            '-C',
+            SOURCE,
+            'rev-parse',
+            '--path-format=absolute',
+            '--git-path',
+            'objects',
+        ])
+
+        yield* run(vm, 'commit', `clear ${BUNDLE_DIRECTORY}`, 'rm', ['-rf', BUNDLE_DIRECTORY])
+        yield* git(vm, 'commit', [
+            'init',
+            '--quiet',
+            '--bare',
+            '--template=',
+            `--object-format=${format}`,
+            CANDIDATE_REPOSITORY,
+        ])
+        yield* run(vm, 'commit', `prepare ${CANDIDATE_REPOSITORY}`, 'sh', [
+            '-c',
+            BORROW_OBJECTS,
+            'borrow',
+            objects,
+            CANDIDATE_REPOSITORY,
+        ])
     })
 
 export const commitWorkspace = (
@@ -119,17 +165,14 @@ export const commitWorkspace = (
 ): Effect.Effect<CommitResult, Failure | InvalidSpec> =>
     Effect.gen(function* () {
         yield* checkCommitId(base)
+        yield* requireSource(vm, 'commit')
+        yield* createCandidateRepository(vm)
 
-        const indexFile = `${WORK}/.git/loopfab-index`
-        const indexEnv = { GIT_INDEX_FILE: indexFile }
+        yield* git(vm, 'commit', ['-C', WORK, 'read-tree', base], CANDIDATE_ENV)
+        yield* git(vm, 'commit', ['-C', WORK, 'add', '--all', '--', '.'], CANDIDATE_ENV)
 
-        yield* git(vm, 'commit', ['-C', WORK, 'read-tree', base], indexEnv)
-        yield* git(vm, 'commit', ['-C', WORK, 'add', '--all', '--', '.'], indexEnv)
-
-        const tree = yield* git(vm, 'commit', ['-C', WORK, 'write-tree'], indexEnv)
-        const baseTree = yield* git(vm, 'commit', ['-C', WORK, 'log', '-1', '--format=%T', base])
-
-        yield* vm.exec({ cmd: 'rm', args: ['-f', indexFile] }).pipe(Effect.ignore)
+        const tree = yield* git(vm, 'commit', ['-C', WORK, 'write-tree'], CANDIDATE_ENV)
+        const baseTree = yield* git(vm, 'commit', ['-C', WORK, 'log', '-1', '--format=%T', base], CANDIDATE_ENV)
 
         if (tree === baseTree) {
             return { _tag: 'NoChanges' } as const
@@ -137,6 +180,7 @@ export const commitWorkspace = (
 
         const date = `${identity.timestamp} +0000`
         const commit = yield* git(vm, 'commit', ['-C', WORK, 'commit-tree', tree, '-p', base, '-m', message], {
+            ...CANDIDATE_ENV,
             GIT_AUTHOR_NAME: identity.name,
             GIT_AUTHOR_EMAIL: identity.email,
             GIT_AUTHOR_DATE: date,
@@ -162,20 +206,16 @@ export const exportBundle = (
             return yield* new InvalidSpec({ message: `"${ref}" is not an allowed ref name` })
         }
 
-        const guestPath = `${BUNDLE_DIRECTORY}/candidate.bundle`
-        const prepare = yield* vm.exec({
-            cmd: 'sh',
-            args: ['-c', `rm -rf ${BUNDLE_DIRECTORY} && mkdir -p ${BUNDLE_DIRECTORY}`],
-        })
+        yield* run(vm, 'export', `clear ${CANDIDATE_BUNDLE}`, 'rm', ['-rf', CANDIDATE_BUNDLE])
+        yield* git(vm, 'export', ['-C', WORK, 'update-ref', ref, commit], CANDIDATE_ENV)
+        yield* git(
+            vm,
+            'export',
+            ['-C', WORK, 'bundle', 'create', '--quiet', CANDIDATE_BUNDLE, ref, `^${base}`],
+            CANDIDATE_ENV,
+        )
 
-        if (prepare.exitCode !== 0) {
-            return yield* stepError(vm, 'export', `could not prepare ${BUNDLE_DIRECTORY}`, prepare)
-        }
-
-        yield* git(vm, 'export', ['-C', WORK, 'update-ref', ref, commit])
-        yield* git(vm, 'export', ['-C', WORK, 'bundle', 'create', '--quiet', guestPath, ref, `^${base}`])
-
-        const copied = yield* exportFile(vm, { guestPath, hostPath, maxBytes: MAX_BUNDLE_BYTES })
+        const copied = yield* exportFile(vm, { guestPath: CANDIDATE_BUNDLE, hostPath, maxBytes: MAX_BUNDLE_BYTES })
 
         return { hostPath, commit, ref, bytes: copied.bytes }
     })

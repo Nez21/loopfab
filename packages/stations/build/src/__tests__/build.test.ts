@@ -472,7 +472,12 @@ describe('check and publication', () => {
                     ...repository.input.agentVm,
                     env: { AGENT_ONLY: 'agent' },
                     allow: [{ host: 'gateway.example.test', port: 443 }],
-                    secret: { host: 'gateway.example.test', env: 'AGENT_KEY', value: Redacted.make('fixture-secret') },
+                    secret: {
+                        host: 'gateway.example.test',
+                        env: 'AGENT_KEY',
+                        value: Redacted.make('fixture-secret'),
+                        headers: ['authorization'],
+                    },
                 },
             }).pipe(Effect.provide(vm.layer))
 

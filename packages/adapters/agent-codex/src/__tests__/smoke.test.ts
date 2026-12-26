@@ -112,7 +112,7 @@ it.live.skipIf(!isEnabled)(
                         { host: skillsWith(code), guest: SKILLS_DIRECTORY },
                     ],
                     allow: [{ host: gateway.hostname, port: gateway.port ? Number(gateway.port) : 443 }],
-                    secret: { env: SECRET_ENV, value: secret, host: gateway.hostname },
+                    secret: { env: SECRET_ENV, value: secret, host: gateway.hostname, headers: ['authorization'] },
                     ...(dns && { dns: { nameservers: [dns], rebindProtection: !shouldAllowPrivate } }),
                 })
                 names.push(vm.name)

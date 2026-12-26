@@ -40,6 +40,7 @@ const setup = (context: TestContext, fetch: FakeReply, files: FakeOptions['files
             { argv: ['git'], reply: {} },
             { argv: ['rm'], reply: {} },
             { argv: ['sh', '-c'], reply: {} },
+            { argv: ['true'], reply: {} },
             { argv: ['sh', '-c', SETTINGS.fetch.command], reply: fetch },
         ],
         files,
@@ -82,6 +83,11 @@ describe('ensureDelta', () => {
             expect(fetch).toMatchObject({ cwd: '/work', timeoutMs: 60_000 })
             const pack = fake.commands().find((command) => command.args?.at(-2) === 'pack')
             expect(pack?.args?.at(-1)).toBe('/opt/pnpm-store')
+
+            const steps = fake.commands().map((command) => command.args?.[1] ?? '')
+            const stopped = steps.findIndex((step) => step.includes('kill -KILL -1'))
+            expect(stopped).toBeGreaterThan(steps.indexOf(SETTINGS.fetch.command))
+            expect(stopped).toBeLessThan(steps.findIndex((step) => step.includes('--format=gnu')))
         }),
     )
 
@@ -89,10 +95,23 @@ describe('ensureDelta', () => {
         Effect.gen(function* () {
             const { fake, target, run } = setup(context, {})
             mkdirSync(dirname(target), { recursive: true })
-            writeFileSync(target, 'cached')
+            writeFileSync(target, readFileSync(makeTar(context, [{ path: 'opt/pnpm-store/x', data: 'x' }])))
 
             expect(yield* run).toEqual({ path: target, fetched: false })
             expect(fake.events).toEqual([])
+        }),
+    )
+
+    it.effect('Stored bundle is refused: fetched again and replaced', (context) =>
+        Effect.gen(function* () {
+            const archive = makeTar(context, [{ path: 'opt/pnpm-store/x', data: 'new' }])
+            const { target, run } = setup(context, {}, { [BUNDLE]: tarText(archive) })
+            mkdirSync(dirname(target), { recursive: true })
+            writeFileSync(target, readFileSync(makeTar(context, [{ path: 'opt/old-store/x', data: 'old' }])))
+
+            expect(yield* run).toEqual({ path: target, fetched: true })
+            expect(readFileSync(target, 'latin1')).toBe(tarText(archive))
+            expect(leftovers(target)).toEqual([`${KEY}.tar`])
         }),
     )
 
